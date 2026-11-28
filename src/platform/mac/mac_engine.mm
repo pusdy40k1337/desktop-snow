@@ -244,7 +244,7 @@ bool Engine::Paused() const {
 }
 
 std::string Engine::StatusLine() const {
-  const Lang lg = Lang();
+  const snow::Lang lg = this->Lang();
   if (!state.settings.enabled) return snow::UiTr(UiStr::StatusSnowOff, lg);
   if (pauseUntil_ > time_) return snow::UiTr(UiStr::StatusPausedHour, lg);
   return snow::UiTr(UiStr::StatusSnowing, lg);
@@ -345,7 +345,6 @@ void Engine::Tick(double now, double dt) {
     if (trainT_ >= 0) {
       trainT_ += dt;
       trainX_ += static_cast<float>(trainDir_) * static_cast<float>(dt) * 260.f;
-      const EVERY = 80.f;
       for (auto& sm : state.decor.snowmen) {
         if (!sm.free) continue;
         const auto& g = screens_[std::min(trainScreen_, static_cast<int>(screens_.size()) - 1)];
@@ -667,7 +666,7 @@ void Engine::SimulateFlakes(double dt) {
     const auto& g = screens_[std::min<int>(f.screen, static_cast<int>(screens_.size()) - 1)];
     const int si = f.screen;
     bool landed = false;
-    for (const auto& sf : surfaces_) {
+    for (auto& sf : surfaces_) {
       if (sf.screen != si || sf.paused) continue;
       if (f.x >= sf.left && f.x <= sf.right) {
         const float h = sf.pile.heightAt(static_cast<float>(f.x - sf.left));

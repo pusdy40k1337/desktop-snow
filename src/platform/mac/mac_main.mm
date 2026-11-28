@@ -110,7 +110,7 @@ static OSStatus SnowHotKey(EventHandlerCallRef next, EventRef event, void* user)
   self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
   NSImage* img = [NSImage imageWithSystemSymbolName:@"snowflake" accessibilityDescription:@"Desktop Snow"];
   img = [img imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:15 weight:NSFontWeightRegular]];
-  img.template = YES;
+  [img setTemplate:YES];
   self.statusItem.button.image = img;
   self.statusItem.button.toolTip = @"Desktop Snow";
 
