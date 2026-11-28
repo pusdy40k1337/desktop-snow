@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DesktopSnow VERSION 1.1.11 LANGUAGES CXX)
+project(DesktopSnow VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -91,4 +91,40 @@ if(WIN32)
   if(TARGET SnowHarness)
     target_compile_definitions(SnowHarness PRIVATE SNOW_BUILD_ID="${SNOW_BUILD_ID}")
   endif()
+endif()
+
+# ---- macOS app (AppKit overlay + shared portable core) ------------------------
+if(APPLE)
+  enable_language(OBJCXX)
+  set(CMAKE_OBJCXX_STANDARD 20)
+  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+  # Universal binary for Apple Silicon and Intel.
+  set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "" FORCE)
+  if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "" FORCE)
+  endif()
+
+  set(MAC_SOURCES
+      ${CMAKE_SOURCE_DIR}/src/platform/mac/mac_main.mm
+      ${CMAKE_SOURCE_DIR}/src/platform/mac/mac_engine.mm
+      ${CMAKE_SOURCE_DIR}/src/platform/mac/mac_settings.mm)
+  add_executable(DesktopSnow MACOSX_BUNDLE ${MAC_SOURCES})
+  target_include_directories(DesktopSnow PRIVATE ${CMAKE_SOURCE_DIR}/src)
+  target_link_libraries(DesktopSnow PRIVATE snowcore
+      "-framework Cocoa" "-framework CoreGraphics" "-framework QuartzCore"
+      "-framework ServiceManagement" "-framework Carbon")
+  set_target_properties(DesktopSnow PROPERTIES
+      MACOSX_BUNDLE_BUNDLE_NAME "Desktop Snow"
+      MACOSX_BUNDLE_GUI_IDENTIFIER "work.pusdy.desktopsnow"
+      MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+      MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/src/platform/mac/Info.plist.in")
+
+  # Shown in Diagnostics.
+  if(DEFINED ENV{SNOW_BUILD_ID} AND NOT "$ENV{SNOW_BUILD_ID}" STREQUAL "")
+    set(SNOW_BUILD_ID "$ENV{SNOW_BUILD_ID}")
+  else()
+    set(SNOW_BUILD_ID "dev")
+  endif()
+  target_compile_definitions(DesktopSnow PRIVATE SNOW_BUILD_ID="${SNOW_BUILD_ID}")
 endif()

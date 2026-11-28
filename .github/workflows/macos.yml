@@ -1,0 +1,62 @@
+name: macos
+
+on:
+  push:
+    branches: [feat/macos-port, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build (universal arm64 + x86_64)
+        env:
+          SNOW_BUILD_ID: ${{ github.sha }}
+        run: |
+          cmake -S . -B build-mac -DCMAKE_BUILD_TYPE=Release -DSNOW_BUILD_TESTS=ON
+          cmake --build build-mac --parallel 3
+      - name: Unit tests
+        run: ./build-mac/bin/snow_tests
+      - name: App icon
+        run: |
+          APP="build-mac/bin/Desktop Snow.app"
+          mkdir -p build-mac/AppIcon.iconset
+          for sz in 16 32 128 256 512; do
+            sips -z $sz $sz res/icon_1024.png --out build-mac/AppIcon.iconset/icon_${sz}x${sz}.png >/dev/null
+            sips -z $((sz*2)) $((sz*2)) res/icon_1024.png --out build-mac/AppIcon.iconset/icon_${sz}x${sz}@2x.png >/dev/null
+          done
+          iconutil -c icns build-mac/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+      - name: Package .app
+        run: |
+          APP="build-mac/bin/Desktop Snow.app"
+          lipo -info "$APP/Contents/MacOS/DesktopSnow"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist
+          cp packaging/README-macOS.txt dist/
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/Desktop Snow.app.zip"
+          cd dist && zip -q DesktopSnow-macOS-universal.zip README-macOS.txt && cd ..
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-macOS-universal
+          path: |
+            dist/DesktopSnow-macOS-universal.zip
+            dist/Desktop Snow.app.zip
+          if-no-files-found: error
+      - name: Smoke run (10 s)
+        run: |
+          APP="build-mac/bin/Desktop Snow.app/Contents/MacOS/DesktopSnow"
+          "$APP" & PID=$!
+          sleep 10
+          if ! kill -0 $PID 2>/dev/null; then echo "app exited early"; exit 1; fi
+          kill $PID || true
+          echo "app stayed alive for 10 s"
