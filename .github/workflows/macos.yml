@@ -28,29 +28,31 @@ jobs:
         run: ./build-mac/bin/snow_tests
       - name: App icon
         run: |
-          APP="build-mac/bin/Desktop Snow.app"
+          APP=$(find build-mac -maxdepth 4 -name "*.app" -print -quit)
+          echo "bundle: $APP"
           cp res/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           ls -l "$APP/Contents/Resources/"
       - name: Package .app
         run: |
-          APP="build-mac/bin/Desktop Snow.app"
+          APP=$(find build-mac -maxdepth 4 -name "*.app" -print -quit)
+          echo "bundle: $APP"
           lipo -info "$APP/Contents/MacOS/DesktopSnow"
           codesign --force --deep --sign - "$APP"
           mkdir -p dist
           cp packaging/README-macOS.txt dist/
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/Desktop Snow.app.zip"
-          cd dist && zip -q DesktopSnow-macOS-universal.zip README-macOS.txt && cd ..
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "dist/DesktopSnow.app.zip"
+          cd dist && zip -q DesktopSnow-macOS-universal.zip README-macOS.txt DesktopSnow.app.zip && cd ..
           ls -lh dist
       - uses: actions/upload-artifact@v4
         with:
           name: DesktopSnow-macOS-universal
           path: |
             dist/DesktopSnow-macOS-universal.zip
-            dist/Desktop Snow.app.zip
+            dist/DesktopSnow.app.zip
           if-no-files-found: error
       - name: Smoke run (10 s)
         run: |
-          APP="build-mac/bin/Desktop Snow.app/Contents/MacOS/DesktopSnow"
+          APP=$(find build-mac -maxdepth 6 -path "*.app/Contents/MacOS/*" -type f -print -quit)
           "$APP" & PID=$!
           sleep 10
           if ! kill -0 $PID 2>/dev/null; then echo "app exited early"; exit 1; fi
