@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <clocale>
 
 #include "mac_engine.h"
 #import "mac_settings.h"
@@ -255,6 +256,7 @@ int main(int argc, const char* argv[]) {
   (void)argc;
   (void)argv;
   @autoreleasepool {
+    std::setlocale(LC_NUMERIC, "C");  // JSON numbers always use '.'
     NSApplication* app = [NSApplication sharedApplication];
     SnowAppDelegate* delegate = [[SnowAppDelegate alloc] init];
     app.delegate = delegate;
