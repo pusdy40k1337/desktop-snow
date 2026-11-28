@@ -29,15 +29,7 @@ jobs:
       - name: App icon
         run: |
           APP="build-mac/bin/Desktop Snow.app"
-          mkdir -p build-mac/AppIcon.iconset
-          for sz in 16 32 128 256 512; do
-            sips -z $sz $sz res/icon_1024.png --out build-mac/AppIcon.iconset/icon_${sz}x${sz}.png >/dev/null
-            sips -z $((sz*2)) $((sz*2)) res/icon_1024.png --out build-mac/AppIcon.iconset/icon_${sz}x${sz}@2x.png >/dev/null
-          done
-          if ! iconutil -c icns build-mac/AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"; then
-            echo "iconutil failed, falling back to sips"
-            sips -s format icns res/icon_1024.png --out "$APP/Contents/Resources/AppIcon.icns" >/dev/null
-          fi
+          cp res/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           ls -l "$APP/Contents/Resources/"
       - name: Package .app
         run: |
