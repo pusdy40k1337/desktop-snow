@@ -30,6 +30,7 @@ jobs:
         run: |
           APP=$(find build-mac -maxdepth 4 -name "*.app" -print -quit)
           echo "bundle: $APP"
+          mkdir -p "$APP/Contents/Resources"
           cp res/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
           ls -l "$APP/Contents/Resources/"
       - name: Package .app
