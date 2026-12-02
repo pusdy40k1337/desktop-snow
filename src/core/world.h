@@ -128,6 +128,9 @@ class World {
   // The window is gone for good: its snow falls off.
   void windowDestroyed(uint64_t id);
   void clearSnow();
+  // While the user sculpts a snowball the cursor must not erase the drift it
+  // is being rolled from.
+  void setSweepEnabled(bool on) { sweepEnabled_ = on; }
   void kick(uint64_t surfaceId, float impulse);
   void puff(Vec2 p, int count, float scale);
   // A rolling snowball scooped the snow in [x0, x1) local px of this edge.
@@ -173,6 +176,7 @@ class World {
   std::unordered_map<uint64_t, Surface> surfaces_;
   std::vector<const Surface*> drawOrder_;
   std::vector<Surface*> active_;
+  bool sweepEnabled_ = true;
   std::vector<Particle> particles_;
   std::vector<Sparkle> sparkles_;
   std::vector<PileDebris> debrisTmp_;

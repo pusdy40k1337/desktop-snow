@@ -49,7 +49,8 @@ inline bool SnowballGrabAt(const PileModel& pile, float localX, float above, flo
 inline constexpr float kBallGravity = 2400.f;
 inline constexpr float kBallRestitution = 0.28f;
 inline constexpr float kBallRestSpeed = 220.f;    // below this the ball just rests
-inline constexpr float kBallShatterSpeed = 780.f;  // hard hit: it breaks apart
+inline constexpr float kBallShatterSpeed = 450.f;  // hard hit: it breaks apart
+inline constexpr float kBallForceShatterTaskbar = 260.f;  // falling from a window onto the Dock/taskbar
 inline constexpr float kBallMaxThrow = 1400.f;
 
 // One decorated edge a flying ball can land on. `z` follows the window order
@@ -59,6 +60,7 @@ struct BallEdge {
   float left = 0, right = 0, topY = 0;
   int z = 0;
   bool active = true;
+  bool taskbar = false;  // the Dock / taskbar: an unconditional floor
 };
 
 // Crossing test for a downward step: the ball's bottom passed the edge from
@@ -75,6 +77,22 @@ inline int BallLandingEdge(float prevBottom, float currBottom, float centerX, co
     if (best < 0 || e.z < bestZ) {
       best = i;
       bestZ = e.z;
+    }
+  }
+  return best;
+}
+
+// The taskbar is an absolute floor: the ball may already be a couple of pixels
+// into it (the drift holds it), so the crossing test cannot be used. A ball
+// whose bottom reached the taskbar top is put back on top of it.
+inline int BallTaskbarClamp(float currBottom, float centerX, const BallEdge* edges, int n) {
+  int best = -1;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active || !e.taskbar) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (currBottom >= e.topY) {
+      if (best < 0) best = i;
     }
   }
   return best;
@@ -106,13 +124,15 @@ inline int BallShatterPieces(float impactSpeed, uint32_t seed, ShatterPiece* out
     return x;
   };
   const float extra = std::clamp((impactSpeed - kBallShatterSpeed) / 45.f, 0.f, 10.f);
-  const int count = std::min(maxOut, 15 + static_cast<int>(extra));
+  const int count = std::min(maxOut, 25 + static_cast<int>(extra));
   for (int i = 0; i < count; ++i) {
-    const float a = -3.14159265f + (static_cast<float>(rnd() % 6283) / 1000.f);
-    const float sp = 60.f + static_cast<float>(rnd() % 1000) * 0.22f + extra * 12.f;
+    // A left-right fan with lift: angles from -165° to -15° (0° = +x, y down).
+    const float t = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.5f;
+    const float a = -2.88f + t * 2.62f + static_cast<float>(rnd() % 100) * 0.0006f;
+    const float sp = 150.f + static_cast<float>(rnd() % 1000) * 0.28f + extra * 12.f;
     out[i].vx = std::cos(a) * sp;
-    out[i].vy = std::sin(a) * sp - 140.f;  // a little pop upwards
-    out[i].r = 1.2f + static_cast<float>(rnd() % 100) * 0.02f;
+    out[i].vy = std::sin(a) * sp - 120.f;
+    out[i].r = 1.5f + static_cast<float>(rnd() % 300) / 100.f;  // 1.5 .. 4.5
   }
   return count;
 }

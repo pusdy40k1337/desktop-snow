@@ -444,7 +444,7 @@ void World::updateCursor(float dt) {
   }
   if (s_.reducedMotion) return;
 
-  if (!s_.cursorSweep) return;
+  if (!s_.cursorSweep || !sweepEnabled_) return;
   // Any movement clears snow: a slow stroke brushes it away smoothly, a fast
   // flick also throws particles. Only the debris has a speed gate.
   const float move = (cursor_ - cursorPrev_).length();

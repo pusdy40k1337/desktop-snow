@@ -253,6 +253,14 @@ struct Engine::Impl {
   POINT prevCursor{};
   bool cursorSeen = false;
   float cursorVx = 0, cursorVy = 0;
+  // True while a ball is held/sculpted: the cursor must not erase the drift.
+  bool sculpting = false;
+  struct BallDebris {
+    float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
+  };
+  std::vector<BallDebris> ballDebris;
+  std::vector<BallEdge> BallEdges() const;
+  void UpdateBallDebris(double now, float dt);
 
   // Popup menus (Win32 class "#32768") are drawn by the shell above every
   // topmost overlay; painting the taskbar drift over an open tray/context menu
@@ -1976,6 +1984,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         content = true;
       }
     }
+    for (const auto& d : ballDebris) {
+      if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
+      decorR.DrawSnowball(f, D2D1::Point2F(d.x, d.y), d.r, 0.f);
+      content = true;
+    }
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
@@ -2052,9 +2065,14 @@ bool Engine::Impl::SnowballSurfaceAt(POINT pt, const Surface*& out, float& local
   // drawOrder is bottom to top: the last match is the edge the user sees.
   for (const Surface* s : world.drawOrder()) {
     const float lx = static_cast<float>(pt.x) - static_cast<float>(s->rect.left);
+    if (lx < 0.f || lx > s->pile.width()) continue;
     const float h = s->pile.heightAt(std::clamp(lx, 0.f, s->pile.width()));
-    const float above = (static_cast<float>(s->rect.top) - h) - static_cast<float>(pt.y);
-    if (SnowballGrabAt(s->pile, lx, above, s->scale)) {
+    if (h < 1.f) continue;
+    // Wide vertical band: thin snow still starts a ball reliably.
+    const float base = static_cast<float>(s->rect.top);
+    const float bandTop = base - std::max(h, 16.f * s->scale) - 6.f * s->scale;
+    if (static_cast<float>(pt.y) < bandTop || static_cast<float>(pt.y) > base + 8.f * s->scale) continue;
+    {
       out = s;
       localX = lx;
     }
@@ -2114,6 +2132,7 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
       picked->held = true;
       picked->falling = false;
       picked->vy = 0.f;
+      sculpting = true;
       return true;
     }
     const Surface* s = nullptr;
@@ -2131,6 +2150,7 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
     b.radius = SnowballRadius(b.mass, b.radius0);
     b.y = BallFloorY(static_cast<float>(s->rect.top), b.radius, 1.5f * s->scale);
     balls.push_back(b);
+    sculpting = true;
     // Keep the desk tidy: drop the oldest resting ball once there are too many.
     while (balls.size() > 32) {
       auto it = std::find_if(balls.begin(), balls.end(), [](const Ball& x) { return !x.held; });
@@ -2140,6 +2160,7 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
     return true;
   }
   if (msg == WM_LBUTTONUP) {
+    sculpting = false;
     if (towerPressId != 0) {
       Ball* root = FindBall(towerPressId);
       const float dx = static_cast<float>(pt.x - towerPressPt.x);
@@ -2257,6 +2278,58 @@ bool Engine::Impl::TowerPressAt(POINT pt) {
   return true;
 }
 
+std::vector<BallEdge> Engine::Impl::BallEdges() const {
+  std::vector<BallEdge> edges;
+  edges.reserve(world.surfaces().size());
+  for (const Surface* s : world.drawOrder()) {
+    if (!s || !s->active || s->isTaskbar) continue;
+    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
+                             static_cast<float>(s->rect.top), s->z, true, false});
+  }
+  std::sort(edges.begin(), edges.end(), [](const BallEdge& a, const BallEdge& b) { return a.z < b.z; });
+  for (const Surface* s : world.drawOrder()) {
+    if (!s || !s->active || !s->isTaskbar) continue;
+    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
+                             static_cast<float>(s->rect.top), 1 << 20, true, true});
+  }
+  return edges;
+}
+
+// Shatter pieces fall back onto the drift and melt into the pile where they land.
+void Engine::Impl::UpdateBallDebris(double now, float dt) {
+  (void)now;
+  if (ballDebris.empty()) return;
+  const std::vector<BallEdge> edges = BallEdges();
+  for (auto& d : ballDebris) {
+    d.vy += kBallGravity * 0.9f * dt;
+    d.x += d.vx * dt;
+    d.y += d.vy * dt;
+    int best = -1, bestZ = 0;
+    for (int i = 0; i < static_cast<int>(edges.size()); ++i) {
+      const BallEdge& e = edges[i];
+      if (!e.active || d.x < e.left || d.x > e.right) continue;
+      if (d.y < e.topY) continue;
+      if (best < 0 || e.z < bestZ) {
+        best = i;
+        bestZ = e.z;
+      }
+    }
+    if (best >= 0) {
+      const BallEdge& e = edges[best];
+      const Surface* sf = world.surface(e.id);
+      if (sf && sf->pile.width() > 0.f) {
+        const float lx = std::clamp(d.x - static_cast<float>(sf->rect.left), 0.f, sf->pile.width());
+        world.depositPile(e.id, lx, std::max(0.6f, d.r * 0.55f));
+      }
+      d.r = 0.f;  // settled
+    } else if (d.y > 4000.f) {
+      d.r = 0.f;
+    }
+  }
+  ballDebris.erase(std::remove_if(ballDebris.begin(), ballDebris.end(), [](const BallDebris& d) { return d.r <= 0.f; }),
+                   ballDebris.end());
+}
+
 void Engine::Impl::UpdateSnowball(double now, float dt) {
   ballLastNow = now;
   if (dt <= 0.f) dt = 1.f / 60.f;
@@ -2278,19 +2351,8 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
   }
 
   // Landing candidates: active windows topmost first, the taskbar last.
-  std::vector<BallEdge> edges;
-  edges.reserve(world.surfaces().size());
-  for (const Surface* s : world.drawOrder()) {
-    if (!s || !s->active || s->isTaskbar) continue;
-    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
-                             static_cast<float>(s->rect.top), s->z, true});
-  }
-  std::sort(edges.begin(), edges.end(), [](const BallEdge& a, const BallEdge& b) { return a.z < b.z; });
-  for (const Surface* s : world.drawOrder()) {
-    if (!s || !s->active || !s->isTaskbar) continue;
-    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
-                             static_cast<float>(s->rect.top), 1 << 20, true});
-  }
+  const std::vector<BallEdge> edges = BallEdges();
+  world.setSweepEnabled(!sculpting);
 
   std::vector<uint32_t> gone;
   for (auto& b : balls) {
@@ -2320,19 +2382,42 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       b.flightX += b.vx * dt;
       b.y += b.vy * dt;
       const float currBottom = b.y + b.radius;
-      const int hit = BallLandingEdge(prevBottom, currBottom, b.flightX, edges.data(), static_cast<int>(edges.size()));
+      int hit = BallLandingEdge(prevBottom, currBottom, b.flightX, edges.data(), static_cast<int>(edges.size()));
+      if (hit < 0) {
+        // The taskbar is an unconditional floor: a ball already a couple of
+        // pixels into the drift must not sink through it.
+        const int floorHit = BallTaskbarClamp(currBottom, b.flightX, edges.data(), static_cast<int>(edges.size()));
+        if (floorHit >= 0) hit = floorHit;
+      }
       if (hit >= 0) {
         const BallEdge& e = edges[hit];
         const Surface* ns = world.surface(e.id);
         if (ns) {
+          const uint64_t prevSurface = b.surface;
           b.surface = e.id;
           b.localX = std::clamp(b.flightX - static_cast<float>(ns->rect.left), 0.f,
                                 std::max(0.f, ns->pile.width()));
           const float impact = std::fabs(b.vy);
-          if (BallShatters(impact)) {
-            // Hard hit: the ball breaks apart, snow bursts and a small bump stays.
-            world.puff(Vec2(b.flightX, static_cast<float>(ns->rect.top)), 20, ns->scale);
-            world.depositPile(e.id, b.localX, b.radius * 1.4f);
+          const bool fromWindow = prevSurface != e.id;
+          const bool shatter = BallShatters(impact) ||
+                               (e.taskbar && fromWindow && impact >= kBallForceShatterTaskbar);
+          if (shatter) {
+            // It breaks apart: a fan of debris flies out and settles into the
+            // drift where each piece lands.
+            ShatterPiece pieces[40];
+            const float burst = std::max(impact, kBallShatterSpeed);
+            const int n = BallShatterPieces(burst, b.id * 2654435761u, pieces, 40);
+            for (int i = 0; i < n; ++i) {
+              BallDebris d;
+              d.x = b.flightX + pieces[i].vx * 0.01f;
+              d.y = static_cast<float>(ns->rect.top) - pieces[i].r * ns->scale;
+              d.vx = pieces[i].vx * ns->scale;
+              d.vy = pieces[i].vy * ns->scale;
+              d.r = pieces[i].r * ns->scale;
+              ballDebris.push_back(d);
+            }
+            world.puff(Vec2(b.flightX, static_cast<float>(ns->rect.top)), 8, ns->scale);
+            world.depositPile(e.id, b.localX, b.radius * 0.8f);
             gone.push_back(b.id);
             continue;
           }
@@ -2355,7 +2440,13 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       const float lx = std::clamp(static_cast<float>(pt.x) - static_cast<float>(s->rect.left), 0.f,
                                   std::max(0.f, s->pile.width()));
       const float floorY = BallFloorY(edgeTop, b.radius, 1.5f * scale);
-      const float wantedY = static_cast<float>(pt.y);
+      float wantedY = static_cast<float>(pt.y);
+      // Absolute taskbar floor, even when the ball belongs to a window above it.
+      for (const Surface* ts : world.drawOrder()) {
+        if (!ts || !ts->active || !ts->isTaskbar) continue;
+        if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
+        wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
+      }
       const bool onSurface = wantedY >= floorY - 0.5f;
       if (onSurface) {
         const float from = b.localX;
@@ -2392,6 +2483,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       b.flightX = static_cast<float>(s->rect.left) + b.localX;
     }
   }
+  UpdateBallDebris(now, dt);
   if (!gone.empty()) {
     balls.erase(std::remove_if(balls.begin(), balls.end(),
                                [&](const Ball& b) {

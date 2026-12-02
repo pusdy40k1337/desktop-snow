@@ -111,3 +111,17 @@ TEST(notification_clicks_are_never_eaten_by_snowball_sculpting) {
   CHECK(!SnowballPressBelongsToPopup(true, false, false, false));
   CHECK(!SnowballPressBelongsToPopup(false, false, false, false));
 }
+
+TEST(taskbar_is_an_absolute_floor_for_the_ball) {
+  BallEdge e[2];
+  e[0] = {1, 0.f, 900.f, 300.f, 0, true, false};     // window above
+  e[1] = {2, 0.f, 1900.f, 1040.f, 1, true, true};    // taskbar
+  // Held/released right on the drift: the bottom is already past taskbarTop,
+  // so the crossing test alone would miss it.
+  CHECK(BallLandingEdge(1050.f, 1070.f, 500.f, e, 2) == -1);
+  CHECK(BallTaskbarClamp(1070.f, 500.f, e, 2) == 1);
+  // Above the taskbar there is no clamp.
+  CHECK(BallTaskbarClamp(900.f, 500.f, e, 2) == -1);
+  // Outside the taskbar span nothing happens either.
+  CHECK(BallTaskbarClamp(1070.f, 2500.f, e, 2) == -1);
+}

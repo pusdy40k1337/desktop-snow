@@ -480,3 +480,23 @@ TEST(resting_snowball_presses_a_dent_into_the_drift) {
   CHECK(removed2 <= removed + 0.01f);
   CHECK(std::fabs(pile.heightAt(100.f) - under) < 0.05f);
 }
+
+TEST(settling_debris_raises_the_drift_where_it_lands) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(200.f, pp);
+  for (int pass = 0; pass < 40; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 1.0f);
+  const float before = pile.heightAt(120.f);
+  // Three shatter pieces settle near x=120 and melt into the pile.
+  pile.deposit(118.f, 2.2f);
+  pile.deposit(120.f, 2.2f);
+  pile.deposit(122.f, 2.2f);
+  CHECK(pile.heightAt(120.f) > before);
+  // A piece landing elsewhere leaves its own local trace.
+  const float elsewhere = pile.heightAt(40.f);
+  pile.deposit(40.f, 2.2f);
+  CHECK(pile.heightAt(40.f) > elsewhere);
+  CHECK(pile.heightAt(120.f) > before);
+}
