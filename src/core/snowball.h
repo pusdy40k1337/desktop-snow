@@ -45,6 +45,22 @@ inline bool SnowballGrabAt(const PileModel& pile, float localX, float above, flo
   return above <= reach && above >= -(4.f * dpiScale);
 }
 
+// ---- rolling growth ---------------------------------------------------------
+// The ball counts as rolling on the edge when its bottom is within 8 px of the
+// window edge or of the local snow surface (a tall drift lifts it off the edge).
+inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY, float scale = 1.f) {
+  const float tol = 8.f * scale;
+  return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
+}
+
+// Radius after rolling `dx` px over snow: grows with the distance travelled and
+// saturates at the same cap the mass model uses.
+inline float BallRollRadius(float radius, float dx, float radius0, float maxFactor = 7.5f,
+                            float perPixel = 0.030f) {
+  const float maxR = std::min(34.f, radius0 * maxFactor);
+  return std::min(maxR, radius + std::fabs(dx) * perPixel);
+}
+
 // ---- flying, landing, bouncing and breaking -------------------------------
 inline constexpr float kBallGravity = 2400.f;
 inline constexpr float kBallRestitution = 0.28f;

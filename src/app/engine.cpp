@@ -2447,27 +2447,38 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
         wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
       }
-      const bool onSurface = wantedY >= floorY - 0.5f;
-      if (onSurface) {
-        const float from = b.localX;
+      // Rolling contact: the ball's bottom is near the window edge or near the
+      // local snow surface (a drift lifts it off the edge).
+      const float snowTop = edgeTop - s->pile.heightAt(lx);
+      const bool rolling = BallIsRolling(wantedY + b.radius, edgeTop, snowTop, scale);
+      const float from = b.localX;
+      const float dx = lx - from;
+      const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
+      if (rolling && hasSnow && std::fabs(dx) > 0.01f) {
+        // The ball grows with the distance it rolls and scoops the snow it
+        // passes over; the dent follows underneath.
+        b.radius = BallRollRadius(b.radius, dx, b.radius0);
         const float half = std::max(b.radius, b.radius0);
         const float step = std::max(3.f, b.radius0);
-        const int n = std::max(1, static_cast<int>(std::fabs(lx - from) / step) + 1);
+        const int n = std::max(1, static_cast<int>(std::fabs(dx) / step) + 1);
         float collected = 0.f;
         for (int i = 1; i <= n; ++i) {
-          const float mid = from + (lx - from) * static_cast<float>(i) / static_cast<float>(n);
+          const float mid = from + dx * static_cast<float>(i) / static_cast<float>(n);
           const float a = std::clamp(mid - half, 0.f, s->pile.width());
           const float e = std::clamp(mid + half, 0.f, s->pile.width());
           collected += world.carvePile(b.surface, a, e);
         }
         b.mass += collected;
-        b.radius = SnowballRadius(b.mass, b.radius0);
-        b.spin += (lx - from) / std::max(4.f, b.radius);
+        b.spin += dx / std::max(4.f, b.radius);
         world.pressPile(b.surface, lx, b.radius);
+        // Ride the surface line so the growing ball never sinks into the edge.
+        b.y = edgeTop - b.radius;
+      } else {
+        // In the air: keep the collected size and follow the pointer.
+        b.y = BallClampToFloor(wantedY, edgeTop, b.radius, 1.5f * scale);
       }
       b.localX = lx;
       b.flightX = static_cast<float>(s->rect.left) + lx;
-      b.y = BallClampToFloor(wantedY, edgeTop, b.radius, 1.5f * scale);
       continue;
     }
 

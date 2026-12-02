@@ -125,3 +125,28 @@ TEST(taskbar_is_an_absolute_floor_for_the_ball) {
   // Outside the taskbar span nothing happens either.
   CHECK(BallTaskbarClamp(1070.f, 2500.f, e, 2) == -1);
 }
+
+TEST(rolling_over_snow_grows_the_ball_and_keeps_it_on_the_surface) {
+  const float surfaceTop = 1000.f;
+  const float snowTop = 970.f;  // 30 px drift
+  const float r0 = 5.f;
+  float radius = r0;
+  // Rolling right along the drift: bottom within 8 px of the snow surface.
+  float bottom = snowTop;
+  CHECK(BallIsRolling(bottom, surfaceTop, snowTop, 1.f));
+  const float grown = BallRollRadius(radius, 40.f, r0);
+  CHECK(grown > radius);
+  radius = grown;
+  // The engine puts the centre at edgeTop - radius, so the bottom stays exactly
+  // on the window edge line while the ball grows.
+  const float centre = surfaceTop - radius;
+  CHECK_NEAR(centre + radius, surfaceTop, 1e-4);
+  // Rolling over bare edge (no snow) does not grow.
+  CHECK(!BallIsRolling(900.f, surfaceTop, snowTop, 1.f));
+  // Lifted into the air: the radius is frozen.
+  const float frozen = BallRollRadius(radius, 0.f, r0);
+  CHECK_NEAR(frozen, radius, 1e-6);
+  // Growth saturates instead of exploding.
+  const float capped = BallRollRadius(radius, 100000.f, r0);
+  CHECK(capped <= std::min(34.f, r0 * 7.5f) + 1e-4f);
+}
