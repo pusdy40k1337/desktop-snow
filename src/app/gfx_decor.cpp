@@ -1682,37 +1682,41 @@ void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r,
   if (!dc_ || !factory_ || r < 0.5f) return;
   ensureGeometry();
   const Painter p(dc_, brush_, roundCap_.Get());
-  // Contact shadow under the chunk.
-  p.ellipse(c.x, c.y + r * 0.72f, r * 0.85f, r * 0.24f, Hex(0x1A2233, 0.20f));
+  p.ellipse(c.x, c.y + r * 0.85f, r * 0.95f, r * 0.22f, Hex(0x1A2233, 0.16f));
 
-  ComPtr<ID2D1PathGeometry> geo;
-  if (FAILED(factory_->CreatePathGeometry(&geo))) return;
-  ComPtr<ID2D1GeometrySink> sink;
-  if (FAILED(geo->Open(&sink))) return;
-  uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
-  auto rnd = [&seed]() {
-    seed ^= seed << 13;
-    seed ^= seed >> 17;
-    seed ^= seed << 5;
-    return seed;
-  };
-  const int n = 7;
-  for (int i = 0; i < n; ++i) {
-    const float a = rot + static_cast<float>(i) * 6.2831853f / static_cast<float>(n);
-    const float rr = r * (0.74f + static_cast<float>(rnd() % 100) * 0.0042f);
-    const D2D1_POINT_2F pt = D2D1::Point2F(c.x + std::cos(a) * rr, c.y + std::sin(a) * rr * 0.94f);
-    if (i == 0) {
-      sink->BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
-    } else {
-      sink->AddLine(pt);
+  // Two passes make the lump read as 2.5D: a cold shaded underside and a lit
+  // white top face slightly shifted up.
+  auto lump = [&](D2D1_POINT_2F centre, float scale, uint32_t colour, float outlineAlpha, float outlineWidth) {
+    ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(factory_->CreatePathGeometry(&geo))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(&sink))) return;
+    uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
+    auto rnd = [&seed]() {
+      seed ^= seed << 13;
+      seed ^= seed >> 17;
+      seed ^= seed << 5;
+      return seed;
+    };
+    const int n = 8;
+    for (int i = 0; i < n; ++i) {
+      const float a = rot + static_cast<float>(i) * 6.2831853f / static_cast<float>(n);
+      const float rr = r * scale * (0.76f + static_cast<float>(rnd() % 100) * 0.0040f);
+      const D2D1_POINT_2F pt = D2D1::Point2F(centre.x + std::cos(a) * rr, centre.y + std::sin(a) * rr * 0.92f);
+      if (i == 0) {
+        sink->BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
+      } else {
+        sink->AddLine(pt);
+      }
     }
-  }
-  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-  sink->Close();
-  dc_->FillGeometry(geo.Get(), brush_(Hex(rgb, 0.98f)));
-  dc_->DrawGeometry(geo.Get(), brush_(Hex(0xB9CBDF, 0.8f)), std::max(0.8f, r * 0.10f));
-  // Crumb highlight.
-  p.circle(c.x - r * 0.25f, c.y - r * 0.30f, r * 0.22f, Hex(0xFFFFFF, 0.75f));
+    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    sink->Close();
+    dc_->FillGeometry(geo.Get(), brush_(Hex(colour, 0.99f)));
+    if (outlineWidth > 0.f) dc_->DrawGeometry(geo.Get(), brush_(Hex(0xC9DAEE, outlineAlpha)), outlineWidth);
+  };
+  lump(D2D1::Point2F(c.x, c.y + r * 0.16f), 1.03f, 0xBFD6F2, 0.55f, std::max(0.7f, r * 0.08f));
+  lump(D2D1::Point2F(c.x - r * 0.10f, c.y - r * 0.12f), 0.90f, rgb, 0.80f, std::max(0.8f, r * 0.10f));
+  p.circle(c.x - r * 0.28f, c.y - r * 0.34f, r * 0.20f, Hex(0xFFFFFF, 0.85f));
 }
 
 void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r, uint32_t rgb) {
@@ -1721,6 +1725,31 @@ void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r,
   const Painter p(dc_, brush_, roundCap_.Get());
   p.circle(c.x, c.y, r, Hex(rgb, 0.95f));
   p.circle(c.x - r * 0.3f, c.y - r * 0.3f, r * 0.4f, Hex(0xFFFFFF, 0.65f));
+}
+
+void DecorRenderer::DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width,
+                                   uint32_t rgb) {
+  (void)f;
+  if (!dc_ || width < 0.2f) return;
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.line(from.x, from.y, to.x, to.y, Hex(rgb, 0.5f), width);
+  p.circle(to.x, to.y, width * 0.65f, Hex(rgb, 0.9f));
+}
+
+void DecorRenderer::DrawSnowballSquash(const DecorFrame& f, D2D1_POINT_2F c, float r, float spin, float sx, float sy) {
+  (void)f;
+  if (!dc_ || r < 0.5f) return;
+  ensureGeometry();
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.ellipse(c.x, c.y + r * sy * 0.55f, r * sx * 0.95f, r * sy * 0.24f, Hex(0x1A2233, 0.22f));
+  shadedEllipse(GradKind::Shade, Hex(0xF4F7FB), c.x, c.y, r * sx, r * sy, -0.28f * r * sx, -0.32f * r * sy);
+  p.ellipse(c.x, c.y, r * sx, r * sy, Hex(0xCBD8E8, 0.55f));
+  for (int i = 0; i < 6; ++i) {
+    const float a = spin + static_cast<float>(i) * 1.0471976f;
+    const float rr = 0.42f + 0.12f * static_cast<float>(i % 2);
+    p.circle(c.x + std::cos(a) * r * sx * rr, c.y + std::sin(a) * r * sy * rr, std::max(0.6f, r * 0.05f),
+             Hex(0xFFFFFF, 0.55f));
+  }
 }
 
 void DecorRenderer::DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F c, float r, float alpha) {

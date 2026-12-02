@@ -53,6 +53,27 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
+// The ball only rests on a window edge while its centre is inside the span
+// with a radius*0.4 margin: near a corner it slides off instead of sticking.
+inline bool BallOnEdgeSpan(float centerX, float left, float right, float radius) {
+  const float margin = radius * 0.4f;
+  return centerX >= left + margin && centerX <= right - margin;
+}
+
+// Impact squash over ~40 ms: the ball flattens (sy 1 -> 0.45, sx 1 -> 1.45)
+// for 2-3 frames before it bursts.
+struct BallSquash {
+  float sx = 1.f, sy = 1.f;
+};
+inline BallSquash BallSquashScale(float age, float duration = 0.040f) {
+  const float t = std::clamp(duration > 0.f ? age / duration : 1.f, 0.f, 1.f);
+  const float e = t < 0.55f ? t / 0.55f : 1.f;  // ramp in, then hold
+  BallSquash s;
+  s.sx = 1.f + 0.45f * e;
+  s.sy = 1.f - 0.55f * e;
+  return s;
+}
+
 // The pointer counts as rolling along an edge while it is in this band: 45 px
 // above the window/taskbar top down to 30 px below it.
 inline bool BallInRollBand(float cursorY, float edgeTop, float scale = 1.f) {
@@ -136,16 +157,13 @@ inline float BallThrowSpeed(float pointerSpeed, float scale = 1.f) {
 // 4..7 irregular chunks that bounce once or twice before soaking into the drift.
 struct BurstChunk {
   float vx = 0, vy = 0, r = 4.f, rot = 0.f, vr = 0.f;
+  float angleDeg = 0.f;  // launch angle above the surface (5..33)
 };
 // 30..45 cold grains with air drag; tint 0 = #FFFFFF, 1 = #EEF5FF, 2 = #DCE9FF.
 struct BurstGrain {
   float vx = 0, vy = 0, r = 1.5f;
   int tint = 0;
 };
-inline int BallBurstMistCount(float impactSpeed) {
-  const float extra = std::clamp((impactSpeed - kBallShatterSpeed) / 90.f, 0.f, 4.f);
-  return 10 + static_cast<int>(extra);
-}
 inline int BallBurstChunks(float impactSpeed, float impactVx, uint32_t seed, BurstChunk* out, int maxOut) {
   if (!out || maxOut <= 0) return 0;
   uint32_t x = seed ? seed : 0x85EBCA6Bu;
@@ -155,16 +173,21 @@ inline int BallBurstChunks(float impactSpeed, float impactVx, uint32_t seed, Bur
     x ^= x << 5;
     return x;
   };
-  const int count = std::min(maxOut, 4 + static_cast<int>(rnd() % 4));
+  const int count = std::min(maxOut, 6 + static_cast<int>(rnd() % 5));  // 6..10
   const float dir = impactVx >= 0.f ? 1.f : -1.f;
   for (int i = 0; i < count; ++i) {
-    const float side = (i == 0) ? dir : ((rnd() % 2) ? 1.f : -1.f);
-    const float carry = impactVx * (0.55f + 0.01f * static_cast<float>(rnd() % 25));
-    out[i].vx = carry + side * (30.f + static_cast<float>(rnd() % 160));
-    out[i].vy = -(120.f + static_cast<float>(rnd() % 260)) - impactSpeed * 0.05f;
-    out[i].r = 3.5f + static_cast<float>(rnd() % 300) / 100.f;  // 3.5 .. 6.5
+    // A low, surface-hugging fan: 5..32 degrees above the horizon, mostly
+    // forward with the throw, some sideways.
+    const float deg = 5.f + static_cast<float>(rnd() % 280) * 0.1f;  // 5..33
+    const float a = deg * 3.14159265f / 180.f;
+    const float side = (i % 3 == 2) ? -1.f : 1.f;
+    const float sp = 120.f + static_cast<float>(rnd() % 900) * 0.30f + impactSpeed * 0.05f;
+    out[i].vx = impactVx * 0.55f + dir * side * std::cos(a) * sp;
+    out[i].vy = -std::sin(a) * sp;
+    out[i].r = 3.5f + static_cast<float>(rnd() % 300) / 100.f;  // 3.5..6.5
     out[i].rot = static_cast<float>(rnd() % 628) / 100.f;
     out[i].vr = (static_cast<float>(rnd() % 200) / 100.f - 1.f) * 9.f;
+    out[i].angleDeg = deg;
   }
   return count;
 }
@@ -177,14 +200,15 @@ inline int BallBurstGrains(float impactSpeed, float impactVx, uint32_t seed, Bur
     x ^= x << 5;
     return x;
   };
-  const int count = std::min(maxOut, 30 + static_cast<int>(rnd() % 16));
+  const int count = std::min(maxOut, 45 + static_cast<int>(rnd() % 26));  // 45..70
   for (int i = 0; i < count; ++i) {
-    const float t = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.5f;
-    const float a = -2.7f + t * 2.4f + static_cast<float>(rnd() % 100) * 0.002f;
-    const float sp = 90.f + static_cast<float>(rnd() % 900) * 0.35f + impactSpeed * 0.08f;
-    out[i].vx = impactVx * 0.45f + std::cos(a) * sp;
-    out[i].vy = std::sin(a) * sp - 90.f;
-    out[i].r = 1.0f + static_cast<float>(rnd() % 220) / 100.f;  // 1.0 .. 3.2
+    const float dir = impactVx >= 0.f ? 1.f : -1.f;
+    const float deg = 3.f + static_cast<float>(rnd() % 280) * 0.1f;  // 3..31 degrees
+    const float a = deg * 3.14159265f / 180.f;
+    const float sp = 220.f + static_cast<float>(rnd() % 900) * 0.55f + impactSpeed * 0.10f;
+    out[i].vx = impactVx * 0.60f + dir * std::cos(a) * sp;
+    out[i].vy = -std::sin(a) * sp;
+    out[i].r = 0.8f + static_cast<float>(rnd() % 180) / 100.f;  // 0.8 .. 2.6
     out[i].tint = static_cast<int>(rnd() % 3);
   }
   return count;

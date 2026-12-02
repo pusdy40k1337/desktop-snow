@@ -173,26 +173,26 @@ TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
   CHECK(BallBounceSpeed(300.f) > -300.f);
   CHECK(BallBounceSpeed(100.f) == 0.f);
 
-  BurstChunk chunks[8];
-  const int nc = BallBurstChunks(900.f, 600.f, 42, chunks, 8);
-  CHECK(nc >= 4 && nc <= 7);
+  BurstChunk chunks[12];
+  const int nc = BallBurstChunks(900.f, 600.f, 42, chunks, 12);
+  CHECK(nc >= 6 && nc <= 10);
   float meanVx = 0.f;
   for (int i = 0; i < nc; ++i) {
     CHECK(chunks[i].r >= 3.5f && chunks[i].r <= 6.5f);
     CHECK(std::fabs(chunks[i].vr) <= 9.f + 1e-4f);
+    // A low surface-hugging fan: every chunk launches at 5..33 degrees.
+    CHECK(chunks[i].angleDeg >= 5.f && chunks[i].angleDeg <= 33.f);
     meanVx += chunks[i].vx;
   }
   CHECK(meanVx / nc > 0.f);  // a rightward throw carries the mass right
 
-  BurstGrain grains[48];
-  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 48);
-  CHECK(ng >= 30 && ng <= 45);
+  BurstGrain grains[80];
+  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 80);
+  CHECK(ng >= 45 && ng <= 70);
   for (int i = 0; i < ng; ++i) {
-    CHECK(grains[i].r >= 1.0f && grains[i].r <= 3.2f);
+    CHECK(grains[i].r >= 0.8f && grains[i].r <= 2.6f);
     CHECK(grains[i].tint >= 0 && grains[i].tint <= 2);
   }
-  CHECK(BallBurstMistCount(450.f) >= 10 && BallBurstMistCount(450.f) <= 14);
-  CHECK(BallBurstMistCount(1400.f) <= 14);
 }
 
 TEST(rolling_band_accepts_a_pointer_below_the_window_top) {
@@ -202,5 +202,25 @@ TEST(rolling_band_accepts_a_pointer_below_the_window_top) {
   CHECK(BallInRollBand(top + 20.f, top));   // pointer on/slightly below the frame
   CHECK(BallInRollBand(top + 30.f, top));
   CHECK(!BallInRollBand(top + 35.f, top));  // far below: it detaches
+  // The horizontal support margin is separate from the vertical band.
+  CHECK(BallOnEdgeSpan(105.f, 100.f, 200.f, 10.f));
+  CHECK(!BallOnEdgeSpan(103.f, 100.f, 200.f, 10.f));
   CHECK(!BallInRollBand(top - 50.f, top));
+}
+
+TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {
+  // Centre must sit inside the span with a radius*0.4 margin.
+  CHECK(BallOnEdgeSpan(500.f, 100.f, 900.f, 20.f));
+  CHECK(BallOnEdgeSpan(108.f, 100.f, 900.f, 20.f));
+  CHECK(!BallOnEdgeSpan(104.f, 100.f, 900.f, 20.f));   // sticking in the left corner
+  CHECK(!BallOnEdgeSpan(898.f, 100.f, 900.f, 20.f));   // ...or the right one
+  // Squash: starts round, flattens to sy 0.45 / sx 1.45 within ~40 ms.
+  const BallSquash start = BallSquashScale(0.f);
+  CHECK_NEAR(start.sx, 1.0, 1e-6);
+  CHECK_NEAR(start.sy, 1.0, 1e-6);
+  const BallSquash mid = BallSquashScale(0.022f);
+  CHECK(mid.sy < 0.8f && mid.sy > 0.4f);
+  const BallSquash end = BallSquashScale(0.05f);
+  CHECK_NEAR(end.sy, 0.45, 1e-5);
+  CHECK_NEAR(end.sx, 1.45, 1e-5);
 }

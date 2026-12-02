@@ -58,6 +58,10 @@ class DecorRenderer {
   void DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float rot, uint32_t rgb);
   void DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F centre, float radius, uint32_t rgb);
   void DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float alpha);
+  // Motion streak for fast grains and the squashed ball just before it bursts.
+  void DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width, uint32_t rgb);
+  void DrawSnowballSquash(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float spin, float scaleX,
+                          float scaleY);
 
   // Colour picker popup for hats/scarves.
   void DrawColorPicker(const DecorFrame& f, const ColorPickerLayout& layout, int selected);
