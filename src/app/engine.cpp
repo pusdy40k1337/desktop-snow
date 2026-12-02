@@ -2405,6 +2405,7 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
   (void)now;
   if (ballDebris.empty()) return;
   const std::vector<BallEdge> edges = BallEdges();
+  static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
   for (auto& d : ballDebris) {
     d.px = d.x;
     d.py = d.y;
