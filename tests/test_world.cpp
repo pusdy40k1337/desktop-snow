@@ -456,3 +456,27 @@ TEST(world_pile_height_slider_shrinks_live_snow) {
   for (int i = 0; i < 60; ++i) w.update(1.0 + i / 60.0, 1 / 60.f, wins);
   CHECK(w.surface(1)->pile.peak() > 10.5f);
 }
+
+TEST(resting_snowball_presses_a_dent_into_the_drift) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(200.f, pp);
+  // Build a drift of uniform height.
+  // Build a wide, even drift (a real pile is relaxed, not one spike).
+  for (int pass = 0; pass < 150; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 1.2f);
+  const float before = pile.heightAt(100.f);
+  CHECK(before > 10.f);
+  const float removed = pile.indent(100.f, 12.f);
+  CHECK(removed > 0.f);
+  const float under = pile.heightAt(100.f);
+  CHECK(under < before);
+  // The displaced snow is pushed to the rim just outside the contact.
+  const float rim = std::max(pile.heightAt(100.f - 12.f), pile.heightAt(100.f + 12.f));
+  CHECK(rim >= before - 0.01f);
+  // Idempotent: another frame does not dig deeper.
+  const float removed2 = pile.indent(100.f, 12.f);
+  CHECK(removed2 <= removed + 0.01f);
+  CHECK(std::fabs(pile.heightAt(100.f) - under) < 0.05f);
+}

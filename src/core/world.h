@@ -133,6 +133,10 @@ class World {
   // A rolling snowball scooped the snow in [x0, x1) local px of this edge.
   // Returns the collected mass (height-px); the pile keeps its own relaxation.
   float carvePile(uint64_t surfaceId, float x0, float x1);
+  // A resting snowball presses the drift under it (arc dent, snow to the rim).
+  float pressPile(uint64_t surfaceId, float localX, float ballRadius);
+  // Bump of snow left where a snowball shattered.
+  float depositPile(uint64_t surfaceId, float localX, float mass);
 
   const std::unordered_map<uint64_t, Surface>& surfaces() const { return surfaces_; }
   const Surface* surface(uint64_t id) const;

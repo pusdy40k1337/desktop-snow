@@ -345,6 +345,38 @@ float PileModel::carveRange(float x0, float x1) {
   return removed;
 }
 
+float PileModel::indent(float centerX, float ballRadius) {
+  if (h_.empty() || ballRadius <= 0.5f) return 0.f;
+  const float half = ballRadius * 0.85f;
+  const int c0 = columnAt(centerX - half);
+  const int c1 = columnAt(centerX + half);
+  // Shoulder: the highest snow just outside the contact patch.
+  float rim = 0.f;
+  for (int i = std::max(0, c0 - 3); i < c0; ++i) rim = std::max(rim, h_[i]);
+  for (int i = c1 + 1; i <= std::min(columns() - 1, c1 + 3); ++i) rim = std::max(rim, h_[i]);
+  const float contact = rim - ballRadius * 0.55f;
+  if (contact <= 0.f) return 0.f;  // too thin to hold a dent
+  float removed = 0.f;
+  for (int i = c0; i <= c1; ++i) {
+    const float u = (columnCenter(i) - centerX) / half;
+    if (std::fabs(u) >= 1.f) continue;
+    const float profile = std::sqrt(std::max(0.f, 1.f - u * u));
+    const float want = contact * profile;
+    if (h_[i] > want) {
+      removed += (h_[i] - want) * p_.columnStep;
+      h_[i] = want;
+    }
+  }
+  if (removed > 0.f) {
+    for (int side = -1; side <= 1; side += 2) {
+      const int rimCol = columnAt(centerX + static_cast<float>(side) * (half + p_.columnStep * 2.f));
+      h_[rimCol] = std::min(p_.maxHeight, h_[rimCol] + removed * 0.45f / p_.columnStep);
+    }
+    ++version_;
+  }
+  return removed;
+}
+
 void PileModel::melt(float pxPerSecond, float dt) {
   if (pxPerSecond <= 0.f || dt <= 0.f) return;
   float d = pxPerSecond * dt;

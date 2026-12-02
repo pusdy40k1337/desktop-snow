@@ -259,6 +259,19 @@ void World::kick(uint64_t surfaceId, float impulse) {
   if (it != surfaces_.end()) it->second.wobbleVel += impulse;
 }
 
+float World::pressPile(uint64_t surfaceId, float localX, float ballRadius) {
+  auto it = surfaces_.find(surfaceId);
+  if (it == surfaces_.end()) return 0.f;
+  if (!it->second.active || !it->second.pile.width()) return 0.f;
+  return it->second.pile.indent(localX, ballRadius);
+}
+
+float World::depositPile(uint64_t surfaceId, float localX, float mass) {
+  auto it = surfaces_.find(surfaceId);
+  if (it == surfaces_.end() || !it->second.pile.width()) return 0.f;
+  return it->second.pile.deposit(localX, mass);
+}
+
 float World::carvePile(uint64_t surfaceId, float x0, float x1) {
   auto it = surfaces_.find(surfaceId);
   if (it == surfaces_.end()) return 0.f;

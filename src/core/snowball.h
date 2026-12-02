@@ -45,6 +45,78 @@ inline bool SnowballGrabAt(const PileModel& pile, float localX, float above, flo
   return above <= reach && above >= -(4.f * dpiScale);
 }
 
+// ---- flying, landing, bouncing and breaking -------------------------------
+inline constexpr float kBallGravity = 2400.f;
+inline constexpr float kBallRestitution = 0.28f;
+inline constexpr float kBallRestSpeed = 220.f;    // below this the ball just rests
+inline constexpr float kBallShatterSpeed = 780.f;  // hard hit: it breaks apart
+inline constexpr float kBallMaxThrow = 1400.f;
+
+// One decorated edge a flying ball can land on. `z` follows the window order
+// (0 = topmost): a lower window must never catch a ball the top one covers.
+struct BallEdge {
+  uint64_t id = 0;
+  float left = 0, right = 0, topY = 0;
+  int z = 0;
+  bool active = true;
+};
+
+// Crossing test for a downward step: the ball's bottom passed the edge from
+// above to below while its centre is inside the span. Among several crossed
+// edges the topmost (smallest z) wins. Returns the index or -1.
+inline int BallLandingEdge(float prevBottom, float currBottom, float centerX, const BallEdge* edges, int n) {
+  int best = -1;
+  int bestZ = 0;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (!(prevBottom <= e.topY && currBottom >= e.topY)) continue;
+    if (best < 0 || e.z < bestZ) {
+      best = i;
+      bestZ = e.z;
+    }
+  }
+  return best;
+}
+
+inline bool BallShatters(float impactSpeed) { return impactSpeed >= kBallShatterSpeed; }
+
+// Vertical speed after a bounce, or 0 when the hit is too soft to bounce.
+inline float BallBounceSpeed(float impactSpeed) {
+  return impactSpeed >= kBallRestSpeed ? -impactSpeed * kBallRestitution : 0.f;
+}
+
+// Throw velocity from the pointer, clamped so a flick cannot teleport the ball.
+inline float BallThrowSpeed(float pointerSpeed, float scale = 1.f) {
+  return std::clamp(pointerSpeed, -kBallMaxThrow * scale, kBallMaxThrow * scale);
+}
+
+// 15..25 debris pieces for a shattered ball, deterministic per ball id.
+struct ShatterPiece {
+  float vx = 0, vy = 0, r = 1.f;
+};
+inline int BallShatterPieces(float impactSpeed, uint32_t seed, ShatterPiece* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x9E3779B9u;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const float extra = std::clamp((impactSpeed - kBallShatterSpeed) / 45.f, 0.f, 10.f);
+  const int count = std::min(maxOut, 15 + static_cast<int>(extra));
+  for (int i = 0; i < count; ++i) {
+    const float a = -3.14159265f + (static_cast<float>(rnd() % 6283) / 1000.f);
+    const float sp = 60.f + static_cast<float>(rnd() % 1000) * 0.22f + extra * 12.f;
+    out[i].vx = std::cos(a) * sp;
+    out[i].vy = std::sin(a) * sp - 140.f;  // a little pop upwards
+    out[i].r = 1.2f + static_cast<float>(rnd() % 100) * 0.02f;
+  }
+  return count;
+}
+
 // Ball radius from the snow it has collected (mass = height-px summed over the
 // carved columns). Starts at `radius0`, grows quickly - ~1.5-2 s of rolling
 // makes a proper big ball - then saturates so it cannot eat the whole drift.

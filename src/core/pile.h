@@ -66,6 +66,12 @@ class PileModel {
   // Same, restricted to [x0, x1) local px, fraction can taper towards the range ends.
   float removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,
                     std::vector<PileDebris>& out);
+  // A snowball resting/rolling on the drift presses it down along a circular
+  // arc: the contact columns drop to a cosine profile, the displaced snow is
+  // pushed into the rim just outside the contact. Idempotent (calling it every
+  // frame converges instead of digging forever). Returns the displaced mass.
+  float indent(float centerX, float ballRadius);
+
   // Slow uniform melting, px per second.
   void melt(float pxPerSecond, float dt);
   // Snowball rolling: takes ALL snow in [x0, x1) local px (a ball scoops the
