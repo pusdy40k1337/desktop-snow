@@ -516,3 +516,20 @@ TEST(impact_crater_is_lopsided_towards_the_throw) {
   const float backward = pile.heightAt(100.f - 20.f);
   CHECK(forward > backward);
 }
+
+TEST(pile_resize_reuses_its_buffer_during_a_drag) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(200.f, pp);
+  for (int pass = 0; pass < 60; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 1.0f);
+  const float anchored = pile.heightAt(10.f);
+  const size_t cap0 = pile.capacity();
+  // A 1 px-per-frame drag from 200 to 600 px must not reallocate a fresh
+  // heightmap every frame (the buffer is reused) and keeps the left edge.
+  for (int w = 201; w <= 600; ++w) pile.resize(0.f, pile.width(), 0.f, static_cast<float>(w));
+  CHECK(pile.columns() >= 199);
+  CHECK(pile.capacity() <= std::max<size_t>(cap0, static_cast<size_t>(600 / 3 + 8)) * 2);
+  CHECK_NEAR(pile.heightAt(10.f), anchored, 0.05);
+}

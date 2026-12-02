@@ -224,3 +224,18 @@ TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {
   CHECK_NEAR(end.sy, 0.45, 1e-5);
   CHECK_NEAR(end.sx, 1.45, 1e-5);
 }
+
+TEST(no_magnetic_attraction_to_the_window_top) {
+  // 20 px above the frame: no contact, the held ball follows the pointer.
+  CHECK(!BallTouchesEdge(1000.f - 20.f, 1000.f));
+  // Actually touching (within 3 px): contact and rolling.
+  CHECK(BallTouchesEdge(1002.f, 1000.f));
+  CHECK(BallTouchesEdge(998.f, 1000.f));
+  // Released two pixels into the line: the tolerant landing still catches it.
+  BallEdge e[1];
+  e[0] = {1, 0.f, 800.f, 1000.f, 0, true, false};
+  CHECK(BallLandingEdge(1002.f, 1010.f, 400.f, e, 1) == -1);
+  CHECK(BallLandingEdgeTol(1002.f, 1010.f, 400.f, e, 1, 2.5f) == 0);
+  // A ball released above the frame lands through normal gravity crossing.
+  CHECK(BallLandingEdge(995.f, 1003.f, 400.f, e, 1) == 0);
+}

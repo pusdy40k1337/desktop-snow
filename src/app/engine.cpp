@@ -2225,37 +2225,15 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
         SpawnSnowmanFromTower(*host, ballLastNow);
       }
     } else {
-      bool seated = false;
       if (const Surface* rel = world.surface(held->surface)) {
-        const float top = static_cast<float>(rel->rect.top);
-        const float scale = rel->scale;
-        const float bottom = held->y + held->radius;
-        const bool nearTop = bottom >= top - 10.f * scale && bottom <= top + 30.f * scale;
-        const bool slow = std::fabs(cursorVx) < 520.f && std::fabs(cursorVy) < 520.f;
-        const float centerX = static_cast<float>(rel->rect.left) + held->localX;
-        const bool supported = BallOnEdgeSpan(centerX, static_cast<float>(rel->rect.left),
-                                              static_cast<float>(rel->rect.right), held->radius);
-        if (nearTop && slow && supported) {
-          // Simply put down on the edge: bind to this window at once.
-          held->falling = false;
-          held->vy = 0.f;
-          held->vx = 0.f;
-          held->localX = std::clamp(held->localX, 0.f, std::max(0.f, rel->pile.width()));
-          held->y = top - held->radius;
-          world.pressPile(held->surface, held->localX, held->radius);
-          seated = true;
-        }
+        held->flightX = static_cast<float>(rel->rect.left) + held->localX;
       }
-      if (!seated) {
-        if (const Surface* rel = world.surface(held->surface)) {
-          held->flightX = static_cast<float>(rel->rect.left) + held->localX;
-        }
-        // Fling: the ball keeps the pointer's velocity (clamped) so it can be
-        // thrown onto a window above the taskbar.
-        held->vx = BallThrowSpeed(cursorVx, 0.9f) * 0.9f;
-        held->vy = BallThrowSpeed(cursorVy, 1.0f);
-        held->falling = true;
-      }
+      // Free fall with the pointer's velocity: no snapping to the frame in the
+      // air. A ball released right above the edge lands within a frame or two
+      // and is bound by the normal landing code.
+      held->vx = BallThrowSpeed(cursorVx, 0.9f) * 0.9f;
+      held->vy = BallThrowSpeed(cursorVy, 1.0f);
+      held->falling = true;
     }
     return true;
   }
@@ -2524,7 +2502,9 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       b.flightX += b.vx * dt;
       b.y += b.vy * dt;
       const float currBottom = b.y + b.radius;
-      int hit = BallLandingEdge(prevBottom, currBottom, b.flightX, edges.data(), static_cast<int>(edges.size()));
+      const float landTol = 2.5f * (s ? s->scale : 1.f);
+      int hit = BallLandingEdgeTol(prevBottom, currBottom, b.flightX, edges.data(),
+                                   static_cast<int>(edges.size()), landTol);
       if (hit < 0) {
         // The taskbar is an unconditional floor: a ball already a couple of
         // pixels into the drift must not sink through it.
@@ -2586,40 +2566,36 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
         wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
       }
-      // Rolling band along this edge: 45 px above the top down to 30 px below
-      // it (a tall drift or a slightly low pointer still rolls and grows).
+      // No attraction from a distance: the ball only touches the edge when its
+      // bottom is within 3 px of the top line and the centre is inside the span.
       const bool inSpan =
           BallOnEdgeSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
                          static_cast<float>(s->rect.right), b.radius);
-      const bool inBand = inSpan && BallInRollBand(wantedY, edgeTop, scale);
+      const bool contact = inSpan && BallTouchesEdge(wantedY + b.radius, edgeTop, scale, 3.f);
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
-      if (inBand && hasSnow && std::fabs(dx) > 0.01f) {
-        // The ball grows with the distance it rolls and scoops the snow it
-        // passes over; the dent follows underneath.
-        b.radius = BallRollRadius(b.radius, dx, b.radius0);
-        const float half = std::max(b.radius, b.radius0);
-        const float step = std::max(3.f, b.radius0);
-        const int n = std::max(1, static_cast<int>(std::fabs(dx) / step) + 1);
-        float collected = 0.f;
-        for (int i = 1; i <= n; ++i) {
-          const float mid = from + dx * static_cast<float>(i) / static_cast<float>(n);
-          const float a = std::clamp(mid - half, 0.f, s->pile.width());
-          const float e = std::clamp(mid + half, 0.f, s->pile.width());
-          collected += world.carvePile(b.surface, a, e);
+      if (contact) {
+        b.y = edgeTop - b.radius;  // ride the surface while it is really touched
+        if (hasSnow && std::fabs(dx) > 0.01f) {
+          b.radius = BallRollRadius(b.radius, dx, b.radius0);
+          const float half = std::max(b.radius, b.radius0);
+          const float step = std::max(3.f, b.radius0);
+          const int n = std::max(1, static_cast<int>(std::fabs(dx) / step) + 1);
+          float collected = 0.f;
+          for (int i = 1; i <= n; ++i) {
+            const float mid = from + dx * static_cast<float>(i) / static_cast<float>(n);
+            const float a = std::clamp(mid - half, 0.f, s->pile.width());
+            const float e = std::clamp(mid + half, 0.f, s->pile.width());
+            collected += world.carvePile(b.surface, a, e);
+          }
+          b.mass += collected;
+          b.spin += dx / std::max(4.f, b.radius);
+          world.pressPile(b.surface, lx, b.radius);
         }
-        b.mass += collected;
-        b.spin += dx / std::max(4.f, b.radius);
-        world.pressPile(b.surface, lx, b.radius);
-        // Ride the surface line so the growing ball never sinks into the edge.
-        b.y = edgeTop - b.radius;
-      } else if (wantedY > edgeTop + 35.f * scale) {
-        // Pulled far below the edge: the ball is off the edge and will drop.
-        b.y = wantedY;
       } else {
-        // In the air: keep the collected size and follow the pointer.
-        b.y = BallClampToFloor(wantedY, edgeTop, b.radius, 1.5f * scale);
+        // Free follow: only the taskbar floor (already applied to wantedY).
+        b.y = wantedY;
       }
       b.localX = lx;
       b.flightX = static_cast<float>(s->rect.left) + lx;

@@ -218,11 +218,15 @@ float PileModel::resize(float oldLeft, float oldRight, float newLeft, float newR
   int nNew = std::max(1, static_cast<int>(std::ceil(newW / p_.columnStep)));
   bool leftSame = std::fabs(newLeft - oldLeft) < 0.5f;
   bool rightSame = std::fabs(newRight - oldRight) < 0.5f;
-  if (nNew == n && std::fabs(newW - width_) < 0.5f) {
+  // Sub-pixel drags only move the span; no resample and no geometry rebuild.
+  if (nNew == n && std::fabs(newW - width_) < 1.0f) {
     width_ = newW;
     return 0.f;
   }
-  std::vector<float> next(static_cast<size_t>(nNew), 0.f);
+  // The scratch buffer is reused across resizes: dragging an edge must not
+  // allocate a fresh heightmap on every mouse move.
+  tmp_.assign(static_cast<size_t>(nNew), 0.f);
+  std::vector<float>& next = tmp_;
   float spilled = 0.f;
   if (leftSame) {
     for (int i = 0; i < n; ++i) {

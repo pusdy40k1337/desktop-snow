@@ -42,6 +42,7 @@ class PileModel {
   float heightAt(float localX) const;        // linear interpolation, 0 outside
   float capAt(int i) const;                  // max height allowed at column i
   float mass() const;
+  size_t capacity() const { return h_.capacity(); }  // reusable buffer, no per-resize alloc
   float peak() const;
   bool empty() const { return peak() < 0.25f; }
   uint32_t version() const { return version_; }  // bumps whenever the shape changes

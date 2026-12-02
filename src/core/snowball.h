@@ -53,6 +53,13 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
+// Actual contact with the edge: the bottom is within 3 px of the top line.
+// No attraction from a distance: a held ball follows the pointer until it
+// really touches the surface.
+inline bool BallTouchesEdge(float bottomY, float edgeTopY, float scale = 1.f, float tolPx = 3.f) {
+  return std::fabs(bottomY - edgeTopY) <= tolPx * scale;
+}
+
 // The ball only rests on a window edge while its centre is inside the span
 // with a radius*0.4 margin: near a corner it slides off instead of sticking.
 inline bool BallOnEdgeSpan(float centerX, float left, float right, float radius) {
@@ -136,6 +143,25 @@ inline int BallTaskbarClamp(float currBottom, float centerX, const BallEdge* edg
     if (centerX < e.left || centerX > e.right) continue;
     if (currBottom >= e.topY) {
       if (best < 0) best = i;
+    }
+  }
+  return best;
+}
+
+// Landing with a small tolerance: a ball released a couple of pixels into the
+// line still lands instead of falling through.
+inline int BallLandingEdgeTol(float prevBottom, float currBottom, float centerX, const BallEdge* edges, int n,
+                              float tol) {
+  int best = -1;
+  int bestZ = 0;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (!(prevBottom <= e.topY + tol && currBottom >= e.topY)) continue;
+    if (best < 0 || e.z < bestZ) {
+      best = i;
+      bestZ = e.z;
     }
   }
   return best;
