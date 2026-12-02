@@ -2536,7 +2536,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       if (!GetCursorPos(&pt)) continue;
       const float lx = std::clamp(static_cast<float>(pt.x) - static_cast<float>(s->rect.left), 0.f,
                                   std::max(0.f, s->pile.width()));
-      const float floorY = BallFloorY(edgeTop, b.radius, 1.5f * scale);
       float wantedY = static_cast<float>(pt.y);
       // Absolute taskbar floor, even when the ball belongs to a window above it.
       for (const Surface* ts : world.drawOrder()) {

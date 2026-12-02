@@ -1709,10 +1709,8 @@ void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r,
   }
   sink->EndFigure(D2D1_FIGURE_END_CLOSED);
   sink->Close();
-  brush_->SetColor(Hex(rgb, 0.98f));
-  dc_->FillGeometry(geo.Get(), brush_.Get());
-  brush_->SetColor(Hex(0xB9CBDF, 0.8f));
-  dc_->DrawGeometry(geo.Get(), brush_.Get(), std::max(0.8f, r * 0.10f));
+  dc_->FillGeometry(geo.Get(), brush_(Hex(rgb, 0.98f)));
+  dc_->DrawGeometry(geo.Get(), brush_(Hex(0xB9CBDF, 0.8f)), std::max(0.8f, r * 0.10f));
   // Crumb highlight.
   p.circle(c.x - r * 0.25f, c.y - r * 0.30f, r * 0.22f, Hex(0xFFFFFF, 0.75f));
 }
