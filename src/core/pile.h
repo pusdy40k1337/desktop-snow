@@ -71,6 +71,9 @@ class PileModel {
   // pushed into the rim just outside the contact. Idempotent (calling it every
   // frame converges instead of digging forever). Returns the displaced mass.
   float indent(float centerX, float ballRadius);
+  // Impact crater: a round dent plus a lopsided snow rim pushed towards `dir`
+  // (+1 = right, -1 = left), i.e. the direction the ball was thrown.
+  float crater(float centerX, float halfWidth, float depth, int dir);
 
   // Slow uniform melting, px per second.
   void melt(float pxPerSecond, float dt);

@@ -53,6 +53,12 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
+// The pointer counts as rolling along an edge while it is in this band: 45 px
+// above the window/taskbar top down to 30 px below it.
+inline bool BallInRollBand(float cursorY, float edgeTop, float scale = 1.f) {
+  return cursorY >= edgeTop - 45.f * scale && cursorY <= edgeTop + 30.f * scale;
+}
+
 // Radius after rolling `dx` px over snow: grows with the distance travelled and
 // saturates at the same cap the mass model uses.
 inline float BallRollRadius(float radius, float dx, float radius0, float maxFactor = 7.5f,
@@ -124,6 +130,64 @@ inline float BallBounceSpeed(float impactSpeed) {
 // Throw velocity from the pointer, clamped so a flick cannot teleport the ball.
 inline float BallThrowSpeed(float pointerSpeed, float scale = 1.f) {
   return std::clamp(pointerSpeed, -kBallMaxThrow * scale, kBallMaxThrow * scale);
+}
+
+// ---- three-layer burst ------------------------------------------------------
+// 4..7 irregular chunks that bounce once or twice before soaking into the drift.
+struct BurstChunk {
+  float vx = 0, vy = 0, r = 4.f, rot = 0.f, vr = 0.f;
+};
+// 30..45 cold grains with air drag; tint 0 = #FFFFFF, 1 = #EEF5FF, 2 = #DCE9FF.
+struct BurstGrain {
+  float vx = 0, vy = 0, r = 1.5f;
+  int tint = 0;
+};
+inline int BallBurstMistCount(float impactSpeed) {
+  const float extra = std::clamp((impactSpeed - kBallShatterSpeed) / 90.f, 0.f, 4.f);
+  return 10 + static_cast<int>(extra);
+}
+inline int BallBurstChunks(float impactSpeed, float impactVx, uint32_t seed, BurstChunk* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x85EBCA6Bu;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const int count = std::min(maxOut, 4 + static_cast<int>(rnd() % 4));
+  const float dir = impactVx >= 0.f ? 1.f : -1.f;
+  for (int i = 0; i < count; ++i) {
+    const float side = (i == 0) ? dir : ((rnd() % 2) ? 1.f : -1.f);
+    const float carry = impactVx * (0.55f + 0.01f * static_cast<float>(rnd() % 25));
+    out[i].vx = carry + side * (30.f + static_cast<float>(rnd() % 160));
+    out[i].vy = -(120.f + static_cast<float>(rnd() % 260)) - impactSpeed * 0.05f;
+    out[i].r = 3.5f + static_cast<float>(rnd() % 300) / 100.f;  // 3.5 .. 6.5
+    out[i].rot = static_cast<float>(rnd() % 628) / 100.f;
+    out[i].vr = (static_cast<float>(rnd() % 200) / 100.f - 1.f) * 9.f;
+  }
+  return count;
+}
+inline int BallBurstGrains(float impactSpeed, float impactVx, uint32_t seed, BurstGrain* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x27D4EB2Fu;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const int count = std::min(maxOut, 30 + static_cast<int>(rnd() % 16));
+  for (int i = 0; i < count; ++i) {
+    const float t = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.5f;
+    const float a = -2.7f + t * 2.4f + static_cast<float>(rnd() % 100) * 0.002f;
+    const float sp = 90.f + static_cast<float>(rnd() % 900) * 0.35f + impactSpeed * 0.08f;
+    out[i].vx = impactVx * 0.45f + std::cos(a) * sp;
+    out[i].vy = std::sin(a) * sp - 90.f;
+    out[i].r = 1.0f + static_cast<float>(rnd() % 220) / 100.f;  // 1.0 .. 3.2
+    out[i].tint = static_cast<int>(rnd() % 3);
+  }
+  return count;
 }
 
 // 15..25 debris pieces for a shattered ball, deterministic per ball id.

@@ -256,7 +256,12 @@ struct Engine::Impl {
   // True while a ball is held/sculpted: the cursor must not erase the drift.
   bool sculpting = false;
   struct BallDebris {
+    int kind = 0;  // 0 = irregular chunk, 1 = cold grain, 2 = powder mist
     float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
+    float rot = 0, vr = 0;
+    float life = 0, maxLife = 0, baseR = 0;
+    int bounces = 0;
+    uint32_t tint = 0xFFFFFF;
   };
   std::vector<BallDebris> ballDebris;
   std::vector<BallEdge> BallEdges() const;
@@ -1986,7 +1991,15 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     for (const auto& d : ballDebris) {
       if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
-      decorR.DrawSnowball(f, D2D1::Point2F(d.x, d.y), d.r, 0.f);
+      const D2D1_POINT_2F c = D2D1::Point2F(d.x, d.y);
+      if (d.kind == 0) {
+        decorR.DrawSnowChunk(f, c, d.r, d.rot, d.tint);
+      } else if (d.kind == 1) {
+        decorR.DrawSnowGrain(f, c, d.r, d.tint);
+      } else {
+        const float alpha = d.maxLife > 0.f ? (1.f - d.life / d.maxLife) * 0.55f : 0.f;
+        decorR.DrawSnowMist(f, c, d.r, alpha);
+      }
       content = true;
     }
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
@@ -2193,14 +2206,34 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
         SpawnSnowmanFromTower(*host, ballLastNow);
       }
     } else {
+      bool seated = false;
       if (const Surface* rel = world.surface(held->surface)) {
-        held->flightX = static_cast<float>(rel->rect.left) + held->localX;
+        const float top = static_cast<float>(rel->rect.top);
+        const float scale = rel->scale;
+        const float bottom = held->y + held->radius;
+        const bool nearTop = bottom >= top - 10.f * scale && bottom <= top + 30.f * scale;
+        const bool slow = std::fabs(cursorVx) < 520.f && std::fabs(cursorVy) < 520.f;
+        if (nearTop && slow) {
+          // Simply put down on the edge: bind to this window at once.
+          held->falling = false;
+          held->vy = 0.f;
+          held->vx = 0.f;
+          held->localX = std::clamp(held->localX, 0.f, std::max(0.f, rel->pile.width()));
+          held->y = top - held->radius;
+          world.pressPile(held->surface, held->localX, held->radius);
+          seated = true;
+        }
       }
-      // Fling: the ball keeps the pointer's velocity (clamped) so it can be
-      // thrown onto a window above the taskbar.
-      held->vx = BallThrowSpeed(cursorVx, 0.9f) * 0.9f;
-      held->vy = BallThrowSpeed(cursorVy, 1.0f);
-      held->falling = true;
+      if (!seated) {
+        if (const Surface* rel = world.surface(held->surface)) {
+          held->flightX = static_cast<float>(rel->rect.left) + held->localX;
+        }
+        // Fling: the ball keeps the pointer's velocity (clamped) so it can be
+        // thrown onto a window above the taskbar.
+        held->vx = BallThrowSpeed(cursorVx, 0.9f) * 0.9f;
+        held->vy = BallThrowSpeed(cursorVy, 1.0f);
+        held->falling = true;
+      }
     }
     return true;
   }
@@ -2301,9 +2334,24 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
   if (ballDebris.empty()) return;
   const std::vector<BallEdge> edges = BallEdges();
   for (auto& d : ballDebris) {
-    d.vy += kBallGravity * 0.9f * dt;
+    if (d.kind == 2) {
+      // Powder mist: expands fast, drifts with the impact and fades out.
+      d.life += dt;
+      const float t = d.maxLife > 0.f ? d.life / d.maxLife : 1.f;
+      d.r = d.baseR * (1.f + 2.6f * t);
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vx *= std::exp(-3.5f * dt);
+      d.vy *= std::exp(-3.5f * dt);
+      if (t >= 1.f) d.r = 0.f;
+      continue;
+    }
+    const bool grain = d.kind == 1;
+    d.vy += (grain ? 1300.f : 1750.f) * dt;
+    d.vx *= std::exp(-(grain ? 2.4f : 0.55f) * dt);  // air drag on the spray
     d.x += d.vx * dt;
     d.y += d.vy * dt;
+    d.rot += d.vr * dt;
     int best = -1, bestZ = 0;
     for (int i = 0; i < static_cast<int>(edges.size()); ++i) {
       const BallEdge& e = edges[i];
@@ -2319,9 +2367,20 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
       const Surface* sf = world.surface(e.id);
       if (sf && sf->pile.width() > 0.f) {
         const float lx = std::clamp(d.x - static_cast<float>(sf->rect.left), 0.f, sf->pile.width());
-        world.depositPile(e.id, lx, std::max(0.6f, d.r * 0.55f));
+        const float top = static_cast<float>(sf->rect.top);
+        if (!grain && d.bounces > 0 && d.vy > 60.f) {
+          // Chunks skip once or twice over the drift before soaking in.
+          d.bounces--;
+          d.y = top - d.r;
+          d.vy = -std::fabs(d.vy) * 0.34f;
+          d.vx *= 0.62f;
+          d.vr *= 0.6f;
+          world.depositPile(e.id, lx, d.r * 0.18f);
+          continue;
+        }
+        world.depositPile(e.id, lx, grain ? std::max(0.5f, d.r * 0.5f) : d.r * 0.85f);
       }
-      d.r = 0.f;  // settled
+      d.r = 0.f;
     } else if (d.y > 4000.f) {
       d.r = 0.f;
     }
@@ -2402,22 +2461,60 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
           const bool shatter = BallShatters(impact) ||
                                (e.taskbar && fromWindow && impact >= kBallForceShatterTaskbar);
           if (shatter) {
-            // It breaks apart: a fan of debris flies out and settles into the
-            // drift where each piece lands.
-            ShatterPiece pieces[40];
+            // It breaks apart. The burst inherits the throw momentum: chunks
+            // bounce across the drift, grains decelerate in the air, and a
+            // powder puff blooms at the impact point.
             const float burst = std::max(impact, kBallShatterSpeed);
-            const int n = BallShatterPieces(burst, b.id * 2654435761u, pieces, 40);
-            for (int i = 0; i < n; ++i) {
+            const float impactVx = b.vx;
+            const float top = static_cast<float>(ns->rect.top);
+            const uint32_t seed = b.id * 2654435761u;
+            const int dir = impactVx >= 0.f ? 1 : -1;
+            BurstChunk chunks[8];
+            const int nc = BallBurstChunks(burst, impactVx, seed ^ 0x51ED270Bu, chunks, 8);
+            for (int i = 0; i < nc; ++i) {
               BallDebris d;
-              d.x = b.flightX + pieces[i].vx * 0.01f;
-              d.y = static_cast<float>(ns->rect.top) - pieces[i].r * ns->scale;
-              d.vx = pieces[i].vx * ns->scale;
-              d.vy = pieces[i].vy * ns->scale;
-              d.r = pieces[i].r * ns->scale;
+              d.kind = 0;
+              d.x = b.flightX + chunks[i].vx * 0.006f;
+              d.y = top - chunks[i].r * ns->scale;
+              d.vx = chunks[i].vx * ns->scale;
+              d.vy = chunks[i].vy * ns->scale;
+              d.r = chunks[i].r * ns->scale;
+              d.rot = chunks[i].rot;
+              d.vr = chunks[i].vr;
+              d.bounces = 1 + (i % 2);
+              d.tint = (i % 3 == 0) ? 0xEEF5FF : 0xFFFFFF;
               ballDebris.push_back(d);
             }
-            world.puff(Vec2(b.flightX, static_cast<float>(ns->rect.top)), 8, ns->scale);
-            world.depositPile(e.id, b.localX, b.radius * 0.8f);
+            BurstGrain grains[48];
+            const int ng = BallBurstGrains(burst, impactVx, seed ^ 0x9E3779B9u, grains, 48);
+            static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
+            for (int i = 0; i < ng; ++i) {
+              BallDebris d;
+              d.kind = 1;
+              d.x = b.flightX + grains[i].vx * 0.004f;
+              d.y = top - grains[i].r * ns->scale;
+              d.vx = grains[i].vx * ns->scale;
+              d.vy = grains[i].vy * ns->scale;
+              d.r = grains[i].r * ns->scale;
+              d.tint = kTint[grains[i].tint % 3];
+              ballDebris.push_back(d);
+            }
+            const int nm = BallBurstMistCount(burst);
+            for (int i = 0; i < nm; ++i) {
+              BallDebris d;
+              d.kind = 2;
+              const float a = static_cast<float>(i) * 6.2831853f / static_cast<float>(std::max(1, nm));
+              const float spread = (6.f + static_cast<float>(i % 4) * 3.f) * ns->scale;
+              d.x = b.flightX + std::cos(a) * spread;
+              d.y = top - (4.f + static_cast<float>(i % 3) * 4.f) * ns->scale;
+              d.vx = (impactVx * 0.22f + std::cos(a) * 40.f) * ns->scale;
+              d.vy = -25.f * ns->scale;
+              d.baseR = (7.f + static_cast<float>(i % 3) * 2.5f) * ns->scale;
+              d.r = d.baseR;
+              d.maxLife = 0.25f + 0.03f * static_cast<float>(i % 5);
+              ballDebris.push_back(d);
+            }
+            world.craterPile(e.id, b.localX, b.radius * 1.25f, std::min(7.f, 2.f + b.radius * 0.12f), dir);
             gone.push_back(b.id);
             continue;
           }
@@ -2447,14 +2544,15 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
         wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
       }
-      // Rolling contact: the ball's bottom is near the window edge or near the
-      // local snow surface (a drift lifts it off the edge).
-      const float snowTop = edgeTop - s->pile.heightAt(lx);
-      const bool rolling = BallIsRolling(wantedY + b.radius, edgeTop, snowTop, scale);
+      // Rolling band along this edge: 45 px above the top down to 30 px below
+      // it (a tall drift or a slightly low pointer still rolls and grows).
+      const float inSpan = static_cast<float>(pt.x) >= static_cast<float>(s->rect.left) &&
+                           static_cast<float>(pt.x) <= static_cast<float>(s->rect.right);
+      const bool inBand = inSpan && BallInRollBand(wantedY, edgeTop, scale);
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
-      if (rolling && hasSnow && std::fabs(dx) > 0.01f) {
+      if (inBand && hasSnow && std::fabs(dx) > 0.01f) {
         // The ball grows with the distance it rolls and scoops the snow it
         // passes over; the dent follows underneath.
         b.radius = BallRollRadius(b.radius, dx, b.radius0);
@@ -2473,6 +2571,9 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         world.pressPile(b.surface, lx, b.radius);
         // Ride the surface line so the growing ball never sinks into the edge.
         b.y = edgeTop - b.radius;
+      } else if (wantedY > edgeTop + 35.f * scale) {
+        // Pulled far below the edge: the ball is off the edge and will drop.
+        b.y = wantedY;
       } else {
         // In the air: keep the collected size and follow the pointer.
         b.y = BallClampToFloor(wantedY, edgeTop, b.radius, 1.5f * scale);

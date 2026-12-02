@@ -377,6 +377,31 @@ float PileModel::indent(float centerX, float ballRadius) {
   return removed;
 }
 
+float PileModel::crater(float centerX, float halfWidth, float depth, int dir) {
+  if (h_.empty() || halfWidth <= 0.5f || depth <= 0.f) return 0.f;
+  const int c0 = columnAt(centerX - halfWidth);
+  const int c1 = columnAt(centerX + halfWidth);
+  float removed = 0.f;
+  for (int i = c0; i <= c1; ++i) {
+    const float u = (columnCenter(i) - centerX) / halfWidth;
+    if (std::fabs(u) >= 1.f) continue;
+    const float bite = depth * (1.f - u * u);
+    const float want = std::max(0.f, h_[i] - bite);
+    removed += (h_[i] - want) * p_.columnStep;
+    h_[i] = want;
+  }
+  if (removed > 0.f) {
+    // The rim is lopsided: most of the displaced snow is thrown forward.
+    const int side = dir >= 0 ? 1 : -1;
+    const int rimFwd = columnAt(centerX + static_cast<float>(side) * (halfWidth + p_.columnStep * 2.f));
+    const int rimBack = columnAt(centerX - static_cast<float>(side) * (halfWidth + p_.columnStep * 2.f));
+    h_[rimFwd] = std::min(p_.maxHeight, h_[rimFwd] + removed * 0.60f / p_.columnStep);
+    h_[rimBack] = std::min(p_.maxHeight, h_[rimBack] + removed * 0.25f / p_.columnStep);
+    ++version_;
+  }
+  return removed;
+}
+
 void PileModel::melt(float pxPerSecond, float dt) {
   if (pxPerSecond <= 0.f || dt <= 0.f) return;
   float d = pxPerSecond * dt;

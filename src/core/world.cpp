@@ -272,6 +272,12 @@ float World::depositPile(uint64_t surfaceId, float localX, float mass) {
   return it->second.pile.deposit(localX, mass);
 }
 
+float World::craterPile(uint64_t surfaceId, float localX, float halfWidth, float depth, int dir) {
+  auto it = surfaces_.find(surfaceId);
+  if (it == surfaces_.end() || !it->second.pile.width()) return 0.f;
+  return it->second.pile.crater(localX, halfWidth, depth, dir);
+}
+
 float World::carvePile(uint64_t surfaceId, float x0, float x1) {
   auto it = surfaces_.find(surfaceId);
   if (it == surfaces_.end()) return 0.f;

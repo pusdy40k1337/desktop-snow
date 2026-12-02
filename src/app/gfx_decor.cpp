@@ -1676,6 +1676,75 @@ void DecorRenderer::DrawSnowball(const DecorFrame& f, D2D1_POINT_2F c, float r, 
   p.circle(c.x - r * 0.3f, c.y - r * 0.34f, r * 0.16f, Hex(0xFFFFFF, 0.85f));
 }
 
+// Shatter visuals: irregular chunks, cold grains and a powder-mist puff.
+void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r, float rot, uint32_t rgb) {
+  (void)f;
+  if (!dc_ || !factory_ || r < 0.5f) return;
+  ensureGeometry();
+  const Painter p(dc_, brush_, roundCap_.Get());
+  // Contact shadow under the chunk.
+  p.ellipse(c.x, c.y + r * 0.72f, r * 0.85f, r * 0.24f, Hex(0x1A2233, 0.20f));
+
+  ComPtr<ID2D1PathGeometry> geo;
+  if (FAILED(factory_->CreatePathGeometry(&geo))) return;
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(geo->Open(&sink))) return;
+  uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
+  auto rnd = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
+  };
+  const int n = 7;
+  for (int i = 0; i < n; ++i) {
+    const float a = rot + static_cast<float>(i) * 6.2831853f / static_cast<float>(n);
+    const float rr = r * (0.74f + static_cast<float>(rnd() % 100) * 0.0042f);
+    const D2D1_POINT_2F pt = D2D1::Point2F(c.x + std::cos(a) * rr, c.y + std::sin(a) * rr * 0.94f);
+    if (i == 0) {
+      sink->BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
+    } else {
+      sink->AddLine(pt);
+    }
+  }
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  sink->Close();
+  brush_->SetColor(Hex(rgb, 0.98f));
+  dc_->FillGeometry(geo.Get(), brush_.Get());
+  brush_->SetColor(Hex(0xB9CBDF, 0.8f));
+  dc_->DrawGeometry(geo.Get(), brush_.Get(), std::max(0.8f, r * 0.10f));
+  // Crumb highlight.
+  p.circle(c.x - r * 0.25f, c.y - r * 0.30f, r * 0.22f, Hex(0xFFFFFF, 0.75f));
+}
+
+void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r, uint32_t rgb) {
+  (void)f;
+  if (!dc_ || r < 0.3f) return;
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.circle(c.x, c.y, r, Hex(rgb, 0.95f));
+  p.circle(c.x - r * 0.3f, c.y - r * 0.3f, r * 0.4f, Hex(0xFFFFFF, 0.65f));
+}
+
+void DecorRenderer::DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F c, float r, float alpha) {
+  (void)f;
+  if (!dc_ || r < 0.5f || alpha <= 0.005f) return;
+  D2D1_GRADIENT_STOP stops[2];
+  stops[0].position = 0.f;
+  stops[0].color = Hex(0xF4F9FF, std::clamp(alpha, 0.f, 1.f));
+  stops[1].position = 1.f;
+  stops[1].color = Hex(0xDCE9FF, 0.f);
+  ComPtr<ID2D1GradientStopCollection> coll;
+  if (FAILED(dc_->CreateGradientStopCollection(stops, 2, &coll))) return;
+  D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props;
+  props.center = c;
+  props.gradientOriginOffset = D2D1::Point2F(0.f, 0.f);
+  props.radiusX = r;
+  props.radiusY = r * 0.78f;
+  ComPtr<ID2D1RadialGradientBrush> brush;
+  if (FAILED(dc_->CreateRadialGradientBrush(props, coll.Get(), &brush))) return;
+  dc_->FillEllipse(D2D1::Ellipse(c, r, r * 0.78f), brush.Get());
+}
+
 void DecorRenderer::DrawColorPicker(const DecorFrame& f, const ColorPickerLayout& layout, int selected) {
   if (!dc_ || layout.bar.empty() || layout.swatches.empty()) return;
   const float dpi = f.dpiScale > 0.f ? f.dpiScale : 1.f;

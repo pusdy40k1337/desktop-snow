@@ -140,6 +140,8 @@ class World {
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
   // Bump of snow left where a snowball shattered.
   float depositPile(uint64_t surfaceId, float localX, float mass);
+  // Impact crater with a forward rim, used when a snowball breaks apart.
+  float craterPile(uint64_t surfaceId, float localX, float halfWidth, float depth, int dir);
 
   const std::unordered_map<uint64_t, Surface>& surfaces() const { return surfaces_; }
   const Surface* surface(uint64_t id) const;

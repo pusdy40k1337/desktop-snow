@@ -500,3 +500,19 @@ TEST(settling_debris_raises_the_drift_where_it_lands) {
   CHECK(pile.heightAt(40.f) > elsewhere);
   CHECK(pile.heightAt(120.f) > before);
 }
+
+TEST(impact_crater_is_lopsided_towards_the_throw) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 60.f;
+  PileModel pile(200.f, pp);
+  for (int i = 0; i < 4000 && pile.heightAt(100.f) < 18.f; ++i) pile.deposit(100.f, 2.f);
+  const float before = pile.heightAt(100.f);
+  CHECK(before >= 18.f);
+  const float removed = pile.crater(100.f, 14.f, 6.f, +1);
+  CHECK(removed > 0.f);
+  CHECK(pile.heightAt(100.f) < before);
+  const float forward = pile.heightAt(100.f + 20.f);
+  const float backward = pile.heightAt(100.f - 20.f);
+  CHECK(forward > backward);
+}

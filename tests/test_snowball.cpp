@@ -150,3 +150,57 @@ TEST(rolling_over_snow_grows_the_ball_and_keeps_it_on_the_surface) {
   const float capped = BallRollRadius(radius, 100000.f, r0);
   CHECK(capped <= std::min(34.f, r0 * 7.5f) + 1e-4f);
 }
+
+TEST(flying_ball_lands_on_the_topmost_window_edge) {
+  BallEdge e[3];
+  e[0] = {1, 100.f, 700.f, 300.f, 0, true, false};   // topmost window
+  e[1] = {2, 0.f, 900.f, 600.f, 1, true, false};     // window below it
+  e[2] = {3, 0.f, 1900.f, 1040.f, 9, true, true};    // taskbar last
+  CHECK(BallLandingEdge(250.f, 310.f, 400.f, e, 3) == 0);
+  CHECK(BallLandingEdge(550.f, 610.f, 880.f, e, 3) == 1);
+  CHECK(BallLandingEdge(1000.f, 1050.f, 950.f, e, 3) == 2);
+  e[1].active = false;
+  CHECK(BallLandingEdge(1000.f, 1050.f, 880.f, e, 3) == 2);
+  CHECK(BallLandingEdge(310.f, 250.f, 400.f, e, 3) == -1);
+}
+
+TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
+  CHECK(kBallShatterSpeed == 450.f);
+  CHECK(!BallShatters(300.f));
+  CHECK(!BallShatters(kBallShatterSpeed - 1.f));
+  CHECK(BallShatters(kBallShatterSpeed + 1.f));
+  CHECK(BallBounceSpeed(300.f) < 0.f);
+  CHECK(BallBounceSpeed(300.f) > -300.f);
+  CHECK(BallBounceSpeed(100.f) == 0.f);
+
+  BurstChunk chunks[8];
+  const int nc = BallBurstChunks(900.f, 600.f, 42, chunks, 8);
+  CHECK(nc >= 4 && nc <= 7);
+  float meanVx = 0.f;
+  for (int i = 0; i < nc; ++i) {
+    CHECK(chunks[i].r >= 3.5f && chunks[i].r <= 6.5f);
+    CHECK(std::fabs(chunks[i].vr) <= 9.f + 1e-4f);
+    meanVx += chunks[i].vx;
+  }
+  CHECK(meanVx / nc > 0.f);  // a rightward throw carries the mass right
+
+  BurstGrain grains[48];
+  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 48);
+  CHECK(ng >= 30 && ng <= 45);
+  for (int i = 0; i < ng; ++i) {
+    CHECK(grains[i].r >= 1.0f && grains[i].r <= 3.2f);
+    CHECK(grains[i].tint >= 0 && grains[i].tint <= 2);
+  }
+  CHECK(BallBurstMistCount(450.f) >= 10 && BallBurstMistCount(450.f) <= 14);
+  CHECK(BallBurstMistCount(1400.f) <= 14);
+}
+
+TEST(rolling_band_accepts_a_pointer_below_the_window_top) {
+  const float top = 1000.f;
+  CHECK(BallInRollBand(top - 40.f, top));
+  CHECK(BallInRollBand(top, top));
+  CHECK(BallInRollBand(top + 20.f, top));   // pointer on/slightly below the frame
+  CHECK(BallInRollBand(top + 30.f, top));
+  CHECK(!BallInRollBand(top + 35.f, top));  // far below: it detaches
+  CHECK(!BallInRollBand(top - 50.f, top));
+}
