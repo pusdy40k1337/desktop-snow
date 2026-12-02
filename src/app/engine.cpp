@@ -1112,7 +1112,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     wi.scale = tw.scale;
     wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
     wi.accel = static_cast<float>(mt.accelMagnitude());
-    wi.moveSize = tw.moveSize;
+    wi.moveSize = h && h->moveSize;
     inputs.push_back(wi);
     inputSrc.push_back(&tw);
 
