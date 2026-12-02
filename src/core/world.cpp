@@ -183,10 +183,15 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
       s.cornerRadius = radius;
       s.pile.setParams(pileParamsFor(s));
     }
-    if (w.rect.width() != s.rect.width()) {
-      float spilled = s.pile.resize(static_cast<float>(s.rect.left), static_cast<float>(s.rect.right),
-                                    static_cast<float>(w.rect.left), static_cast<float>(w.rect.right));
+    // While the user drags an edge the cached drift is just stretched on the
+    // GPU; the heightmap is resampled once, when the resize loop ends.
+    s.resizing = w.moveSize;
+    if (!w.moveSize && std::fabs(s.pile.width() - static_cast<float>(w.rect.width())) > 0.5f) {
+      const float frozenLeft = static_cast<float>(s.rect.left);
+      float spilled = s.pile.resize(frozenLeft, frozenLeft + s.pile.width(), static_cast<float>(w.rect.left),
+                                    static_cast<float>(w.rect.right));
       s.spillAcc += spilled;
+      s.resizeDirty = true;
     }
     s.rect = w.rect;
     s.z = w.z;
@@ -483,6 +488,7 @@ void World::updateCursor(float dt) {
 
 void World::updatePiles(float dt) {
   for (Surface* s : active_) {
+    if (s->resizing) continue;  // frozen profile: zero CPU work during a drag
     float spilled = s->pile.relax(dt);
     s->spillAcc += spilled;
     float mpp = 2.2f * s->scale * s->scale;
@@ -576,6 +582,7 @@ void World::updateParticles(float dt) {
     if (p.kind == ParticleKind::Flake && s_.piles && p.layer >= 1) {
       bool landed = false;
       for (Surface* s : active_) {
+        if (s->resizing) continue;  // frozen drift: no height changes mid-drag
         if (p.x < s->rect.left || p.x >= s->rect.right) continue;
         float sy = SurfaceY(*s, p.x);
         if (p.prevY <= sy && p.y >= sy) {

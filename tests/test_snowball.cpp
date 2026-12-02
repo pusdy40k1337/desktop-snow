@@ -239,3 +239,29 @@ TEST(no_magnetic_attraction_to_the_window_top) {
   // A ball released above the frame lands through normal gravity crossing.
   CHECK(BallLandingEdge(995.f, 1003.f, 400.f, e, 1) == 0);
 }
+
+TEST(hold_corridor_and_quiet_release_keep_the_ball_on_the_frame) {
+  const float top = 1000.f;
+  // A handed tremor of +-10 px around the frame stays inside the corridor.
+  for (float d = -10.f; d <= 10.f; d += 2.f) CHECK(BallInHoldCorridor(top + d, top));
+  CHECK(BallInHoldCorridor(top - 12.f, top));
+  CHECK(BallInHoldCorridor(top + 18.f, top));
+  CHECK(!BallInHoldCorridor(top - 20.f, top));  // lifted: it detaches
+  CHECK(!BallInHoldCorridor(top + 25.f, top));  // pulled below: it drops
+  // Stopped in contact: no throw; a deliberate flick keeps its speed.
+  CHECK(BallReleaseSpeed(120.f, true) == 0.f);
+  CHECK(BallReleaseSpeed(-260.f, true) == 0.f);
+  CHECK(BallReleaseSpeed(600.f, true) == 600.f);
+  CHECK(BallReleaseSpeed(120.f, false) == 120.f);
+}
+
+TEST(dragging_a_ball_down_hands_it_to_the_taskbar) {
+  const float taskTop = 1040.f;
+  // Bottom reached the taskbar zone with the centre still above it.
+  CHECK(BallInTaskbarZone(1035.f, 1020.f, taskTop));
+  CHECK(BallInTaskbarZone(1040.f, 1025.f, taskTop));
+  // Centre already far below the top: not the hand-over zone.
+  CHECK(!BallInTaskbarZone(1040.f, 1060.f, taskTop));
+  // Still above the zone.
+  CHECK(!BallInTaskbarZone(1020.f, 1005.f, taskTop));
+}

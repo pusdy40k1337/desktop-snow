@@ -533,3 +533,33 @@ TEST(pile_resize_reuses_its_buffer_during_a_drag) {
   CHECK(pile.capacity() <= std::max<size_t>(cap0, static_cast<size_t>(600 / 3 + 8)) * 2);
   CHECK_NEAR(pile.heightAt(10.f), anchored, 0.05);
 }
+
+TEST(resizing_a_window_freezes_the_drift_until_the_drag_ends) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 900, 900), 0)};
+  for (int f = 0; f < 180; ++f) w.update(f / 60.0, 1 / 60.f, wins);
+  const Surface* s = w.surface(1);
+  CHECK(s != nullptr);
+  const float w0 = s->pile.width();
+  const uint32_t v0 = s->pile.version();
+  CHECK(w0 > 100.f);
+  // Drag the right edge: geometry and heightmap stay frozen.
+  wins[0].rect = RectI(400, 500, 1200, 900);
+  wins[0].moveSize = true;
+  for (int f = 0; f < 40; ++f) w.update(4.0 + f / 60.0, 1 / 60.f, wins);
+  s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK_NEAR(s->pile.width(), w0, 1e-3);
+  CHECK(s->pile.version() == v0);
+  CHECK(s->resizing);
+  // Release the edge: exactly one resample to the final width.
+  wins[0].moveSize = false;
+  w.update(5.0, 1 / 60.f, wins);
+  s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK_NEAR(s->pile.width(), 800.f, 1.f);
+  CHECK(s->pile.version() != v0);
+  CHECK(s->resizeDirty);
+}

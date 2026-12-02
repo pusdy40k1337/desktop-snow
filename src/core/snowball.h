@@ -53,6 +53,23 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
+// Rolling corridor while the button is held: a little hand tremor must not
+// tear the ball off the frame.
+inline bool BallInHoldCorridor(float bottomY, float edgeTopY, float scale = 1.f) {
+  return bottomY >= edgeTopY - 12.f * scale && bottomY <= edgeTopY + 18.f * scale;
+}
+
+// Dragging a ball down over the Dock/taskbar hands it over to that surface.
+inline bool BallInTaskbarZone(float bottomY, float centerY, float taskTopY, float scale = 1.f) {
+  return bottomY >= taskTopY - 10.f * scale && centerY <= taskTopY + 16.f * scale;
+}
+
+// A stopped pointer in contact must not fling the ball: only a deliberate
+// flick above 280 px/s becomes a throw.
+inline float BallReleaseSpeed(float pointerSpeed, bool contact, float threshold = 280.f) {
+  return (contact && std::fabs(pointerSpeed) < threshold) ? 0.f : pointerSpeed;
+}
+
 // Actual contact with the edge: the bottom is within 3 px of the top line.
 // No attraction from a distance: a held ball follows the pointer until it
 // really touches the surface.

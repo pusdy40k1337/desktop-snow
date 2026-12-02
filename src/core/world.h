@@ -31,6 +31,7 @@ struct WindowInput {
   float scale = 1;         // DPI scale of the monitor holding the top edge
   Vec2 velocity;           // px/s, smoothed
   float accel = 0;         // px/s^2
+  bool moveSize = false;   // inside an interactive move/resize loop
 };
 
 enum class ParticleKind : uint8_t { Flake = 0, Debris = 1, Confetti = 2 };
@@ -74,6 +75,8 @@ struct Surface {
   float speed = 0;
   float wobble = 0, wobbleVel = 0;  // decoration wobble spring (snowmen)
   float regrowTarget = 0;    // mean height the pile had before it was scattered
+  bool resizing = false;     // frozen while the user drags the window edge
+  mutable bool resizeDirty = false;  // one forced geometry rebuild after the drag
   float spillAcc = 0;        // mass slid off the ends, waiting to become particles
   Vec2 lastFastVel;          // velocity while it was last moving fast (sudden-stop jolts)
 };

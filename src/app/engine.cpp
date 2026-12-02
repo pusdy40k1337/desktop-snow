@@ -1112,6 +1112,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     wi.scale = tw.scale;
     wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
     wi.accel = static_cast<float>(mt.accelMagnitude());
+    wi.moveSize = tw.moveSize;
     inputs.push_back(wi);
     inputSrc.push_back(&tw);
 
@@ -1512,10 +1513,12 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // snowfall growth still rebuilds at 20 Hz to save CPU.
   const bool visualMoved = visualDirty.find(s.id) != visualDirty.end();
   const bool versionChanged = g.version != s.pile.version();
-  if (visualMoved || (versionChanged && Now() - g.builtAt >= 0.05)) {
+  // resizeDirty is set exactly once when a drag loop ends.
+  if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
     visualDirty.erase(s.id);
+    s.resizeDirty = false;
   }
   if (!g.fill) return false;
   const Theme& th = CurTheme();
@@ -1529,7 +1532,13 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
                                     pileStops.Get(), &pileBrush);
     pileBrushTheme = th.id;
   }
-  dc->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(s.rect.left), static_cast<float>(s.rect.top)) *
+  // While the user drags the edge the cached path is only stretched: no CPU
+  // tessellation at all. It snaps to a freshly built path once the drag ends.
+  const float stretch = (s.resizing && s.pile.width() > 1.f && s.rect.width() > 0)
+                            ? static_cast<float>(s.rect.width()) / s.pile.width()
+                            : 1.f;
+  dc->SetTransform(D2D1::Matrix3x2F::Scale(stretch, 1.f) *
+                   D2D1::Matrix3x2F::Translation(static_cast<float>(s.rect.left), static_cast<float>(s.rect.top)) *
                    *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
   float tint = c.settings.extras.dayNightTint ? 0.25f * c.night : 0.f;
   if (pileBrush) {
@@ -2225,15 +2234,26 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
         SpawnSnowmanFromTower(*host, ballLastNow);
       }
     } else {
-      if (const Surface* rel = world.surface(held->surface)) {
-        held->flightX = static_cast<float>(rel->rect.left) + held->localX;
+      const Surface* rel = world.surface(held->surface);
+      if (rel) held->flightX = static_cast<float>(rel->rect.left) + held->localX;
+      const float pointerSpeed = std::sqrt(cursorVx * cursorVx + cursorVy * cursorVy);
+      const bool inContact =
+          rel && BallInHoldCorridor(held->y + held->radius, static_cast<float>(rel->rect.top), rel->scale) &&
+          BallOnEdgeSpan(static_cast<float>(rel->rect.left) + held->localX, static_cast<float>(rel->rect.left),
+                         static_cast<float>(rel->rect.right), held->radius);
+      if (inContact && pointerSpeed < 280.f) {
+        // Stopped in contact: put it down quietly on that surface.
+        held->vx = 0.f;
+        held->vy = 0.f;
+        held->falling = false;
+        held->y = static_cast<float>(rel->rect.top) - held->radius;
+        world.pressPile(held->surface, held->localX, held->radius);
+      } else {
+        // Free fall / throw with the pointer's velocity (clamped).
+        held->vx = BallThrowSpeed(BallReleaseSpeed(cursorVx, inContact), 0.9f) * 0.9f;
+        held->vy = BallThrowSpeed(BallReleaseSpeed(cursorVy, inContact), 1.0f);
+        held->falling = true;
       }
-      // Free fall with the pointer's velocity: no snapping to the frame in the
-      // air. A ball released right above the edge lands within a frame or two
-      // and is bound by the normal landing code.
-      held->vx = BallThrowSpeed(cursorVx, 0.9f) * 0.9f;
-      held->vy = BallThrowSpeed(cursorVy, 1.0f);
-      held->falling = true;
     }
     return true;
   }
@@ -2469,6 +2489,25 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
   goneBalls.clear();
   for (auto& b : balls) {
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
+    if (b.held) {
+      // Dragging down over the Dock/taskbar: switch the contact surface at once.
+      POINT hp{};
+      if (GetCursorPos(&hp)) {
+        for (const Surface* ts : world.drawOrder()) {
+          if (!ts || !ts->active || !ts->isTaskbar) continue;
+          if (hp.x < ts->rect.left || hp.x > ts->rect.right) continue;
+          if (!BallInTaskbarZone(b.y + b.radius, b.y, static_cast<float>(ts->rect.top), ts->scale)) continue;
+          if (b.surface != ts->id) {
+            b.surface = ts->id;
+            b.falling = false;
+            b.vy = 0.f;
+            b.vx = 0.f;
+            b.flightX = static_cast<float>(ts->rect.left) + b.localX;
+          }
+          break;
+        }
+      }
+    }
     const Surface* s = world.surface(b.surface);
     if (b.squashT0 >= 0) {
       if (now - b.squashT0 >= 0.042) BurstBall(b, now);
@@ -2571,7 +2610,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       const bool inSpan =
           BallOnEdgeSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
                          static_cast<float>(s->rect.right), b.radius);
-      const bool contact = inSpan && BallTouchesEdge(wantedY + b.radius, edgeTop, scale, 3.f);
+      const bool contact = inSpan && BallInHoldCorridor(wantedY + b.radius, edgeTop, scale);
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
