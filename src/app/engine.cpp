@@ -2922,7 +2922,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
     presented = did || presented;
   }
   ++stats.frames;
-  bool movingNow = !hot.empty() || opts.harness;
+  bool movingNow = !hot.empty() || opts.harness || WindowInMoveSize() != nullptr;
   if (movingNow) {
     ++stats.movingFrames;
     if (lastFrameMoving && lastFrameSample > 0 && ft.sample - lastFrameSample < 0.1)
