@@ -1733,6 +1733,31 @@ void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r,
   p.circle(c.x, c.y, r * 0.42f, Hex(rgb, 0.55f * alpha));
 }
 
+void DecorRenderer::DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width,
+                                   uint32_t rgb) {
+  (void)f;
+  if (!dc_ || width < 0.2f) return;
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.line(from.x, from.y, to.x, to.y, Hex(rgb, 0.5f), width);
+  p.circle(to.x, to.y, width * 0.65f, Hex(rgb, 0.9f));
+}
+
+void DecorRenderer::DrawSnowballSquash(const DecorFrame& f, D2D1_POINT_2F c, float r, float spin, float sx, float sy) {
+  (void)f;
+  if (!dc_ || r < 0.5f) return;
+  ensureGeometry();
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.ellipse(c.x, c.y + r * sy * 0.55f, r * sx * 0.95f, r * sy * 0.24f, Hex(0x1A2233, 0.22f));
+  shadedEllipse(GradKind::Shade, Hex(0xF4F7FB), c.x, c.y, r * sx, r * sy, -0.28f * r * sx, -0.32f * r * sy);
+  p.ellipse(c.x, c.y, r * sx, r * sy, Hex(0xCBD8E8, 0.55f));
+  for (int i = 0; i < 6; ++i) {
+    const float a = spin + static_cast<float>(i) * 1.0471976f;
+    const float rr = 0.42f + 0.12f * static_cast<float>(i % 2);
+    p.circle(c.x + std::cos(a) * r * sx * rr, c.y + std::sin(a) * r * sy * rr, std::max(0.6f, r * 0.05f),
+             Hex(0xFFFFFF, 0.55f));
+  }
+}
+
 void DecorRenderer::DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F c, float r, float alpha) {
   (void)f;
   if (!dc_ || r < 0.5f || alpha <= 0.005f) return;

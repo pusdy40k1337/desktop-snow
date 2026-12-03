@@ -2658,7 +2658,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
 
     if (b.held) {
       if (!s) continue;
-      const float scale = s->scale;
       const float edgeTop = static_cast<float>(s->rect.top);
       POINT pt{};
       if (!GetCursorPos(&pt)) continue;

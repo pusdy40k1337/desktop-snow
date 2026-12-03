@@ -27,3 +27,6 @@
 1820	3193	1796227227469736969	CMakeFiles/snowcore.dir/src/core/motion.cpp.o	d6f61edb3e29626a
 0	1819	1796227226095735706	CMakeFiles/snowcore.dir/src/core/decor.cpp.o	c027a4e7872e940a
 0	8	0	/home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs	bf1ee6cc80fd65c8
+0	8	0	/home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs	bf1ee6cc80fd65c8
+1	1801	1796298116598545199	CMakeFiles/snow_tests.dir/tests/test_world.cpp.o	c74717519c6b781d
+1801	1872	1796298116668545248	bin/snow_tests	c92354b7aedc229c
