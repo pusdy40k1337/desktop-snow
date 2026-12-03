@@ -321,6 +321,21 @@ void WindowTracker::ThreadMain() {
     }
     now = Now();
     if (rescan_.exchange(false)) dirtyStructure_ = true;
+    bool resizeLoop = false;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      for (const auto& [h, w] : hot_)
+        if (w.moveSize) {
+          resizeLoop = true;
+          break;
+        }
+    }
+    if (resizeLoop) {
+      // The engine reads the resized window's rect every frame straight from
+      // DWM; no desktop-wide pass is needed while the user drags an edge.
+      dirtyRects_.clear();
+      continue;
+    }
     if (now - lastRebuild_ < 0.004 && (dirtyStructure_ || !dirtyRects_.empty())) continue;
     if (dirtyStructure_ || now - lastFull_ >= 1.0) FullRebuild();
     else if (!dirtyRects_.empty()) UpdateRects();

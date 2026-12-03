@@ -1096,7 +1096,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     long dx = 0, dy = 0;
     bool resizing = (r.right - r.left) != (tw.frame.right - tw.frame.left) ||
                     (r.bottom - r.top) != (tw.frame.bottom - tw.frame.top);
-    if (predict && h && !resizing) {
+    if (predict && h && !h->moveSize && !resizing) {
       bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
       Vec2d p = stepped ? mt.predictStepped(ft.target, ft.sample) : mt.predict(ft.target, ft.sample);
       dx = std::lround(p.x - r.left);
@@ -2239,8 +2239,9 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
       const float pointerSpeed = std::sqrt(cursorVx * cursorVx + cursorVy * cursorVy);
       const bool inContact =
           rel && BallInHoldCorridor(held->y + held->radius, static_cast<float>(rel->rect.top), rel->scale) &&
-          BallOnEdgeSpan(static_cast<float>(rel->rect.left) + held->localX, static_cast<float>(rel->rect.left),
-                         static_cast<float>(rel->rect.right), held->radius);
+          BallInsideWindowSpan(static_cast<float>(rel->rect.left) + held->localX,
+                               static_cast<float>(rel->rect.left), static_cast<float>(rel->rect.right),
+                               held->radius, 0.35f);
       if (inContact && pointerSpeed < 280.f) {
         // Stopped in contact: put it down quietly on that surface.
         held->vx = 0.f;
@@ -2608,9 +2609,11 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       // No attraction from a distance: the ball only touches the edge when its
       // bottom is within 3 px of the top line and the centre is inside the span.
       const bool inSpan =
-          BallOnEdgeSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
-                         static_cast<float>(s->rect.right), b.radius);
-      const bool contact = inSpan && BallInHoldCorridor(wantedY + b.radius, edgeTop, scale);
+          BallInsideWindowSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
+                               static_cast<float>(s->rect.right), b.radius, 0.35f);
+      // The frame is a solid floor until the pointer is dragged deep inside
+      // the window (>70 px below the top); above top - radius it lifts freely.
+      const bool contact = inSpan && BallHeldRidesTop(wantedY, edgeTop, b.radius, scale);
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;

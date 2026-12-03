@@ -183,15 +183,30 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
       s.cornerRadius = radius;
       s.pile.setParams(pileParamsFor(s));
     }
-    // While the user drags an edge the cached drift is just stretched on the
-    // GPU; the heightmap is resampled once, when the resize loop ends.
-    s.resizing = w.moveSize;
-    if (!w.moveSize && std::fabs(s.pile.width() - static_cast<float>(w.rect.width())) > 0.5f) {
-      const float frozenLeft = static_cast<float>(s.rect.left);
-      float spilled = s.pile.resize(frozenLeft, frozenLeft + s.pile.width(), static_cast<float>(w.rect.left),
-                                    static_cast<float>(w.rect.right));
-      s.spillAcc += spilled;
-      s.resizeDirty = true;
+    // While the user drags an edge the cached drift is only stretched on the
+    // GPU. The heightmap is resampled once, 150 ms after the width stopped
+    // changing (or right after MOVESIZEEND plus the same debounce).
+    const float targetW = static_cast<float>(w.rect.width());
+    if (std::fabs(targetW - s.pendingWidth) > 0.5f) {
+      s.pendingWidth = targetW;
+      s.widthChangedAt = now_;
+      s.hasPendingWidth = true;
+    }
+    if (s.hasPendingWidth) {
+      const bool idle = now_ - s.widthChangedAt >= 0.15;
+      if (!w.moveSize && idle) {
+        const float frozenLeft = static_cast<float>(s.rect.left);
+        float spilled = s.pile.resize(frozenLeft, frozenLeft + s.pile.width(), static_cast<float>(w.rect.left),
+                                      static_cast<float>(w.rect.right));
+        s.spillAcc += spilled;
+        s.resizeDirty = true;
+        s.hasPendingWidth = false;
+        s.resizing = false;
+      } else {
+        s.resizing = true;  // frozen profile, GPU-stretched
+      }
+    } else {
+      s.resizing = false;
     }
     s.rect = w.rect;
     s.z = w.z;

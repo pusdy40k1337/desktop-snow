@@ -171,6 +171,10 @@ TEST(world_resize_resamples_pile) {
   float m = w.surface(1)->pile.mass();
   wins[0].rect.right = 1600;  // drag the right edge outward
   w.update(0.033, 1 / 60.f, wins);
+  // Frozen during the debounce window...
+  CHECK(w.surface(1)->pile.width() == 1000.f);
+  // ...and resampled exactly once after the width has been stable for 150 ms.
+  w.update(0.25, 1 / 60.f, wins);
   CHECK(w.surface(1)->pile.width() == 1200.f);
   CHECK(w.surface(1)->pile.mass() >= m * 0.98f);
 }
@@ -554,12 +558,43 @@ TEST(resizing_a_window_freezes_the_drift_until_the_drag_ends) {
   CHECK_NEAR(s->pile.width(), w0, 1e-3);
   CHECK(s->pile.version() == v0);
   CHECK(s->resizing);
-  // Release the edge: exactly one resample to the final width.
+  // Release the edge: the resample is debounced by 150 ms.
   wins[0].moveSize = false;
   w.update(5.0, 1 / 60.f, wins);
   s = w.surface(1);
   CHECK(s != nullptr);
-  CHECK_NEAR(s->pile.width(), 800.f, 1.f);
+  CHECK_NEAR(s->pile.width(), 800.f, 1.f);  // exactly one resample at the end
+  const int cols1 = s->pile.columns();
+  w.update(5.1, 1 / 60.f, wins);
+  s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK_NEAR(s->pile.width(), 800.f, 1.f);  // no second resample
+  CHECK(s->pile.columns() == cols1);
   CHECK(s->pile.version() != v0);
   CHECK(s->resizeDirty);
+}
+
+TEST(moving_a_window_carries_the_drift_without_a_resample) {
+  World w;
+  SimSettings still = Quiet();
+  still.snowing = false;
+  w.configure(still);
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 900, 900), 0)};
+  for (int f = 0; f < 120; ++f) w.update(f / 60.0, 1 / 60.f, wins);
+  const Surface* s = w.surface(1);
+  CHECK(s != nullptr);
+  const float mass0 = s->pile.mass();
+  const float width0 = s->pile.width();
+  const float baseY = World::BaseY(*s, 600.f);
+  // Move the window by (dx, dy): the pile keeps its shape and follows exactly.
+  wins[0].rect = RectI(430, 520, 930, 920);
+  wins[0].moveSize = true;
+  w.update(2.5, 1 / 60.f, wins);
+  s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK_NEAR(s->pile.mass(), mass0, 0.01f);
+  CHECK_NEAR(s->pile.width(), width0, 1e-3);
+  CHECK_NEAR(World::BaseY(*s, 630.f), baseY + 20.f, 0.01);
+  CHECK_NEAR(static_cast<float>(s->rect.left), 430.f, 1e-3);
 }

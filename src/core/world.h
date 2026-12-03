@@ -77,6 +77,9 @@ struct Surface {
   float regrowTarget = 0;    // mean height the pile had before it was scattered
   bool resizing = false;     // frozen while the user drags the window edge
   mutable bool resizeDirty = false;  // one forced geometry rebuild after the drag
+  bool hasPendingWidth = false;
+  float pendingWidth = 0.f;
+  double widthChangedAt = 0;
   float spillAcc = 0;        // mass slid off the ends, waiting to become particles
   Vec2 lastFastVel;          // velocity while it was last moving fast (sudden-stop jolts)
 };

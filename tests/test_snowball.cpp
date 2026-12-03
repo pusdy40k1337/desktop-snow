@@ -265,3 +265,20 @@ TEST(dragging_a_ball_down_hands_it_to_the_taskbar) {
   // Still above the zone.
   CHECK(!BallInTaskbarZone(1020.f, 1005.f, taskTop));
 }
+
+TEST(window_top_is_a_solid_floor_while_held) {
+  const float top = 1000.f, radius = 12.f;
+  // Pointer above top - radius: free lift, no floor.
+  CHECK(!BallHeldRidesTop(top - radius - 1.f, top, radius));
+  // On the frame or slightly below (up to +70 px): the ball rides on top.
+  CHECK(BallHeldRidesTop(top - radius, top, radius));
+  CHECK(BallHeldRidesTop(top, top, radius));
+  CHECK(BallHeldRidesTop(top + 50.f, top, radius));
+  CHECK(BallHeldRidesTop(top + 70.f, top, radius));
+  // Deliberately dragged deep inside the window: the floor releases.
+  CHECK(!BallHeldRidesTop(top + 80.f, top, radius));
+  // Span margin radius*0.35.
+  CHECK(BallInsideWindowSpan(104.8f, 100.f, 500.f, 12.f));
+  CHECK(!BallInsideWindowSpan(103.f, 100.f, 500.f, 12.f));
+  CHECK(!BallInsideWindowSpan(497.f, 100.f, 500.f, 12.f));
+}

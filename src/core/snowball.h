@@ -53,6 +53,18 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
+// The visible window span the ball may roll on (radius*0.35 inset).
+inline bool BallInsideWindowSpan(float centerX, float left, float right, float radius, float marginFactor = 0.35f) {
+  const float margin = radius * marginFactor;
+  return centerX >= left + margin && centerX <= right - margin;
+}
+
+// While held, the window top is a solid floor as long as the pointer is not
+// deliberately dragged deep inside the window (>70 px below the frame).
+inline bool BallHeldRidesTop(float cursorY, float edgeTop, float radius, float scale = 1.f) {
+  return cursorY >= edgeTop - radius && cursorY <= edgeTop + 70.f * scale;
+}
+
 // Rolling corridor while the button is held: a little hand tremor must not
 // tear the ball off the frame.
 inline bool BallInHoldCorridor(float bottomY, float edgeTopY, float scale = 1.f) {
