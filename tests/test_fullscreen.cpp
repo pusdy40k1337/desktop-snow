@@ -1,6 +1,8 @@
 #include <string>
 #include <vector>
 
+#include "../src/core/resize.h"
+
 #include "../src/core/fullscreen.h"
 #include "../src/core/pacing.h"
 #include "../src/core/settings.h"
@@ -493,4 +495,32 @@ TEST(win_events_ignore_child_controls_and_child_ids) {
   CHECK(!WindowEventIsTopLevel(true, false, false));
   // Not a window object at all: ignored.
   CHECK(!WindowEventIsTopLevel(false, true, false));
+}
+
+TEST(resize_loop_detection_and_shadow_inset_survive_fast_rects) {
+  // Explorer may skip MOVESIZESTART: the GUI flag + held LMB is authoritative.
+  CHECK(ResizeLoopActive(true, true));
+  CHECK(!ResizeLoopActive(true, false));
+  CHECK(!ResizeLoopActive(false, true));
+  // Cached DWM shadow inset: fast GetWindowRect reproduces the visible frame.
+  const RectI raw(100, 200, 900, 700);
+  const RectI dwm(108, 231, 892, 700);  // 8 px sides, 31 px caption above
+  const ShadowInset ins = ShadowInsetFrom(raw, dwm);
+  CHECK(ins.left == 8 && ins.top == 31 && ins.right == 8 && ins.bottom == 0);
+  const RectI again = ApplyShadowInset(raw, ins);
+  CHECK(again.left == dwm.left && again.top == dwm.top && again.right == dwm.right &&
+        again.bottom == dwm.bottom);
+  // While dragging, the raw rect changes but the inset does not: still exact.
+  const RectI moved(140, 240, 1040, 740);
+  const RectI fast = ApplyShadowInset(moved, ins);
+  CHECK(fast.left == 148 && fast.top == 271 && fast.right == 1032 && fast.bottom == 740);
+}
+
+TEST(resize_frame_pacing_is_gentle_and_restores) {
+  // >= 50 ms while a move/resize loop is active, normal interval otherwise.
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.05);
+  CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
+  CHECK(ResizeFpsCap(60) <= 20);
+  CHECK(ResizeFpsCap(60) >= 15);
+  CHECK(ResizeFpsCap(30) >= 15);
 }

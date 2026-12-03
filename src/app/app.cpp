@@ -1453,6 +1453,10 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_FS_CHECK:
       CheckFullscreen();
       return 0;
+    case WM_APP_SNOWBALL_DOWN:
+    case WM_APP_SNOWBALL_UP:
+      engine_.DeliverHookClick(m);
+      return 0;
     case WM_APP_DECOR_UPDATE: {
       std::vector<SnowmanUpdate> ups;
       engine_.TakeSnowmanUpdates(ups);

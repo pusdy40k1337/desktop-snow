@@ -2,6 +2,8 @@
 #pragma once
 #include "platform.h"
 
+#include "../core/resize.h"
+
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -20,6 +22,7 @@ struct TrackedWindow {
   bool isTaskbar = false;
   float cornerRadius = 0;  // px
   float scale = 1;         // DPI scale of the monitor under the top edge
+  ShadowInset inset;       // GetWindowRect -> visible DWM frame correction
   DWORD pid = 0;
   std::string process, className, title;
 };

@@ -156,6 +156,19 @@ bool GetFrameBounds(HWND hwnd, RECT& out) {
   return GetWindowRect(hwnd, &out) != FALSE;
 }
 
+HWND WindowInMoveSize() {
+  if (GetAsyncKeyState(VK_LBUTTON) >= 0) return nullptr;  // only while the button is held
+  HWND fg = GetForegroundWindow();
+  if (!fg) return nullptr;
+  DWORD pid = 0;
+  const DWORD tid = GetWindowThreadProcessId(fg, &pid);
+  GUITHREADINFO gti{};
+  gti.cbSize = sizeof(gti);
+  if (!GetGUIThreadInfo(tid, &gti)) return nullptr;
+  if ((gti.flags & GUI_INMOVESIZE) && gti.hwndMoveSize) return gti.hwndMoveSize;
+  return nullptr;
+}
+
 bool IsCloaked(HWND hwnd) {
   DWORD cloaked = 0;
   return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;

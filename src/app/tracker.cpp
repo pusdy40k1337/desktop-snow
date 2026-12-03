@@ -48,6 +48,8 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
     DWORD flags = 0;
     if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return false;
   }
+  RECT raw{};
+  const bool haveRaw = GetWindowRect(hwnd, &raw) != FALSE;
   RECT r;
   if (!GetFrameBounds(hwnd, r)) return false;
   int w = r.right - r.left, h = r.bottom - r.top;
@@ -55,6 +57,12 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
 
   out.hwnd = hwnd;
   out.frame = r;
+  if (haveRaw) {
+    out.inset = ShadowInsetFrom(RectI(raw.left, raw.top, raw.right, raw.bottom),
+                                RectI(r.left, r.top, r.right, r.bottom));
+  } else {
+    out.inset = ShadowInset{};
+  }
   out.pid = pid;
   out.className = cls;
   out.isTaskbar = taskbar;

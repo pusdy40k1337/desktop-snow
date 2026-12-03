@@ -250,7 +250,15 @@ struct Engine::Impl {
   bool ForeignPopupAt(POINT pt) const;
   uint32_t towerPressId = 0;
   POINT towerPressPt{};
-  HHOOK mouseHook = nullptr;
+  HHOOK mouseHook = nullptr;  // created and destroyed on the hook thread only
+  std::thread mouseThread;
+  HANDLE mouseReady = nullptr;
+  DWORD mouseThreadId = 0;
+  std::atomic<LONG> hookX{0}, hookY{0};
+  std::atomic<bool> hookSwallow{false};
+  HWND resizeHwnd_ = nullptr;
+  void DeliverHookClick(UINT msg);
+  static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
   double ballLastNow = 0;
   // Pointer velocity drives the throw and the cursor breeze.
@@ -442,6 +450,10 @@ void Engine::TakeSnowballSpawns(std::vector<SnowballSnowmanSpawn>& out) {
 std::vector<HWND> Engine::OverlayWindows() {
   std::lock_guard<std::mutex> lock(impl_->mu);
   return impl_->overlayHwnds;
+}
+
+void Engine::DeliverHookClick(UINT msg) {
+  if (impl_) impl_->DeliverHookClick(msg);
 }
 
 double Engine::Fps() const { return impl_ ? impl_->fpsShared.load() : 0.0; }
@@ -934,7 +946,7 @@ int Engine::Impl::EffectiveFpsCap() const {
   int cap = c.settings.fpsCap;
   if (c.batteryMode || c.remoteSession) cap = std::min(cap, 30);
   // Do not fight DWM while a (heavy) Explorer window is being resized.
-  if (windowResizing_) cap = std::min(cap, 30);
+  if (windowResizing_) cap = ResizeFpsCap(cap);
   return std::max(20, cap);
 }
 
@@ -1095,8 +1107,24 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     for (const auto& hw : hot)
       if (hw.hwnd == tw.hwnd) h = &hw;
     if (h) {
-      RECT fr;  // fresh read for moving windows, once per frame
-      if (GetFrameBounds(tw.hwnd, fr)) r = fr;
+      bool fastDone = false;
+      if (resizeHwnd_) {
+        if (tw.hwnd == resizeHwnd_) {
+          RECT raw{};
+          if (GetWindowRect(tw.hwnd, &raw)) {
+            const RectI fast = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), tw.inset);
+            r = RECT{fast.left, fast.top, fast.right, fast.bottom};
+            fastDone = true;
+          }
+        } else {
+          r = tw.frame;  // cached: no DwmGetWindowAttribute for background windows
+          fastDone = true;
+        }
+      }
+      if (!fastDone) {
+        RECT fr;  // fresh read for moving windows, once per frame
+        if (GetFrameBounds(tw.hwnd, fr)) r = fr;
+      }
     }
     MotionTracker& mt = motion[tw.hwnd];
     if (!mt.initialized()) mt.reset(ft.sample, Vec2d(r.left, r.top));
@@ -1406,6 +1434,16 @@ void Engine::Impl::UpdateDecor(double now) {
     pendingUpdates = !updates.empty();
   }
   if (pendingUpdates && notify && (frameNo % 30) == 0) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
+  POINT cp{};
+  bool over = sculpting;
+  if (!over && GetCursorPos(&cp) && !c.decorateMode && !c.paused && c.settings.extras.snowballs) {
+    const Surface* hs = nullptr;
+    float lx = 0.f;
+    over = TowerPressAt(cp) || BallUnder(cp) != nullptr || SnowballSurfaceAt(cp, hs, lx);
+    for (const auto& b : balls)
+      if (b.held) over = true;
+  }
+  hookSwallow.store(over);
 }
 
 Color Engine::Impl::SnowColor() const {
@@ -2071,16 +2109,53 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
 // ---------------------------------------------------------------- snowballs
 
 LRESULT CALLBACK Engine::Impl::MouseHookProc(int code, WPARAM w, LPARAM l) {
-  if (code < 0 || !hookOwner) return CallNextHookEx(nullptr, code, w, l);
+  auto* self = hookOwner;
+  if (code < 0 || !self) return CallNextHookEx(nullptr, code, w, l);
+  if (w == WM_MOUSEMOVE) {
+    auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(l);
+    self->hookX.store(ms->pt.x);
+    self->hookY.store(ms->pt.y);
+    return CallNextHookEx(nullptr, code, w, l);  // nothing else on the hook thread
+  }
   if (w == WM_LBUTTONDOWN || w == WM_LBUTTONUP) {
     auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(l);
-    POINT pt{ms->pt.x, ms->pt.y};
-    if (hookOwner->OnSnowballMouse(static_cast<UINT>(w), pt)) return 1;  // swallow only over a drift
+    self->hookX.store(ms->pt.x);
+    self->hookY.store(ms->pt.y);
+    // Hand the click to the render thread: post (cheap) and only swallow when the
+    // last frame said the cursor is over snow or a ball.
+    if (self->notify) {
+      PostMessageW(self->notify, w == WM_LBUTTONDOWN ? WM_APP_SNOWBALL_DOWN : WM_APP_SNOWBALL_UP, 0, 0);
+    }
+    if (self->hookSwallow.load()) return 1;
   }
   return CallNextHookEx(nullptr, code, w, l);
 }
 
+DWORD WINAPI Engine::Impl::HookThreadMain(LPVOID self) {
+  auto* impl = static_cast<Impl*>(self);
+  impl->mouseThreadId = GetCurrentThreadId();
+  impl->mouseHook = SetWindowsHookExW(WH_MOUSE_LL, &Impl::MouseHookProc, GetModuleHandleW(nullptr), 0);
+  if (!impl->mouseHook) Log("engine: snowball mouse hook failed (%lu)", GetLastError());
+  MSG msg{};
+  PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);  // create the queue before Stop can post WM_QUIT
+  if (impl->mouseReady) SetEvent(impl->mouseReady);
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  if (impl->mouseHook) {
+    UnhookWindowsHookEx(impl->mouseHook);
+    impl->mouseHook = nullptr;
+  }
+  return 0;
+}
+
 // ---------------------------------------------------------------- popup menus
+
+void Engine::Impl::DeliverHookClick(UINT msg) {
+  POINT pt{hookX.load(), hookY.load()};
+  OnSnowballMouse(msg, pt);
+}
 
 void Engine::Impl::ScanPopupMenus(double now) {
   if (now - menuScanAt < 0.12) return;  // cheap: a few times per second at most
@@ -2780,7 +2855,10 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
   BuildInputs(ft);
-  windowResizing_ = false;
+  const HWND mv = WindowInMoveSize();
+  if (resizeHwnd_ && mv != resizeHwnd_ && tracker) tracker->RequestRescan();  // one exact DWM pass after release
+  resizeHwnd_ = mv;
+  windowResizing_ = mv != nullptr;
   for (const auto& wi : inputs)
     if (wi.moveSize) {
       windowResizing_ = true;
@@ -2875,8 +2953,13 @@ void Engine::Impl::Run() {
   OpenSharedStats();
   RegisterClass();
   hookOwner = this;
-  mouseHook = SetWindowsHookExW(WH_MOUSE_LL, &Impl::MouseHookProc, GetModuleHandleW(nullptr), 0);
-  if (!mouseHook) Log("engine: snowball mouse hook failed (%lu)", GetLastError());
+  mouseReady = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  mouseThread = std::thread([this] { HookThreadMain(this); });
+  if (mouseReady) {
+    WaitForSingleObject(mouseReady, 3000);
+    CloseHandle(mouseReady);
+    mouseReady = nullptr;
+  }
   PullShared();
   world.seed(GetTickCount64());
   actors.seed(GetTickCount64() ^ 0x9E3779B97F4A7C15ULL);
@@ -2930,9 +3013,9 @@ void Engine::Impl::Run() {
     }
   }
 
-  if (mouseHook) {
-    UnhookWindowsHookEx(mouseHook);
-    mouseHook = nullptr;
+  if (mouseThread.joinable()) {
+    if (mouseThreadId) PostThreadMessageW(mouseThreadId, WM_QUIT, 0, 0);
+    mouseThread.join();
   }
   hookOwner = nullptr;
   LogStats(true);
