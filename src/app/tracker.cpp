@@ -307,7 +307,6 @@ void WindowTracker::ThreadMain() {
       {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
       {EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH},
       {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},  // CREATE, DESTROY, SHOW, HIDE
-      {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
       {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
   };
   std::vector<HWINEVENTHOOK> hooks;
@@ -322,7 +321,7 @@ void WindowTracker::ThreadMain() {
   while (running_) {
     double now = Now();
     DWORD timeout = 1000;
-    if (dirtyStructure_ || !dirtyRects_.empty() || rescan_) {
+    if (!resizing_.load() && (dirtyStructure_ || !dirtyRects_.empty() || rescan_)) {
       double wait = lastRebuild_ + 0.004 - now;  // coalesce bursts, at most ~250 Hz
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
     } else {
@@ -354,7 +353,11 @@ void WindowTracker::ThreadMain() {
       continue;
     }
     if (now - lastRebuild_ < 0.004 && (dirtyStructure_ || !dirtyRects_.empty())) continue;
-    if (dirtyStructure_ || now - lastFull_ >= 1.0) FullRebuild();
+    if (resizing_.load()) {
+      // Resize in progress: no EnumWindows / no snapshot publication from this thread.
+    } else if (dirtyStructure_ || now - lastFull_ >= 1.0) {
+      FullRebuild();
+    }
     else if (!dirtyRects_.empty()) UpdateRects();
   }
   for (HWINEVENTHOOK h : hooks) UnhookWinEvent(h);

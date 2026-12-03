@@ -51,6 +51,9 @@ class WindowTracker {
   void HotWindows(double now, std::vector<HotWindow>& out) const;
   void TakeDestroyed(std::vector<HWND>& out);
   void RequestRescan();
+  // While a window is really being resized the tracker does no EnumWindows pass
+  // at all: it would only compete with Explorer's own DWM work.
+  void SetResizing(bool on) { resizing_.store(on); }
   // Evaluates eligibility and geometry of one window (also used per frame for hot windows).
   static bool Describe(HWND hwnd, TrackedWindow& out, bool withText);
 
@@ -68,6 +71,7 @@ class WindowTracker {
   std::thread thread_;
   HANDLE stopEvent_ = nullptr;
   std::atomic<bool> running_{false};
+  std::atomic<bool> resizing_{false};
 
   mutable std::mutex mu_;
   std::shared_ptr<const TrackerSnapshot> snap_;

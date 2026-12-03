@@ -34,6 +34,17 @@ inline bool ResizeLoopActive(bool guiInMoveSize, bool leftButtonDown) {
   return guiInMoveSize && leftButtonDown;
 }
 
+// GUI_INMOVESIZE also fires while a window is merely dragged by its title bar.
+// Only a real size change is a resize; a move keeps the full frame rate.
+inline bool IsRealResize(bool sameWindow, int width, int height, int prevWidth, int prevHeight) {
+  return sameWindow && (width != prevWidth || height != prevHeight);
+}
+
+inline bool ResizeEconomyActive(bool guiInMoveSize, bool sameWindow, int width, int height, int prevWidth,
+                                int prevHeight) {
+  return guiInMoveSize && IsRealResize(sameWindow, width, height, prevWidth, prevHeight);
+}
+
 // While a window is being resized the overlay drops to 15-20 FPS (>= 50 ms)
 // so DWM and the resizing app keep the GPU.
 inline double FrameIntervalFor(bool resizing, double normalInterval) {

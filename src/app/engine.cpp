@@ -256,7 +256,9 @@ struct Engine::Impl {
   DWORD mouseThreadId = 0;
   std::atomic<LONG> hookX{0}, hookY{0};
   std::atomic<bool> hookSwallow{false};
-  HWND resizeHwnd_ = nullptr;
+  HWND resizeHwnd_ = nullptr;   // economy mode: real size change with LMB held
+  HWND moveCand_ = nullptr;     // window inside GUI_INMOVESIZE (move or resize)
+  int moveW_ = 0, moveH_ = 0;   // its GetWindowRect size last frame
   void DeliverHookClick(UINT msg);
   static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
@@ -1064,11 +1066,39 @@ FrameTiming Engine::Impl::Pace() {
   while (next <= now) next += period;
 
   if (tracker) tracker->HotWindows(now, hot);
-  bool moving = !hot.empty() || opts.harness;
+  // GUI_INMOVESIZE covers both moving and resizing: only a real size change is
+  // economy mode; a move keeps every composition (snow stays glued to the frame).
+  const HWND mv = WindowInMoveSize();
+  const HWND prevCand = moveCand_;
+  int mw = 0, mh = 0;
+  bool haveSize = false;
+  if (mv) {
+    RECT wr{};
+    if (GetWindowRect(mv, &wr)) {
+      mw = wr.right - wr.left;
+      mh = wr.bottom - wr.top;
+      haveSize = true;
+    }
+  }
+  const bool sameWindow = mv != nullptr && mv == moveCand_;
+  const bool realResize = haveSize && ResizeEconomyActive(true, sameWindow, mw, mh, moveW_, moveH_);
+  if (!mv && prevCand && tracker) tracker->RequestRescan();  // one exact pass when the loop ends
+  if (haveSize) {
+    moveCand_ = mv;
+    moveW_ = mw;
+    moveH_ = mh;
+  } else {
+    moveCand_ = nullptr;
+    moveW_ = moveH_ = 0;
+  }
+  resizeHwnd_ = realResize ? mv : nullptr;
+  windowResizing_ = realResize;
+  if (tracker) tracker->SetResizing(realResize);
+  bool moving = !hot.empty() || opts.harness || mv != nullptr;
   // The fps cap is for idle snowfall only: while a window moves every
   // composition needs a fresh pile position, or the pile lags a whole refresh
   // on every skipped one.
-  next = ChooseFrameTarget(next, lastTarget, period, EffectiveFpsCap(), moving && !c.remoteSession);
+  next = ChooseFrameTarget(next, lastTarget, period, EffectiveFpsCap(), moving && !c.remoteSession && !windowResizing_);
   ft.period = period;
   ft.latch = SyncLatch() && moving;
   if (ft.latch) {
@@ -1106,7 +1136,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     const HotWindow* h = nullptr;
     for (const auto& hw : hot)
       if (hw.hwnd == tw.hwnd) h = &hw;
-    if (h) {
+    {
       bool fastDone = false;
       if (resizeHwnd_) {
         if (tw.hwnd == resizeHwnd_) {
@@ -1122,7 +1152,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
         }
       }
       if (!fastDone) {
-        RECT fr;  // fresh read for moving windows, once per frame
+        RECT fr;  // exact visible frame, every frame, before drawing
         if (GetFrameBounds(tw.hwnd, fr)) r = fr;
       }
     }
@@ -2855,15 +2885,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
   BuildInputs(ft);
-  const HWND mv = WindowInMoveSize();
-  if (resizeHwnd_ && mv != resizeHwnd_ && tracker) tracker->RequestRescan();  // one exact DWM pass after release
-  resizeHwnd_ = mv;
-  windowResizing_ = mv != nullptr;
-  for (const auto& wi : inputs)
-    if (wi.moveSize) {
-      windowResizing_ = true;
-      break;
-    }
+  // Resize/move classification happens in Pace(), before the frame target is chosen.
   if (tracker) {
     tracker->TakeDestroyed(destroyedTmp);
     for (HWND h : destroyedTmp) {

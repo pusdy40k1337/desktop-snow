@@ -524,3 +524,19 @@ TEST(resize_frame_pacing_is_gentle_and_restores) {
   CHECK(ResizeFpsCap(60) >= 15);
   CHECK(ResizeFpsCap(30) >= 15);
 }
+
+TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
+  // Same window, same size (title-bar drag): not a resize.
+  CHECK(!IsRealResize(true, 800, 600, 800, 600));
+  CHECK(!ResizeEconomyActive(true, true, 800, 600, 800, 600));
+  // A real width or height change with LMB held: economy mode.
+  CHECK(IsRealResize(true, 820, 600, 800, 600));
+  CHECK(IsRealResize(true, 800, 640, 800, 600));
+  CHECK(ResizeEconomyActive(true, true, 820, 600, 800, 600));
+  // Different window id or no LMB: never economy.
+  CHECK(!ResizeEconomyActive(true, false, 900, 600, 800, 600));
+  CHECK(!ResizeEconomyActive(false, true, 900, 600, 800, 600));
+  // Moving must not change the normal frame interval; resizing must.
+  CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.05);
+}
