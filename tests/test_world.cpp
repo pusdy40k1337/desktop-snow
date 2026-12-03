@@ -635,5 +635,5 @@ TEST(narrowing_a_window_spawns_falling_snow) {
   s = w.surface(1);
   CHECK(s != nullptr);
   CHECK_NEAR(s->pile.width(), 400.f, 1.f);
-  CHECK(w.stats().debris > debrisBefore);  // snow falls from the cut edge
+  CHECK(static_cast<size_t>(w.stats().debris) > debrisBefore);  // snow falls from the cut edge
 }
