@@ -598,3 +598,42 @@ TEST(moving_a_window_carries_the_drift_without_a_resample) {
   CHECK_NEAR(World::BaseY(*s, 630.f), baseY + 20.f, 0.01);
   CHECK_NEAR(static_cast<float>(s->rect.left), 430.f, 1e-3);
 }
+
+TEST(shrinking_a_window_trims_columns_without_stretching_the_drift) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(200.f, pp);
+  for (int pass = 0; pass < 80; ++pass)
+    for (float x = 20.f; x <= 120.f; x += 6.f) pile.deposit(x, 1.2f);
+  const float h40 = pile.heightAt(40.f);
+  const float h100 = pile.heightAt(100.f);
+  const float spilled = pile.resize(0.f, 200.f, 0.f, 120.f);  // right edge moved left
+  CHECK(spilled > 0.f);  // cut-off snow is returned for debris
+  CHECK_NEAR(pile.width(), 120.f, 0.01);
+  // The remaining profile keeps its heights: no horizontal squash.
+  CHECK_NEAR(pile.heightAt(40.f), h40, 0.05);
+  CHECK_NEAR(pile.heightAt(100.f), h100, 0.05);
+}
+
+TEST(narrowing_a_window_spawns_falling_snow) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(300, 500, 1100, 900), 0)};
+  w.configure(Quiet());
+  for (int f = 0; f < 240; ++f) w.update(f / 60.0, 1 / 60.f, wins);
+  const Surface* s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK(s->pile.mass() > 50.f);
+  const size_t debrisBefore = w.stats().debris;
+  wins[0].rect = RectI(300, 500, 700, 900);  // narrow by 400 px
+  wins[0].moveSize = true;
+  w.update(4.2, 1 / 60.f, wins);
+  wins[0].moveSize = false;
+  for (int f = 0; f < 20; ++f) w.update(4.4 + f / 60.0, 1 / 60.f, wins);
+  s = w.surface(1);
+  CHECK(s != nullptr);
+  CHECK_NEAR(s->pile.width(), 400.f, 1.f);
+  CHECK(w.stats().debris > debrisBefore);  // snow falls from the cut edge
+}

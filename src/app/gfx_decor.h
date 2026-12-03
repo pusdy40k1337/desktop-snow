@@ -55,8 +55,9 @@ class DecorRenderer {
   // with the ball (radius in px, spin in radians).
   void DrawSnowball(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float spin);
   // Shatter debris: irregular chunks, cold grains and a powder-mist puff.
-  void DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float rot, uint32_t rgb);
-  void DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F centre, float radius, uint32_t rgb);
+  void DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float rot, uint32_t rgb,
+                     float alpha = 1.f);
+  void DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F centre, float radius, uint32_t rgb, float alpha = 1.f);
   void DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float alpha);
   // Motion streak for fast grains and the squashed ball just before it bursts.
   void DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width, uint32_t rgb);
@@ -82,6 +83,7 @@ class DecorRenderer {
   ID2D1DeviceContext* dc_ = nullptr;
   ID2D1Factory1* factory_ = nullptr;
   SolidBrush brush_;
+  ComPtr<ID2D1RadialGradientBrush> spray_;  // cached soft spray for grains
   RadialCache radial_;
   bool built_ = false;
   ComPtr<ID2D1StrokeStyle> roundCap_;   // round caps + joins for outlines and limbs

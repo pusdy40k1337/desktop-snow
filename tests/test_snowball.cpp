@@ -186,13 +186,16 @@ TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
   }
   CHECK(meanVx / nc > 0.f);  // a rightward throw carries the mass right
 
-  BurstGrain grains[80];
-  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 80);
-  CHECK(ng >= 45 && ng <= 70);
+  BurstGrain grains[96];
+  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 96);
+  CHECK(ng >= 55 && ng <= 85);
+  int small = 0;
   for (int i = 0; i < ng; ++i) {
-    CHECK(grains[i].r >= 0.8f && grains[i].r <= 2.6f);
+    CHECK(grains[i].r >= 1.0f && grains[i].r <= 3.5f);
     CHECK(grains[i].tint >= 0 && grains[i].tint <= 2);
+    if (grains[i].r < 1.8f) ++small;
   }
+  CHECK(small > ng / 2);  // power law: mostly tiny crumbs
 }
 
 TEST(rolling_band_accepts_a_pointer_below_the_window_top) {
@@ -281,4 +284,32 @@ TEST(window_top_is_a_solid_floor_while_held) {
   CHECK(BallInsideWindowSpan(104.8f, 100.f, 500.f, 12.f));
   CHECK(!BallInsideWindowSpan(103.f, 100.f, 500.f, 12.f));
   CHECK(!BallInsideWindowSpan(497.f, 100.f, 500.f, 12.f));
+}
+
+TEST(one_way_roof_catches_only_from_above) {
+  // Ball below the frame (bottom well under the top): passes through upward.
+  CHECK(!BallRoofCaptures(1030.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
+  // Bottom has risen above the top: the roof captures it.
+  CHECK(BallRoofCaptures(995.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
+  CHECK(BallRoofCaptures(1000.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
+  // Beside the window: no capture, the ball drops past the side.
+  CHECK(!BallRoofCaptures(995.f, 1000.f, 3.f, 0.f, 800.f, 12.f));
+  CHECK(!BallRoofCaptures(995.f, 1000.f, 798.f, 0.f, 800.f, 12.f));
+}
+
+TEST(chunks_shed_a_trail_and_particles_fade_softly) {
+  BurstGrain after[2];
+  const int n = BallChunkShed(7, -400.f, -100.f, after, 2);
+  CHECK(n >= 1 && n <= 2);
+  for (int i = 0; i < n; ++i) {
+    CHECK(after[i].r >= 0.9f && after[i].r <= 2.2f);
+    // Shed crumbs lag the chunk instead of flying ahead of it.
+    CHECK(after[i].vx > -400.f);
+  }
+  CHECK(ParticleFadeAlpha(0.2f, 1.0f) == 1.f);
+  CHECK_NEAR(ParticleFadeAlpha(0.875f, 1.0f), 0.5, 1e-4);
+  CHECK_NEAR(ParticleFadeAlpha(1.0f, 1.0f), 0.f, 1e-4);
+  CHECK_NEAR(ParticleSinkOffset(0.f), 0.f, 1e-4);
+  CHECK_NEAR(ParticleSinkOffset(0.075f), 1.5f, 1e-4);
+  CHECK_NEAR(ParticleSinkOffset(0.5f), 3.f, 1e-4);
 }

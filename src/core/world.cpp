@@ -196,9 +196,20 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
       const bool idle = now_ - s.widthChangedAt >= 0.15;
       if (!w.moveSize && idle) {
         const float frozenLeft = static_cast<float>(s.rect.left);
-        float spilled = s.pile.resize(frozenLeft, frozenLeft + s.pile.width(), static_cast<float>(w.rect.left),
+        const float frozenW = s.pile.width();
+        float spilled = s.pile.resize(frozenLeft, frozenLeft + frozenW, static_cast<float>(w.rect.left),
                                       static_cast<float>(w.rect.right));
         s.spillAcc += spilled;
+        if (spilled > 0.5f) {
+          // Snow cut off by a narrower window falls from the edge that moved.
+          const float edgeLocal = static_cast<float>(w.rect.right) - static_cast<float>(w.rect.left);
+          const int bits = std::clamp(static_cast<int>(spilled / 6.f), 1, 18);
+          debrisTmp_.clear();
+          for (int k = 0; k < bits; ++k) {
+            debrisTmp_.push_back({edgeLocal - k * 2.f, 6.f, spilled / static_cast<float>(bits)});
+          }
+          spawnDebris(s, debrisTmp_, Vec2(0.f, 20.f * s.scale), 45.f * s.scale);
+        }
         s.resizeDirty = true;
         s.hasPendingWidth = false;
         s.resizing = false;

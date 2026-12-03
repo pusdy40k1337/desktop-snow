@@ -105,6 +105,7 @@ void DecorRenderer::Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory) {
   yetiHead_.Reset();
   yetiHorn_.Reset();
   brush_.reset(dc);
+  spray_.Reset();
 }
 
 void DecorRenderer::ensureGeometry() {
@@ -1677,79 +1678,59 @@ void DecorRenderer::DrawSnowball(const DecorFrame& f, D2D1_POINT_2F c, float r, 
 }
 
 // Shatter visuals: irregular chunks, cold grains and a powder-mist puff.
-void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r, float rot, uint32_t rgb) {
+void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r, float rot, uint32_t rgb,
+                                  float alpha) {
   (void)f;
-  if (!dc_ || !factory_ || r < 0.5f) return;
-  ensureGeometry();
+  if (!dc_ || r < 0.5f || alpha <= 0.01f) return;
   const Painter p(dc_, brush_, roundCap_.Get());
-  p.ellipse(c.x, c.y + r * 0.85f, r * 0.95f, r * 0.22f, Hex(0x1A2233, 0.16f));
-
-  // Two passes make the lump read as 2.5D: a cold shaded underside and a lit
-  // white top face slightly shifted up.
-  auto lump = [&](D2D1_POINT_2F centre, float scale, uint32_t colour, float outlineAlpha, float outlineWidth) {
-    ComPtr<ID2D1PathGeometry> geo;
-    if (FAILED(factory_->CreatePathGeometry(&geo))) return;
-    ComPtr<ID2D1GeometrySink> sink;
-    if (FAILED(geo->Open(&sink))) return;
-    uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
-    auto rnd = [&seed]() {
-      seed ^= seed << 13;
-      seed ^= seed >> 17;
-      seed ^= seed << 5;
-      return seed;
-    };
-    const int n = 8;
-    for (int i = 0; i < n; ++i) {
-      const float a = rot + static_cast<float>(i) * 6.2831853f / static_cast<float>(n);
-      const float rr = r * scale * (0.76f + static_cast<float>(rnd() % 100) * 0.0040f);
-      const D2D1_POINT_2F pt = D2D1::Point2F(centre.x + std::cos(a) * rr, centre.y + std::sin(a) * rr * 0.92f);
-      if (i == 0) {
-        sink->BeginFigure(pt, D2D1_FIGURE_BEGIN_FILLED);
-      } else {
-        sink->AddLine(pt);
-      }
-    }
-    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    sink->Close();
-    dc_->FillGeometry(geo.Get(), brush_(Hex(colour, 0.99f)));
-    if (outlineWidth > 0.f) dc_->DrawGeometry(geo.Get(), brush_(Hex(0xC9DAEE, outlineAlpha)), outlineWidth);
+  uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
+  auto rnd = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
   };
-  lump(D2D1::Point2F(c.x, c.y + r * 0.16f), 1.03f, 0xBFD6F2, 0.55f, std::max(0.7f, r * 0.08f));
-  lump(D2D1::Point2F(c.x - r * 0.10f, c.y - r * 0.12f), 0.90f, rgb, 0.80f, std::max(0.8f, r * 0.10f));
-  p.circle(c.x - r * 0.28f, c.y - r * 0.34f, r * 0.20f, Hex(0xFFFFFF, 0.85f));
-}
-
-void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r, uint32_t rgb) {
-  (void)f;
-  if (!dc_ || r < 0.3f) return;
-  const Painter p(dc_, brush_, roundCap_.Get());
-  p.circle(c.x, c.y, r, Hex(rgb, 0.95f));
-  p.circle(c.x - r * 0.3f, c.y - r * 0.3f, r * 0.4f, Hex(0xFFFFFF, 0.65f));
-}
-
-void DecorRenderer::DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width,
-                                   uint32_t rgb) {
-  (void)f;
-  if (!dc_ || width < 0.2f) return;
-  const Painter p(dc_, brush_, roundCap_.Get());
-  p.line(from.x, from.y, to.x, to.y, Hex(rgb, 0.5f), width);
-  p.circle(to.x, to.y, width * 0.65f, Hex(rgb, 0.9f));
-}
-
-void DecorRenderer::DrawSnowballSquash(const DecorFrame& f, D2D1_POINT_2F c, float r, float spin, float sx, float sy) {
-  (void)f;
-  if (!dc_ || r < 0.5f) return;
-  ensureGeometry();
-  const Painter p(dc_, brush_, roundCap_.Get());
-  p.ellipse(c.x, c.y + r * sy * 0.55f, r * sx * 0.95f, r * sy * 0.24f, Hex(0x1A2233, 0.22f));
-  shadedEllipse(GradKind::Shade, Hex(0xF4F7FB), c.x, c.y, r * sx, r * sy, -0.28f * r * sx, -0.32f * r * sy);
-  p.ellipse(c.x, c.y, r * sx, r * sy, Hex(0xCBD8E8, 0.55f));
-  for (int i = 0; i < 6; ++i) {
-    const float a = spin + static_cast<float>(i) * 1.0471976f;
-    const float rr = 0.42f + 0.12f * static_cast<float>(i % 2);
-    p.circle(c.x + std::cos(a) * r * sx * rr, c.y + std::sin(a) * r * sy * rr, std::max(0.6f, r * 0.05f),
-             Hex(0xFFFFFF, 0.55f));
+  // Soft cold shadow under the lump (no silhouette).
+  p.ellipse(c.x, c.y + r * 0.55f, r * 0.95f, r * 0.55f, Hex(0xC4D9F2, 0.30f * alpha));
+  // 3-5 overlapping spheres read as a lumpy snow clump, no borders anywhere.
+  const int balls = 3 + static_cast<int>(rnd() % 3u);
+  for (int i = 0; i < balls; ++i) {
+    const float a = rot + static_cast<float>(i) * 2.3999632f;
+    const float rr = r * (0.34f + static_cast<float>(rnd() % 100) * 0.0026f);
+    const float ox = std::cos(a) * r * 0.34f;
+    const float oy = std::sin(a) * r * 0.24f;
+    p.circle(c.x + ox, c.y + oy + r * 0.10f, rr, Hex(0xC4D9F2, 0.55f * alpha));
+    p.circle(c.x + ox - r * 0.05f, c.y + oy - r * 0.08f, rr * 0.88f, Hex(rgb, 0.97f * alpha));
+    p.circle(c.x + ox - rr * 0.3f, c.y + oy - rr * 0.35f, rr * 0.32f, Hex(0xFFFFFF, 0.7f * alpha));
   }
+}
+
+void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r, uint32_t rgb, float alpha) {
+  (void)f;
+  if (!dc_ || r < 0.3f || alpha <= 0.01f) return;
+  if (!spray_) {
+    D2D1_GRADIENT_STOP stops[2];
+    stops[0].position = 0.f;
+    stops[0].color = Hex(0xFFFFFF, 1.f);
+    stops[1].position = 1.f;
+    stops[1].color = Hex(0xE1EEFF, 0.f);
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(dc_->CreateGradientStopCollection(stops, 2, &coll))) return;
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props;
+    props.center = c;
+    props.gradientOriginOffset = D2D1::Point2F(0.f, 0.f);
+    props.radiusX = r * 1.4f;
+    props.radiusY = r * 1.4f;
+    if (FAILED(dc_->CreateRadialGradientBrush(props, coll.Get(), &spray_))) return;
+  }
+  spray_->SetCenter(c);
+  spray_->SetRadiusX(r * 1.45f);
+  spray_->SetRadiusY(r * 1.45f);
+  spray_->SetOpacity(std::clamp(alpha, 0.f, 1.f));
+  dc_->FillEllipse(D2D1::Ellipse(c, r * 1.45f, r * 1.45f), spray_.Get());
+  // A tiny tinted core gives the flake its cold shade without an outline.
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.circle(c.x, c.y, r * 0.42f, Hex(rgb, 0.55f * alpha));
 }
 
 void DecorRenderer::DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F c, float r, float alpha) {

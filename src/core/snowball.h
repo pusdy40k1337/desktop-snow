@@ -53,7 +53,6 @@ inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY,
   return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
 }
 
-// The visible window span the ball may roll on (radius*0.35 inset).
 inline bool BallInsideWindowSpan(float centerX, float left, float right, float radius, float marginFactor = 0.35f) {
   const float margin = radius * marginFactor;
   return centerX >= left + margin && centerX <= right - margin;
@@ -255,7 +254,7 @@ inline int BallBurstGrains(float impactSpeed, float impactVx, uint32_t seed, Bur
     x ^= x << 5;
     return x;
   };
-  const int count = std::min(maxOut, 45 + static_cast<int>(rnd() % 26));  // 45..70
+  const int count = std::min(maxOut, 55 + static_cast<int>(rnd() % 31));  // 55..85
   for (int i = 0; i < count; ++i) {
     const float dir = impactVx >= 0.f ? 1.f : -1.f;
     const float deg = 3.f + static_cast<float>(rnd() % 280) * 0.1f;  // 3..31 degrees
@@ -263,7 +262,9 @@ inline int BallBurstGrains(float impactSpeed, float impactVx, uint32_t seed, Bur
     const float sp = 220.f + static_cast<float>(rnd() % 900) * 0.55f + impactSpeed * 0.10f;
     out[i].vx = impactVx * 0.60f + dir * std::cos(a) * sp;
     out[i].vy = -std::sin(a) * sp;
-    out[i].r = 0.8f + static_cast<float>(rnd() % 180) / 100.f;  // 0.8 .. 2.6
+    // Power law: many tiny crumbs, a few medium ones.
+    const float u = static_cast<float>(rnd() % 1000) / 1000.f;
+    out[i].r = 1.0f + u * u * u * 2.5f;  // 1.0 .. 3.5
     out[i].tint = static_cast<int>(rnd() % 3);
   }
   return count;
@@ -345,5 +346,51 @@ inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, flo
   return std::fabs(dropX - hostX) <= (dropR + hostR) * 0.60f && dropY <= hostY - hostR * 0.40f &&
          dropR <= hostR * 1.30f;
 }
+
+// One-way window roof: while held, a window only catches the ball once the
+// ball's bottom has risen above its top edge (from below the ball passes
+// through freely). Later the same edge is a solid floor.
+inline bool BallRoofCaptures(float ballBottom, float edgeTop, float centerX, float left, float right,
+                             float radius, float marginFactor = 0.35f) {
+  return ballBottom <= edgeTop + 2.f && BallInsideWindowSpan(centerX, left, right, radius, marginFactor);
+}
+
+// A flying chunk sheds 1-2 grains every 25-35 ms: a live snow trail behind it.
+inline int BallChunkShedPieces(uint32_t seed) { return 1 + static_cast<int>(seed % 2u); }
+
+inline int BallChunkShed(uint32_t seed, float vx, float vy, BurstGrain* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x9E3779B9u;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const int count = std::min(maxOut, 1 + static_cast<int>(rnd() % 2));
+  for (int i = 0; i < count; ++i) {
+    out[i].vx = vx * 0.22f + (static_cast<float>(rnd() % 200) - 100.f) * 0.9f;
+    out[i].vy = vy * 0.18f + (static_cast<float>(rnd() % 120) - 40.f);
+    out[i].r = 0.9f + static_cast<float>(rnd() % 130) / 100.f;  // 0.9..2.2
+    out[i].tint = static_cast<int>(rnd() % 3);
+  }
+  return count;
+}
+
+// Soft fade: full alpha until the last 25 % of life, then linear to zero.
+inline float ParticleFadeAlpha(float age, float life) {
+  if (life <= 0.f) return 0.f;
+  const float t = std::clamp(age / life, 0.f, 1.f);
+  if (t < 0.75f) return 1.f;
+  return 1.f - (t - 0.75f) / 0.25f;
+}
+
+// When a piece touches the drift it sinks 2-3 px while fading instead of
+// vanishing in one frame.
+inline float ParticleSinkOffset(float settleAge, float depth = 3.f) {
+  return std::clamp(settleAge / 0.15f, 0.f, 1.f) * depth;
+}
+
+// The visible window span the ball may roll on (radius*0.35 inset).
 
 }  // namespace snow

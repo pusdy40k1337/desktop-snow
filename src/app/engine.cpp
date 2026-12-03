@@ -233,6 +233,7 @@ struct Engine::Impl {
     int tierIndex = 0;    // 1 = middle ball, 2 = top ball of the tower
     double hitT0 = -1;    // train knock start time, < 0 = not hit
     int hitDir = 1;
+    bool roofActive = false;  // riding a one-way window roof while held
     double squashT0 = -1;  // impact squash start; burst when it elapses
     float burstVx = 0, burstVy = 0, burstSpeed = 0;
   };
@@ -263,6 +264,9 @@ struct Engine::Impl {
     float px = 0, py = 0;  // previous position: motion streaks
     float rot = 0, vr = 0;
     uint32_t tint = 0xFFFFFF;
+    float life = 0, maxLife = 1.2f, alpha = 1.f;
+    float settleT = -1.f;  // >= 0: sinking into the drift while fading
+    double nextShed = 0;   // chunks shed grains on this schedule
   };
   std::vector<BallDebris> ballDebris;
   std::vector<BallEdge> BallEdges() const;
@@ -2017,7 +2021,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
       const D2D1_POINT_2F c = D2D1::Point2F(d.x, d.y);
       if (d.kind == 0) {
-        decorR.DrawSnowChunk(f, c, d.r, d.rot, d.tint);
+        decorR.DrawSnowChunk(f, c, d.r, d.rot, d.tint, d.alpha);
       } else {
         const float sp = std::sqrt(d.vx * d.vx + d.vy * d.vy);
         if (sp > 260.f) {
@@ -2025,7 +2029,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
           const D2D1_POINT_2F from = D2D1::Point2F(d.x - d.vx / sp * len, d.y - d.vy / sp * len);
           decorR.DrawSnowStreak(f, from, c, std::max(0.7f, d.r * 1.1f), d.tint);
         } else {
-          decorR.DrawSnowGrain(f, c, d.r, d.tint);
+          decorR.DrawSnowGrain(f, c, d.r, d.tint, d.alpha);
         }
       }
       content = true;
@@ -2379,10 +2383,12 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
     d.rot = chunks[i].rot;
     d.vr = chunks[i].vr;
     d.tint = (i % 3 == 0) ? 0xEEF5FF : 0xFFFFFF;
+    d.maxLife = 0.9f + static_cast<float>(i % 4) * 0.18f;
+    d.nextShed = 0.0;
     ballDebris.push_back(d);
   }
-  BurstGrain grains[80];
-  const int ng = BallBurstGrains(burst, impactVx, seed ^ 0x9E3779B9u, grains, 80);
+  BurstGrain grains[96];
+  const int ng = BallBurstGrains(burst, impactVx, seed ^ 0x9E3779B9u, grains, 96);
   static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
   for (int i = 0; i < ng; ++i) {
     BallDebris d;
@@ -2393,6 +2399,7 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
     d.vy = grains[i].vy * scale;
     d.r = grains[i].r * scale;
     d.tint = kTint[grains[i].tint % 3];
+    d.maxLife = 0.8f + static_cast<float>(i % 5) * 0.14f;
     ballDebris.push_back(d);
   }
   // Directed crater with the rim pushed the way the ball was thrown.
@@ -2405,10 +2412,43 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
   if (ballDebris.empty()) return;
   const std::vector<BallEdge> edges = BallEdges();
   static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
+  static uint32_t shedSeed = 0x1234567u;
+  std::vector<BallDebris> born;
+  born.reserve(64);
   for (auto& d : ballDebris) {
+    d.life += dt;
+    if (d.settleT >= 0.f) {
+      // Sinking into the drift: 2-3 px down while alpha goes to zero.
+      d.settleT += dt;
+      d.y += 16.f * dt;
+      d.alpha = std::max(0.f, 1.f - d.settleT / 0.15f);
+      if (d.settleT >= 0.15f) d.r = 0.f;
+      continue;
+    }
+    d.alpha = ParticleFadeAlpha(d.life, d.maxLife);
     d.px = d.x;
     d.py = d.y;
     const bool grain = d.kind == 1;
+    if (!grain && static_cast<double>(d.life) >= d.nextShed && ballDebris.size() < 420) {
+      // Chunks crumble in flight: 1-2 grains every 25-35 ms leave a trail.
+      BurstGrain shed[2];
+      shedSeed ^= static_cast<uint32_t>(d.x * 7.f) + 0x9E3779B9u;
+      const int nshed = BallChunkShed(shedSeed, d.vx, d.vy, shed, 2);
+      for (int k = 0; k < nshed; ++k) {
+        BallDebris g;
+        g.kind = 1;
+        g.x = g.px = d.x + static_cast<float>(k) * 2.f;
+        g.y = g.py = d.y + 1.f;
+        g.vx = shed[k].vx * 0.22f + d.vx * 0.10f;
+        g.vy = shed[k].vy * 0.22f + d.vy * 0.08f;
+        g.r = shed[k].r * std::max(0.6f, d.r * 0.12f);
+        g.tint = kTint[shed[k].tint % 3];
+        g.maxLife = 0.7f + static_cast<float>(k) * 0.2f;
+        born.push_back(g);
+      }
+      shedSeed = shedSeed * 1664525u + 1013904223u;
+      d.nextShed = static_cast<double>(d.life) + 0.025 + static_cast<double>(shedSeed % 11u) * 0.001;
+    }
     // Quadratic air drag: fast spray brakes hard, slow crumbs drift down.
     const float speed = std::sqrt(d.vx * d.vx + d.vy * d.vy);
     const float k = grain ? 0.0030f : 0.0012f;
@@ -2447,18 +2487,24 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
             g.vy = -60.f - static_cast<float>(k2) * 25.f;
             g.r = std::max(0.8f, d.r * 0.35f);
             g.tint = kTint[static_cast<size_t>(k2) % 3];
-            ballDebris.push_back(g);
+            g.maxLife = 0.8f;
+            born.push_back(g);
           }
           world.depositPile(e.id, lx, d.r * 0.45f);
         } else {
           world.depositPile(e.id, lx, std::max(0.4f, d.r * 0.4f));
         }
+        d.y = top - 1.f;
+        d.vx = 0.f;
+        d.vy = 0.f;
+        d.settleT = 0.f;
       }
-      d.r = 0.f;
+      continue;
     } else if (d.y > 4000.f) {
       d.r = 0.f;
     }
   }
+  ballDebris.insert(ballDebris.end(), born.begin(), born.end());
   ballDebris.erase(std::remove_if(ballDebris.begin(), ballDebris.end(), [](const BallDebris& d) { return d.r <= 0.f; }),
                    ballDebris.end());
 }
@@ -2491,6 +2537,24 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
   for (auto& b : balls) {
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
     if (b.held) {
+      // One-way roof: a window only catches the ball once its bottom has risen
+      // above the top edge, so lifting from below passes through freely.
+      POINT rp{};
+      b.roofActive = false;
+      if (GetCursorPos(&rp)) {
+        const auto& order = world.drawOrder();  // bottom .. top
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+          const Surface* ws = *it;
+          if (!ws || !ws->active || ws->isTaskbar) continue;
+          if (!BallRoofCaptures(b.y + b.radius, static_cast<float>(ws->rect.top), static_cast<float>(rp.x),
+                                static_cast<float>(ws->rect.left), static_cast<float>(ws->rect.right), b.radius)) {
+            continue;
+          }
+          b.surface = ws->id;
+          b.roofActive = true;
+          break;
+        }
+      }
       // Dragging down over the Dock/taskbar: switch the contact surface at once.
       POINT hp{};
       if (GetCursorPos(&hp)) {
@@ -2606,19 +2670,17 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
         wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
       }
-      // No attraction from a distance: the ball only touches the edge when its
-      // bottom is within 3 px of the top line and the centre is inside the span.
+      // Roof captured: the frame is a solid floor (never sink into the window);
+      // without a roof the ball just follows the pointer.
       const bool inSpan =
           BallInsideWindowSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
                                static_cast<float>(s->rect.right), b.radius, 0.35f);
-      // The frame is a solid floor until the pointer is dragged deep inside
-      // the window (>70 px below the top); above top - radius it lifts freely.
-      const bool contact = inSpan && BallHeldRidesTop(wantedY, edgeTop, b.radius, scale);
+      const bool contact = b.roofActive && inSpan;
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
       if (contact) {
-        b.y = edgeTop - b.radius;  // ride the surface while it is really touched
+        b.y = std::min(wantedY, edgeTop - b.radius);  // roof: no sinking into the window
         if (hasSnow && std::fabs(dx) > 0.01f) {
           b.radius = BallRollRadius(b.radius, dx, b.radius0);
           const float half = std::max(b.radius, b.radius0);
