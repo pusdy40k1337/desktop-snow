@@ -483,3 +483,14 @@ TEST(shell_overlay_windows_are_never_snow_surfaces) {
   CHECK(!IsShellOverlayWindowClass("Chrome_WidgetWin_1"));
   CHECK(!IsShellOverlayWindowClass("Shell_TrayWnd"));
 }
+
+TEST(win_events_ignore_child_controls_and_child_ids) {
+  // Top-level window: tracked.
+  CHECK(WindowEventIsTopLevel(true, true, false));
+  // Explorer child controls (DirectUIHWND, ribbon, tree view): ignored.
+  CHECK(!WindowEventIsTopLevel(true, true, true));
+  // Child object ids: ignored.
+  CHECK(!WindowEventIsTopLevel(true, false, false));
+  // Not a window object at all: ignored.
+  CHECK(!WindowEventIsTopLevel(false, true, false));
+}

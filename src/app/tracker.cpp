@@ -1,5 +1,7 @@
 #include "tracker.h"
 
+#include "../core/fullscreen.h"
+
 #include <dwmapi.h>
 
 #include <algorithm>
@@ -136,6 +138,13 @@ void WindowTracker::PostFullscreenCheck() {
 }
 
 void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) {
+  // Explorer generates dozens of LOCATIONCHANGE events for its child controls
+  // while a window is resized: drop everything that is not a top-level window
+  // before doing any work at all.
+  if (!WindowEventIsTopLevel(idObject == OBJID_WINDOW, idChild == CHILDID_SELF,
+                             hwnd != nullptr && GetParent(hwnd) != nullptr)) {
+    return;
+  }
   switch (event) {
     case EVENT_OBJECT_LOCATIONCHANGE: {
       if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;

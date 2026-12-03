@@ -234,6 +234,7 @@ struct Engine::Impl {
     double hitT0 = -1;    // train knock start time, < 0 = not hit
     int hitDir = 1;
     bool roofActive = false;  // riding a one-way window roof while held
+    float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
     double squashT0 = -1;  // impact squash start; burst when it elapses
     float burstVx = 0, burstVy = 0, burstSpeed = 0;
   };
@@ -1517,8 +1518,10 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // snowfall growth still rebuilds at 20 Hz to save CPU.
   const bool visualMoved = visualDirty.find(s.id) != visualDirty.end();
   const bool versionChanged = g.version != s.pile.version();
-  // resizeDirty is set exactly once when a drag loop ends.
-  if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
+  // While the user drags an edge the path is rebuilt at most every 90 ms; the
+  // final rebuild is forced by resizeDirty when the loop ends.
+  const double rebuildEvery = s.resizing ? 0.090 : 0.05;
+  if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= rebuildEvery)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
     visualDirty.erase(s.id);
@@ -1538,9 +1541,8 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   }
   // While the user drags the edge the cached path is only stretched: no CPU
   // tessellation at all. It snaps to a freshly built path once the drag ends.
-  const float stretch = (s.resizing && s.pile.width() > 1.f && s.rect.width() > 0)
-                            ? static_cast<float>(s.rect.width()) / s.pile.width()
-                            : 1.f;
+  const float cachedW = g.width > 1.f ? g.width : s.pile.width();
+  const float stretch = (cachedW > 1.f && s.pile.width() > 1.f) ? s.pile.width() / cachedW : 1.f;
   dc->SetTransform(D2D1::Matrix3x2F::Scale(stretch, 1.f) *
                    D2D1::Matrix3x2F::Translation(static_cast<float>(s.rect.left), static_cast<float>(s.rect.top)) *
                    *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
@@ -2646,7 +2648,12 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
             b.y = static_cast<float>(ns->rect.top) - b.radius * 0.45f;
             continue;
           }
-          b.y = static_cast<float>(ns->rect.top) - b.radius + 1.5f * ns->scale;
+          // A soft landing still presses a visible dent: depth from the radius
+          // and the vertical impact, centre sinks ~28 % into it.
+          const float dent = BallImpactDentDepth(b.radius, impact);
+          world.craterPile(ns->id, b.localX, b.radius * 1.1f, dent, b.vx >= 0.f ? 1 : -1);
+          b.sinkOffset = BallSinkOffset(dent);
+          b.y = static_cast<float>(ns->rect.top) - b.radius + b.sinkOffset;
           b.vy = BallBounceSpeed(impact);
           b.falling = b.vy != 0.f;  // soft hit: it stays lying on the edge
           if (!b.falling) b.vx *= 0.2f;
@@ -2674,7 +2681,10 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       const bool inSpan =
           BallInsideWindowSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
                                static_cast<float>(s->rect.right), b.radius, 0.35f);
-      const bool contact = b.roofActive && inSpan;
+      // The taskbar never has a "roof": it is a plain floor while the pointer is
+      // in the rolling corridor and there is snow under it.
+      const bool onTaskbar = s->isTaskbar && BallInHoldCorridor(wantedY + b.radius, edgeTop, s->scale);
+      const bool contact = (b.roofActive && inSpan) || onTaskbar;
       const float from = b.localX;
       const float dx = lx - from;
       const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
@@ -2713,7 +2723,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         b.localX = std::clamp(b.localX + b.vx * dt, 0.f, std::max(0.f, s->pile.width()));
       }
       world.pressPile(b.surface, b.localX, b.radius);
-      b.y = static_cast<float>(s->rect.top) - b.radius + 1.5f * s->scale;
+      b.y = static_cast<float>(s->rect.top) - b.radius + b.sinkOffset;
       b.flightX = static_cast<float>(s->rect.left) + b.localX;
     }
   }

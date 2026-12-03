@@ -187,38 +187,33 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     // GPU. The heightmap is resampled once, 150 ms after the width stopped
     // changing (or right after MOVESIZEEND plus the same debounce).
     const float targetW = static_cast<float>(w.rect.width());
-    if (std::fabs(targetW - s.pendingWidth) > 0.5f) {
-      s.pendingWidth = targetW;
-      s.widthChangedAt = now_;
-      s.hasPendingWidth = true;
-    }
-    if (s.hasPendingWidth) {
-      const bool idle = now_ - s.widthChangedAt >= 0.15;
-      if (!w.moveSize && idle) {
-        const float frozenLeft = static_cast<float>(s.rect.left);
-        const float frozenW = s.pile.width();
-        float spilled = s.pile.resize(frozenLeft, frozenLeft + frozenW, static_cast<float>(w.rect.left),
-                                      static_cast<float>(w.rect.right));
-        s.spillAcc += spilled;
-        if (spilled > 0.5f) {
-          // Snow cut off by a narrower window falls from the edge that moved.
-          const float edgeLocal = static_cast<float>(w.rect.right) - static_cast<float>(w.rect.left);
-          const int bits = std::clamp(static_cast<int>(spilled / 6.f), 1, 18);
-          debrisTmp_.clear();
-          for (int k = 0; k < bits; ++k) {
-            debrisTmp_.push_back({edgeLocal - k * 2.f, 6.f, spilled / static_cast<float>(bits)});
-          }
-          spawnDebris(s, debrisTmp_, Vec2(0.f, 20.f * s.scale), 45.f * s.scale);
+    const bool wasResizing = s.resizing;
+    const bool widthChanged = std::fabs(s.pile.width() - targetW) > 0.5f;
+    if (widthChanged) {
+      // Trim/extend right away, every frame: a shrinking Explorer window must
+      // shed snow continuously, not after the drag ends.
+      const float oldLeft = static_cast<float>(s.rect.left);
+      const bool leftSame = std::fabs(static_cast<float>(w.rect.left) - oldLeft) < 0.5f;
+      const float spilled = s.pile.resize(oldLeft, oldLeft + s.pile.width(), static_cast<float>(w.rect.left),
+                                          static_cast<float>(w.rect.right));
+      s.spillAcc += spilled;
+      if (spilled > 0.5f) {
+        const float edgeLocal = leftSame ? targetW : 0.f;
+        const float outward = leftSame ? 1.f : -1.f;
+        const int bits = std::clamp(static_cast<int>(spilled / 5.f), 1, 20);
+        debrisTmp_.clear();
+        for (int k = 0; k < bits; ++k) {
+          const float lx = std::clamp(edgeLocal - outward * static_cast<float>(k) * 1.5f, 1.f,
+                                      std::max(1.f, targetW - 1.f));
+          debrisTmp_.push_back({lx, 6.f, spilled / static_cast<float>(bits)});
         }
-        s.resizeDirty = true;
-        s.hasPendingWidth = false;
-        s.resizing = false;
-      } else {
-        s.resizing = true;  // frozen profile, GPU-stretched
+        spawnDebris(s, debrisTmp_, Vec2(outward * 25.f * s.scale, 30.f * s.scale), 42.f * s.scale);
       }
-    } else {
-      s.resizing = false;
+      s.resizing = true;
     }
+    if (w.moveSize) s.resizing = true;
+    else if (!widthChanged) s.resizing = false;
+    if (!w.moveSize && (widthChanged || wasResizing)) s.resizeDirty = true;
     s.rect = w.rect;
     s.z = w.z;
     s.active = true;

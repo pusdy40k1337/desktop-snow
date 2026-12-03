@@ -171,10 +171,7 @@ TEST(world_resize_resamples_pile) {
   float m = w.surface(1)->pile.mass();
   wins[0].rect.right = 1600;  // drag the right edge outward
   w.update(0.033, 1 / 60.f, wins);
-  // Frozen during the debounce window...
-  CHECK(w.surface(1)->pile.width() == 1000.f);
-  // ...and resampled exactly once after the width has been stable for 150 ms.
-  w.update(0.25, 1 / 60.f, wins);
+  // Widening adds zero columns at once, without stretching the drift.
   CHECK(w.surface(1)->pile.width() == 1200.f);
   CHECK(w.surface(1)->pile.mass() >= m * 0.98f);
 }
@@ -538,7 +535,7 @@ TEST(pile_resize_reuses_its_buffer_during_a_drag) {
   CHECK_NEAR(pile.heightAt(10.f), anchored, 0.05);
 }
 
-TEST(resizing_a_window_freezes_the_drift_until_the_drag_ends) {
+TEST(resizing_a_window_trims_the_drift_live_and_rebuilds_once) {
   World w;
   w.configure(Quiet());
   w.setMonitors(OneMonitor());
@@ -547,31 +544,26 @@ TEST(resizing_a_window_freezes_the_drift_until_the_drag_ends) {
   const Surface* s = w.surface(1);
   CHECK(s != nullptr);
   const float w0 = s->pile.width();
-  const uint32_t v0 = s->pile.version();
   CHECK(w0 > 100.f);
-  // Drag the right edge: geometry and heightmap stay frozen.
-  wins[0].rect = RectI(400, 500, 1200, 900);
+  const float hMid = s->pile.heightAt(100.f);
+  // Drag the right edge inward step by step: every frame trims immediately.
   wins[0].moveSize = true;
-  for (int f = 0; f < 40; ++f) w.update(4.0 + f / 60.0, 1 / 60.f, wins);
-  s = w.surface(1);
-  CHECK(s != nullptr);
-  CHECK_NEAR(s->pile.width(), w0, 1e-3);
-  CHECK(s->pile.version() == v0);
-  CHECK(s->resizing);
-  // Release the edge: the resample is debounced by 150 ms.
+  for (int step = 1; step <= 5; ++step) {
+    wins[0].rect = RectI(400, 500, 900 - step * 40, 900);
+    w.update(4.0 + step / 60.0, 1 / 60.f, wins);
+    s = w.surface(1);
+    CHECK(s != nullptr);
+    CHECK_NEAR(s->pile.width(), static_cast<float>(500 - step * 40), 1.f);
+    CHECK_NEAR(s->pile.heightAt(100.f), hMid, 0.2f);  // no squash at a fixed column
+    CHECK(s->resizing);
+  }
+  // Ending the drag forces exactly one final geometry rebuild.
   wins[0].moveSize = false;
   w.update(5.0, 1 / 60.f, wins);
   s = w.surface(1);
   CHECK(s != nullptr);
-  CHECK_NEAR(s->pile.width(), 800.f, 1.f);  // exactly one resample at the end
-  const int cols1 = s->pile.columns();
-  w.update(5.1, 1 / 60.f, wins);
-  s = w.surface(1);
-  CHECK(s != nullptr);
-  CHECK_NEAR(s->pile.width(), 800.f, 1.f);  // no second resample
-  CHECK(s->pile.columns() == cols1);
-  CHECK(s->pile.version() != v0);
   CHECK(s->resizeDirty);
+  CHECK(!s->resizing);
 }
 
 TEST(moving_a_window_carries_the_drift_without_a_resample) {
@@ -636,4 +628,22 @@ TEST(narrowing_a_window_spawns_falling_snow) {
   CHECK(s != nullptr);
   CHECK_NEAR(s->pile.width(), 400.f, 1.f);
   CHECK(static_cast<size_t>(w.stats().debris) > debrisBefore);  // snow falls from the cut edge
+}
+
+TEST(stepwise_shrinking_trims_each_step_and_spills_snow) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(400.f, pp);
+  for (int pass = 0; pass < 90; ++pass)
+    for (float x = 20.f; x <= 380.f; x += 6.f) pile.deposit(x, 1.2f);
+  const float h = pile.heightAt(100.f);
+  float spilledTotal = 0.f;
+  for (float width = 380.f; width >= 300.f; width -= 20.f) {
+    const float left = 0.f;
+    spilledTotal += pile.resize(left, left + pile.width(), left, width);
+    CHECK_NEAR(pile.width(), width, 0.01);
+    CHECK_NEAR(pile.heightAt(100.f), h, 0.1f);  // heights preserved, not squashed
+  }
+  CHECK(spilledTotal > 0.f);
 }

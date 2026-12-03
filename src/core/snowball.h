@@ -393,4 +393,12 @@ inline float ParticleSinkOffset(float settleAge, float depth = 3.f) {
 
 // The visible window span the ball may roll on (radius*0.35 inset).
 
+// A soft landing still dents the drift: depth grows with the ball radius and
+// the vertical impact speed, then the centre sinks ~28 % of that depth in.
+inline float BallImpactDentDepth(float radius, float impactVy) {
+  const float depth = radius * 0.22f + std::fabs(impactVy) / 420.f * 2.6f;
+  return std::clamp(depth, 0.6f, 6.5f);
+}
+inline float BallSinkOffset(float dentDepth) { return std::clamp(dentDepth * 0.28f, 0.f, 2.4f); }
+
 }  // namespace snow

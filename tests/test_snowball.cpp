@@ -313,3 +313,16 @@ TEST(chunks_shed_a_trail_and_particles_fade_softly) {
   CHECK_NEAR(ParticleSinkOffset(0.075f), 1.5f, 1e-4);
   CHECK_NEAR(ParticleSinkOffset(0.5f), 3.f, 1e-4);
 }
+
+TEST(soft_landing_presses_a_dent_and_sinks_the_ball) {
+  const float slow = BallImpactDentDepth(10.f, 120.f);
+  const float fast = BallImpactDentDepth(10.f, 420.f);
+  CHECK(fast > slow);
+  CHECK(slow >= 0.6f);
+  CHECK(BallImpactDentDepth(30.f, 120.f) > slow);
+  CHECK(fast <= 6.5f);
+  // The centre sits inside the dent, never deeper than 30 % of it.
+  CHECK(BallSinkOffset(fast) <= 0.3f * fast + 1e-4f);
+  CHECK(BallSinkOffset(fast) <= 2.4f);
+  CHECK(BallSinkOffset(0.f) == 0.f);
+}

@@ -79,6 +79,13 @@ inline bool IsShellOverlayWindowClass(const std::string& cls) {
          cls == "Windows.UI.Core.CoreWindow";
 }
 
+// WinEvent hygiene: only top-level window objects matter. Child controls
+// (Explorer's DirectUIHWND, ribbon, tree view...) and child ids must never
+// reach the tracker - they generate dozens of events per pixel of a resize.
+inline bool WindowEventIsTopLevel(bool isWindowObject, bool isSelfChild, bool hasParent) {
+  return isWindowObject && isSelfChild && !hasParent;
+}
+
 // A window that is in (or is starting) the maximise animation counts as
 // maximised from the first frame: GetWindowPlacement reports SW_SHOWMAXIMIZED
 // (3) or WPF_RESTORETOMAXIMIZED (0x0002) while IsZoomed may still be false
