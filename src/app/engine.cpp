@@ -11,6 +11,7 @@
 #include <wincodec.h>
 #include <dxgi1_3.h>
 #include <mmsystem.h>
+#include <windowsx.h>
 
 #if defined(__has_include)
 #if __has_include(<d2d1_3.h>)
