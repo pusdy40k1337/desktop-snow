@@ -399,8 +399,9 @@ float PileModel::crater(float centerX, float halfWidth, float depth, int dir) {
     const int side = dir >= 0 ? 1 : -1;
     const int rimFwd = columnAt(centerX + static_cast<float>(side) * (halfWidth + p_.columnStep * 2.f));
     const int rimBack = columnAt(centerX - static_cast<float>(side) * (halfWidth + p_.columnStep * 2.f));
-    h_[rimFwd] = std::min(p_.maxHeight, h_[rimFwd] + removed * 0.60f / p_.columnStep);
-    h_[rimBack] = std::min(p_.maxHeight, h_[rimBack] + removed * 0.25f / p_.columnStep);
+    // Pronounced ridges: 40 % of the displaced snow forward, 30 % backward.
+    h_[rimFwd] = std::min(p_.maxHeight, h_[rimFwd] + removed * 0.40f / p_.columnStep);
+    h_[rimBack] = std::min(p_.maxHeight, h_[rimBack] + removed * 0.30f / p_.columnStep);
     ++version_;
   }
   return removed;

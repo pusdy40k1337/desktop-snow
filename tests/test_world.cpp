@@ -505,17 +505,26 @@ TEST(settling_debris_raises_the_drift_where_it_lands) {
 TEST(impact_crater_is_lopsided_towards_the_throw) {
   PileParams pp;
   pp.columnStep = 3.f;
-  pp.maxHeight = 60.f;
+  pp.maxHeight = 90.f;
   PileModel pile(200.f, pp);
-  for (int i = 0; i < 4000 && pile.heightAt(100.f) < 18.f; ++i) pile.deposit(100.f, 2.f);
+  for (int pass = 0; pass < 80; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 1.2f);
   const float before = pile.heightAt(100.f);
   CHECK(before >= 18.f);
+  std::vector<float> heightsBefore;
+  for (int i = 0; i < pile.columns(); ++i) heightsBefore.push_back(pile.height(i));
   const float removed = pile.crater(100.f, 14.f, 6.f, +1);
   CHECK(removed > 0.f);
   CHECK(pile.heightAt(100.f) < before);
-  const float forward = pile.heightAt(100.f + 20.f);
-  const float backward = pile.heightAt(100.f - 20.f);
-  CHECK(forward > backward);
+  // Compare the *gained* snow on each side (the initial drift profile may be
+  // slightly asymmetric on the column grid).
+  double forwardGain = 0, backwardGain = 0;
+  for (int i = 0; i < pile.columns(); ++i) {
+    const float gain = std::max(0.f, pile.height(i) - heightsBefore[static_cast<size_t>(i)]);
+    if (pile.columnCenter(i) > 100.f) forwardGain += gain;
+    else backwardGain += gain;
+  }
+  CHECK(forwardGain > backwardGain);
 }
 
 TEST(pile_resize_reuses_its_buffer_during_a_drag) {
@@ -646,4 +655,41 @@ TEST(stepwise_shrinking_trims_each_step_and_spills_snow) {
     CHECK_NEAR(pile.heightAt(100.f), h, 0.1f);  // heights preserved, not squashed
   }
   CHECK(spilledTotal > 0.f);
+}
+
+TEST(indent_stays_within_eighty_five_percent_of_the_radius) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 40.f;
+  PileModel pile(200.f, pp);
+  for (int pass = 0; pass < 120; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 1.2f);
+  const float beforeFar = pile.heightAt(100.f + 21.f);
+  pile.indent(100.f, 20.f);
+  // Contact half-width is radius*0.85 = 17 px: columns beyond it are untouched.
+  CHECK_NEAR(pile.heightAt(100.f + 21.f), beforeFar, 0.01f);
+  CHECK(pile.heightAt(100.f) < pile.heightAt(100.f + 21.f));
+}
+
+TEST(resize_batches_trims_to_five_pixels_and_rebuilds_only_at_the_end) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 900, 900), 0)};
+  for (int f = 0; f < 120; ++f) w.update(f / 60.0, 1 / 60.f, wins);
+  const Surface* s = w.surface(1);
+  CHECK(s != nullptr);
+  const float w0 = s->pile.width();
+  wins[0].moveSize = true;
+  // 2 px steps: no heightmap work until 5 px have accumulated.
+  wins[0].rect = RectI(400, 500, 898, 900);
+  w.update(2.1, 1 / 60.f, wins);
+  CHECK_NEAR(w.surface(1)->pile.width(), w0, 0.01f);
+  wins[0].rect = RectI(400, 500, 894, 900);
+  w.update(2.2, 1 / 60.f, wins);
+  CHECK_NEAR(w.surface(1)->pile.width(), w0 - 6.f, 1.f);
+  CHECK(!w.surface(1)->resizeDirty);  // geometry is never rebuilt mid-drag
+  wins[0].moveSize = false;
+  w.update(2.3, 1 / 60.f, wins);
+  CHECK(w.surface(1)->resizeDirty);   // exactly one rebuild after the drag
 }

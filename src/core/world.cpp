@@ -188,10 +188,9 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     // changing (or right after MOVESIZEEND plus the same debounce).
     const float targetW = static_cast<float>(w.rect.width());
     const bool wasResizing = s.resizing;
-    const bool widthChanged = std::fabs(s.pile.width() - targetW) > 0.5f;
-    if (widthChanged) {
-      // Trim/extend right away, every frame: a shrinking Explorer window must
-      // shed snow continuously, not after the drag ends.
+    const float delta = targetW - s.pile.width();
+    const bool widthChanged = std::fabs(delta) > 0.5f;
+    auto doResize = [&]() {
       const float oldLeft = static_cast<float>(s.rect.left);
       const bool leftSame = std::fabs(static_cast<float>(w.rect.left) - oldLeft) < 0.5f;
       const float spilled = s.pile.resize(oldLeft, oldLeft + s.pile.width(), static_cast<float>(w.rect.left),
@@ -209,11 +208,27 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
         }
         spawnDebris(s, debrisTmp_, Vec2(outward * 25.f * s.scale, 30.f * s.scale), 42.f * s.scale);
       }
+    };
+    // While the user drags an edge the heightmap is trimmed in 5 px steps (the
+    // cached path is stretched between steps); outside a drag changes apply at once.
+    const bool stepReached = !w.moveSize || std::fabs(delta) >= 5.f;
+    bool resizedNow = false;
+    if (widthChanged && stepReached) {
+      doResize();
+      resizedNow = true;
       s.resizing = true;
     }
-    if (w.moveSize) s.resizing = true;
-    else if (!widthChanged) s.resizing = false;
-    if (!w.moveSize && (widthChanged || wasResizing)) s.resizeDirty = true;
+    if (w.moveSize) {
+      s.resizing = true;
+    } else {
+      if (std::fabs(targetW - s.pile.width()) > 0.5f) {
+        doResize();
+        resizedNow = true;
+      }
+      s.resizing = false;
+      // Exactly one forced geometry rebuild after the drag (or a programmatic resize).
+      if (resizedNow || widthChanged || wasResizing) s.resizeDirty = true;
+    }
     s.rect = w.rect;
     s.z = w.z;
     s.active = true;

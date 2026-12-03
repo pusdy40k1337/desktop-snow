@@ -265,6 +265,7 @@ struct Engine::Impl {
     float px = 0, py = 0;  // previous position: motion streaks
     float rot = 0, vr = 0;
     uint32_t tint = 0xFFFFFF;
+    float craterX = 0, craterR = 0;
     float life = 0, maxLife = 1.2f, alpha = 1.f;
     float settleT = -1.f;  // >= 0: sinking into the drift while fading
     double nextShed = 0;   // chunks shed grains on this schedule
@@ -335,6 +336,7 @@ struct Engine::Impl {
   void WaitSwapChains(double timeout);
   FrameTiming Pace();
   int EffectiveFpsCap() const;
+  bool windowResizing_ = false;
   bool SyncLatch() const;
   bool PredictOn() const;
   bool Frame(const FrameTiming& ft);  // true if anything was presented
@@ -931,6 +933,8 @@ void Engine::Impl::PullShared() {
 int Engine::Impl::EffectiveFpsCap() const {
   int cap = c.settings.fpsCap;
   if (c.batteryMode || c.remoteSession) cap = std::min(cap, 30);
+  // Do not fight DWM while a (heavy) Explorer window is being resized.
+  if (windowResizing_) cap = std::min(cap, 30);
   return std::max(20, cap);
 }
 
@@ -1520,8 +1524,9 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   const bool versionChanged = g.version != s.pile.version();
   // While the user drags an edge the path is rebuilt at most every 90 ms; the
   // final rebuild is forced by resizeDirty when the loop ends.
-  const double rebuildEvery = s.resizing ? 0.090 : 0.05;
-  if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= rebuildEvery)) {
+  if (s.resizing && g.fill) {
+    // Frozen path: only the GPU stretch below changes, zero tessellation.
+  } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
     visualDirty.erase(s.id);
@@ -1542,7 +1547,8 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // While the user drags the edge the cached path is only stretched: no CPU
   // tessellation at all. It snaps to a freshly built path once the drag ends.
   const float cachedW = g.width > 1.f ? g.width : s.pile.width();
-  const float stretch = (cachedW > 1.f && s.pile.width() > 1.f) ? s.pile.width() / cachedW : 1.f;
+  const float liveW = s.resizing ? static_cast<float>(s.rect.width()) : s.pile.width();
+  const float stretch = (cachedW > 1.f && liveW > 1.f) ? liveW / cachedW : 1.f;
   dc->SetTransform(D2D1::Matrix3x2F::Scale(stretch, 1.f) *
                    D2D1::Matrix3x2F::Translation(static_cast<float>(s.rect.left), static_cast<float>(s.rect.top)) *
                    *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
@@ -2154,8 +2160,7 @@ Engine::Impl::Ball* Engine::Impl::BallUnder(POINT pt) {
     if (it->held) continue;
     const Vec2 p = BallPos(*it);
     const float dx = static_cast<float>(pt.x) - p.x, dy = static_cast<float>(pt.y) - p.y;
-    const float r = it->radius + 6.f;
-    if (dx * dx + dy * dy <= r * r) return &(*it);
+    if (BallHitTest(static_cast<float>(pt.x), static_cast<float>(pt.y), p.x, p.y, it->radius)) return &(*it);
   }
   return nullptr;
 }
@@ -2192,8 +2197,8 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
     b.radius = b.radius0;
     b.localX = lx;
     b.held = true;
-    b.mass = world.carvePile(s->id, std::clamp(lx - b.radius0, 0.f, s->pile.width()),
-                             std::clamp(lx + b.radius0, 0.f, s->pile.width()));
+    b.mass = world.carvePile(s->id, std::clamp(lx - b.radius0 * 0.85f, 0.f, s->pile.width()),
+                             std::clamp(lx + b.radius0 * 0.85f, 0.f, s->pile.width()));
     b.radius = SnowballRadius(b.mass, b.radius0);
     b.y = BallFloorY(static_cast<float>(s->rect.top), b.radius, 1.5f * s->scale);
     balls.push_back(b);
@@ -2385,6 +2390,8 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
     d.rot = chunks[i].rot;
     d.vr = chunks[i].vr;
     d.tint = (i % 3 == 0) ? 0xEEF5FF : 0xFFFFFF;
+    d.craterX = flightX;
+    d.craterR = b.radius * 1.6f;
     d.maxLife = 0.9f + static_cast<float>(i % 4) * 0.18f;
     d.nextShed = 0.0;
     ballDebris.push_back(d);
@@ -2401,11 +2408,15 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
     d.vy = grains[i].vy * scale;
     d.r = grains[i].r * scale;
     d.tint = kTint[grains[i].tint % 3];
+    d.craterX = flightX;
+    d.craterR = b.radius * 1.6f;
     d.maxLife = 0.8f + static_cast<float>(i % 5) * 0.14f;
     ballDebris.push_back(d);
   }
-  // Directed crater with the rim pushed the way the ball was thrown.
-  world.craterPile(ns->id, b.localX, b.radius * 1.3f, std::min(7.f, 2.f + b.radius * 0.12f), dir);
+  // Directed crater with pronounced ridges, depth scaled to the local drift.
+  const float localH = ns->pile.heightAt(std::clamp(b.localX, 0.f, ns->pile.width()));
+  world.craterPile(ns->id, b.localX, b.radius * 1.3f,
+                   BallImpactDentDepth(b.radius, b.burstSpeed, localH), dir);
   goneBalls.push_back(b.id);
 }
 
@@ -2474,7 +2485,8 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
       const BallEdge& e = edges[best];
       const Surface* sf = world.surface(e.id);
       if (sf && sf->pile.width() > 0.f) {
-        const float lx = std::clamp(d.x - static_cast<float>(sf->rect.left), 0.f, sf->pile.width());
+        const float depositX = AvoidCraterDepositX(d.x, d.craterX, d.craterR);
+        const float lx = std::clamp(depositX - static_cast<float>(sf->rect.left), 0.f, sf->pile.width());
         const float top = static_cast<float>(sf->rect.top);
         if (!grain) {
           // A chunk does not bounce like rubber: it cracks into 2-3 grains and
@@ -2542,6 +2554,8 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       // One-way roof: a window only catches the ball once its bottom has risen
       // above the top edge, so lifting from below passes through freely.
       POINT rp{};
+      const uint64_t prevSurface = b.surface;
+      const bool hadRoof = b.roofActive;
       b.roofActive = false;
       if (GetCursorPos(&rp)) {
         const auto& order = world.drawOrder();  // bottom .. top
@@ -2555,6 +2569,18 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
           b.surface = ws->id;
           b.roofActive = true;
           break;
+        }
+      }
+      if (hadRoof && !b.roofActive) {
+        const Surface* old = world.surface(prevSurface);
+        if (old && BallOutsideEdge(b.flightX, static_cast<float>(old->rect.left), static_cast<float>(old->rect.right))) {
+          // Rolled off the side: release the drag and fall from where it is.
+          b.held = false;
+          b.falling = true;
+          b.vx = (b.flightX < static_cast<float>(old->rect.left) ? -1.f : 1.f) * 140.f;
+          b.vy = 0.f;
+          sculpting = false;
+          continue;
         }
       }
       // Dragging down over the Dock/taskbar: switch the contact surface at once.
@@ -2650,7 +2676,8 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
           }
           // A soft landing still presses a visible dent: depth from the radius
           // and the vertical impact, centre sinks ~28 % into it.
-          const float dent = BallImpactDentDepth(b.radius, impact);
+          const float localH = ns->pile.heightAt(std::clamp(b.localX, 0.f, ns->pile.width()));
+          const float dent = BallImpactDentDepth(b.radius, impact, localH);
           world.craterPile(ns->id, b.localX, b.radius * 1.1f, dent, b.vx >= 0.f ? 1 : -1);
           b.sinkOffset = BallSinkOffset(dent);
           b.y = static_cast<float>(ns->rect.top) - b.radius + b.sinkOffset;
@@ -2692,7 +2719,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         b.y = std::min(wantedY, edgeTop - b.radius);  // roof: no sinking into the window
         if (hasSnow && std::fabs(dx) > 0.01f) {
           b.radius = BallRollRadius(b.radius, dx, b.radius0);
-          const float half = std::max(b.radius, b.radius0);
+          const float half = std::max(3.f, b.radius * 0.85f);
           const float step = std::max(3.f, b.radius0);
           const int n = std::max(1, static_cast<int>(std::fabs(dx) / step) + 1);
           float collected = 0.f;
@@ -2753,6 +2780,12 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
   BuildInputs(ft);
+  windowResizing_ = false;
+  for (const auto& wi : inputs)
+    if (wi.moveSize) {
+      windowResizing_ = true;
+      break;
+    }
   if (tracker) {
     tracker->TakeDestroyed(destroyedTmp);
     for (HWND h : destroyedTmp) {

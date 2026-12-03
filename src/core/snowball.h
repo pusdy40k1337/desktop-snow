@@ -395,10 +395,31 @@ inline float ParticleSinkOffset(float settleAge, float depth = 3.f) {
 
 // A soft landing still dents the drift: depth grows with the ball radius and
 // the vertical impact speed, then the centre sinks ~28 % of that depth in.
-inline float BallImpactDentDepth(float radius, float impactVy) {
-  const float depth = radius * 0.22f + std::fabs(impactVy) / 420.f * 2.6f;
-  return std::clamp(depth, 0.6f, 6.5f);
+inline float BallImpactDentDepth(float radius, float impactVy, float localHeight) {
+  // Deep, readable dent: 10-14 px on a soft drop, 20-28 px on a hard throw,
+  // never more than 75 % of the local drift height.
+  const float want = radius * 0.90f + std::fabs(impactVy) / 380.f * 12.f;
+  const float cap = std::max(2.f, localHeight * 0.75f);
+  return std::clamp(want, std::min(10.f, cap), std::min(28.f, cap));
 }
-inline float BallSinkOffset(float dentDepth) { return std::clamp(dentDepth * 0.28f, 0.f, 2.4f); }
+// The ball sits in its own crater: 45-55 % of the dent depth.
+inline float BallSinkOffset(float dentDepth) { return std::clamp(dentDepth * 0.50f, 0.f, dentDepth * 0.55f); }
+
+// Debris must not fall back into the fresh crater and level it out: landings
+// inside the crater radius are pushed to its rim.
+inline float AvoidCraterDepositX(float x, float craterCenterX, float craterRadius) {
+  const float d = x - craterCenterX;
+  if (std::fabs(d) >= craterRadius || craterRadius <= 0.f) return x;
+  return craterCenterX + (d >= 0.f ? 1.f : -1.f) * craterRadius * 1.2f;
+}
+
+// Click grab: the visual ball plus a 2 px tolerance, nothing more.
+inline bool BallOutsideEdge(float centerX, float left, float right) { return centerX < left || centerX > right; }
+
+inline bool BallHitTest(float mouseX, float mouseY, float ballX, float ballY, float radius) {
+  const float dx = mouseX - ballX, dy = mouseY - ballY;
+  const float r = radius + 2.f;
+  return dx * dx + dy * dy <= r * r;
+}
 
 }  // namespace snow

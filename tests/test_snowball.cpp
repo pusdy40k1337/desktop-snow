@@ -314,15 +314,36 @@ TEST(chunks_shed_a_trail_and_particles_fade_softly) {
   CHECK_NEAR(ParticleSinkOffset(0.5f), 3.f, 1e-4);
 }
 
-TEST(soft_landing_presses_a_dent_and_sinks_the_ball) {
-  const float slow = BallImpactDentDepth(10.f, 120.f);
-  const float fast = BallImpactDentDepth(10.f, 420.f);
+TEST(soft_landing_presses_a_deep_dent_and_sinks_the_ball) {
+  const float slow = BallImpactDentDepth(10.f, 120.f, 42.f);
+  const float fast = BallImpactDentDepth(10.f, 700.f, 42.f);
   CHECK(fast > slow);
-  CHECK(slow >= 0.6f);
-  CHECK(BallImpactDentDepth(30.f, 120.f) > slow);
-  CHECK(fast <= 6.5f);
-  // The centre sits inside the dent, never deeper than 30 % of it.
-  CHECK(BallSinkOffset(fast) <= 0.3f * fast + 1e-4f);
-  CHECK(BallSinkOffset(fast) <= 2.4f);
+  CHECK(slow >= 10.f);           // clearly visible in a 30-44 px drift
+  CHECK(fast >= 20.f);
+  CHECK(fast <= 28.f);
+  CHECK(BallImpactDentDepth(10.f, 120.f, 20.f) <= 15.f);  // never > 75 % of the drift
+  // The ball sits 45-55 % deep inside its crater.
+  for (float d : {4.f, 10.f, 20.f}) {
+    const float sink = BallSinkOffset(d);
+    CHECK(sink >= 0.44f * d - 1e-4f && sink <= 0.56f * d + 1e-4f);
+  }
   CHECK(BallSinkOffset(0.f) == 0.f);
+}
+
+TEST(debris_is_pushed_out_of_the_fresh_crater) {
+  // Inside the crater: shifted to the rim on the same side.
+  CHECK(AvoidCraterDepositX(102.f, 100.f, 20.f) > 120.f);
+  CHECK(AvoidCraterDepositX(98.f, 100.f, 20.f) < 80.f);
+  // Outside: untouched.
+  CHECK(AvoidCraterDepositX(140.f, 100.f, 20.f) == 140.f);
+}
+
+TEST(grab_hitbox_is_the_ball_plus_two_pixels) {
+  CHECK(BallHitTest(112.f, 100.f, 100.f, 100.f, 10.f));
+  CHECK(BallHitTest(100.f, 112.f, 100.f, 100.f, 10.f));
+  CHECK(!BallHitTest(113.f, 100.f, 100.f, 100.f, 10.f));
+  CHECK(!BallHitTest(100.f, 125.f, 100.f, 100.f, 10.f));
+  CHECK(BallOutsideEdge(99.f, 100.f, 400.f));
+  CHECK(BallOutsideEdge(401.f, 100.f, 400.f));
+  CHECK(!BallOutsideEdge(250.f, 100.f, 400.f));
 }
