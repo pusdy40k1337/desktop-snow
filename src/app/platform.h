@@ -55,6 +55,10 @@ std::wstring LegacySettingsPath();  // the Electron app's settings.json
 
 // Visible frame bounds (no invisible resize borders). Falls back to GetWindowRect.
 bool GetFrameBounds(HWND hwnd, RECT& out);
+// Physical left button as seen by the low-level hook (GetAsyncKeyState stays 0
+// when the hook swallows a click).
+bool HookLeftButtonDown();
+void SetHookLeftButton(bool down);
 // The window currently inside a user move/resize loop (GUI_INMOVESIZE + LMB),
 // or nullptr. Works even for Explorer's custom frame.
 HWND WindowInMoveSize();

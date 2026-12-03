@@ -259,7 +259,11 @@ struct Engine::Impl {
   HWND resizeHwnd_ = nullptr;   // economy mode: real size change with LMB held
   HWND moveCand_ = nullptr;     // window inside GUI_INMOVESIZE (move or resize)
   int moveW_ = 0, moveH_ = 0;   // its GetWindowRect size last frame
-  void DeliverHookClick(UINT msg);
+  HWND movingHwnd_ = nullptr;   // dragged without a size change: late 1:1 refresh
+  RECT latePrevRaw_{};
+  bool latePrevValid_ = false;
+  void RefreshMovingRect();
+  void DeliverHookClick(UINT msg, LPARAM clickPos);
   static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
   double ballLastNow = 0;
@@ -454,8 +458,8 @@ std::vector<HWND> Engine::OverlayWindows() {
   return impl_->overlayHwnds;
 }
 
-void Engine::DeliverHookClick(UINT msg) {
-  if (impl_) impl_->DeliverHookClick(msg);
+void Engine::DeliverHookClick(UINT msg, LPARAM clickPos) {
+  if (impl_) impl_->DeliverHookClick(msg, clickPos);
 }
 
 double Engine::Fps() const { return impl_ ? impl_->fpsShared.load() : 0.0; }
@@ -948,7 +952,8 @@ int Engine::Impl::EffectiveFpsCap() const {
   int cap = c.settings.fpsCap;
   if (c.batteryMode || c.remoteSession) cap = std::min(cap, 30);
   // Do not fight DWM while a (heavy) Explorer window is being resized.
-  if (windowResizing_) cap = ResizeFpsCap(cap);
+  // Resizing never lowers the frame rate: snow keeps 60+ FPS; only the heavy
+  // window/path work is deferred.
   return std::max(20, cap);
 }
 
@@ -1093,6 +1098,8 @@ FrameTiming Engine::Impl::Pace() {
   }
   resizeHwnd_ = realResize ? mv : nullptr;
   windowResizing_ = realResize;
+  movingHwnd_ = (mv && sameWindow && !realResize) ? mv : nullptr;
+  if (!movingHwnd_) latePrevValid_ = false;
   if (tracker) tracker->SetResizing(realResize);
   bool moving = !hot.empty() || opts.harness || mv != nullptr;
   // The fps cap is for idle snowfall only: while a window moves every
@@ -1138,7 +1145,15 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
       if (hw.hwnd == tw.hwnd) h = &hw;
     {
       bool fastDone = false;
-      if (resizeHwnd_) {
+      if (!resizeHwnd_ && movingHwnd_ && tw.hwnd == movingHwnd_) {
+        RECT raw{};
+        if (GetWindowRect(tw.hwnd, &raw)) {
+          const RectI fast = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), tw.inset);
+          r = RECT{fast.left, fast.top, fast.right, fast.bottom};
+          fastDone = true;
+        }
+      }
+      if (!fastDone && resizeHwnd_) {
         if (tw.hwnd == resizeHwnd_) {
           RECT raw{};
           if (GetWindowRect(tw.hwnd, &raw)) {
@@ -1218,6 +1233,42 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
       } else {
         ++it;
       }
+    }
+  }
+}
+
+void Engine::Impl::RefreshMovingRect() {
+  if (!movingHwnd_) return;
+  RECT raw{};
+  if (!GetWindowRect(movingHwnd_, &raw)) return;
+  ShadowInset ins{};
+  if (snap) {
+    for (const auto& tw : snap->windows) {
+      if (tw.hwnd == movingHwnd_) {
+        ins = tw.inset;
+        break;
+      }
+    }
+  }
+  const RectI curRaw(raw.left, raw.top, raw.right, raw.bottom);
+  const RectI late = latePrevValid_ ? LateVisibleRect(curRaw, ins, RectI(latePrevRaw_.left, latePrevRaw_.top,
+                                                                        latePrevRaw_.right, latePrevRaw_.bottom))
+                                    : ApplyShadowInset(curRaw, ins);
+  latePrevRaw_ = raw;
+  latePrevValid_ = true;
+  const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(movingHwnd_));
+  RectI before = late;
+  if (const Surface* old = world.surface(id)) before = old->rect;
+  for (auto& wi : inputs)
+    if (wi.id == id) wi.rect = late;
+  world.setSurfaceRect(id, late);
+  // Snowballs glued to the dragged window move in the same frame.
+  const int ddx = late.left - before.left, ddy = late.top - before.top;
+  if (ddx || ddy) {
+    for (auto& b : balls) {
+      if (b.surface != id) continue;
+      b.flightX += static_cast<float>(ddx);
+      b.y += static_cast<float>(ddy);
     }
   }
 }
@@ -1593,7 +1644,11 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // While the user drags an edge the path is rebuilt at most every 90 ms; the
   // final rebuild is forced by resizeDirty when the loop ends.
   if (s.resizing && g.fill) {
-    // Frozen path: only the GPU stretch below changes, zero tessellation.
+    // Cheap stretch between rebuilds; at most one tessellation per 120 ms.
+    if (versionChanged && Now() - g.builtAt >= kResizeGeometryRebuildSeconds) {
+      BuildPileGeom(s, g);
+      g.builtAt = Now();
+    }
   } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
@@ -2126,7 +2181,10 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   // Always sync interval 0: DWM composes this swap chain, so it can't tear, and
   // Pace() already times the frame. With interval 1 the frame-latency release
   // came one refresh after the frame's target, halving the frame rate (CI telemetry).
-  hr = ov.swap->Present(0, 0);
+  hr = ov.swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+  if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
+    hr = ov.swap->Present(0, 0);  // fallback: never sleep, just hand it to DWM
+  }
   if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
     Log("engine: device lost on present (0x%08lx)", static_cast<unsigned long>(hr));
     deviceLost = true;
@@ -2151,10 +2209,11 @@ LRESULT CALLBACK Engine::Impl::MouseHookProc(int code, WPARAM w, LPARAM l) {
     auto* ms = reinterpret_cast<MSLLHOOKSTRUCT*>(l);
     self->hookX.store(ms->pt.x);
     self->hookY.store(ms->pt.y);
-    // Hand the click to the render thread: post (cheap) and only swallow when the
-    // last frame said the cursor is over snow or a ball.
+    SetHookLeftButton(w == WM_LBUTTONDOWN);  // physical state; GetAsyncKeyState stays 0 when swallowed
+    // Hand the click to the render thread together with its exact screen point.
     if (self->notify) {
-      PostMessageW(self->notify, w == WM_LBUTTONDOWN ? WM_APP_SNOWBALL_DOWN : WM_APP_SNOWBALL_UP, 0, 0);
+      const LPARAM packed = MAKELPARAM(static_cast<short>(ms->pt.x), static_cast<short>(ms->pt.y));
+      PostMessageW(self->notify, w == WM_LBUTTONDOWN ? WM_APP_SNOWBALL_DOWN : WM_APP_SNOWBALL_UP, 0, packed);
     }
     if (self->hookSwallow.load()) return 1;
   }
@@ -2182,8 +2241,12 @@ DWORD WINAPI Engine::Impl::HookThreadMain(LPVOID self) {
 
 // ---------------------------------------------------------------- popup menus
 
-void Engine::Impl::DeliverHookClick(UINT msg) {
+void Engine::Impl::DeliverHookClick(UINT msg, LPARAM clickPos) {
   POINT pt{hookX.load(), hookY.load()};
+  if (clickPos != 0) {
+    pt.x = GET_X_LPARAM(clickPos);
+    pt.y = GET_Y_LPARAM(clickPos);
+  }
   OnSnowballMouse(msg, pt);
 }
 
@@ -2900,6 +2963,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   double dt = prevSimTime > 0 ? ft.target - prevSimTime : 1.0 / 60;
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
   world.update(ft.target, simDt, inputs);
+  RefreshMovingRect();  // latest GetWindowRect + inset + half-frame lead, right before drawing
   UpdateVisualHeights(simDt);
   UpdateSnowball(ft.target, static_cast<float>(clampd(dt, 0.0, 0.1)));
   UpdateDecor(ft.target);

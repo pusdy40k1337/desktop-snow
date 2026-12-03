@@ -880,8 +880,7 @@ CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o: ../tests/test_fullscreen.
   /usr/include/c++/11/bits/stl_vector.h \
   /usr/include/c++/11/bits/stl_bvector.h \
   /usr/include/c++/11/bits/vector.tcc \
-  ../src/core/fullscreen.h \
-  ../src/core/geom.h \
+  ../src/core/resize.h \
   /usr/include/c++/11/algorithm \
   /usr/include/c++/11/utility \
   /usr/include/c++/11/bits/stl_relops.h \
@@ -946,6 +945,8 @@ CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o: ../tests/test_fullscreen.
   /usr/include/c++/11/tr1/poly_hermite.tcc \
   /usr/include/c++/11/tr1/poly_laguerre.tcc \
   /usr/include/c++/11/tr1/riemann_zeta.tcc \
+  ../src/core/geom.h \
+  ../src/core/fullscreen.h \
   ../src/core/pacing.h \
   ../src/core/settings.h \
   /usr/include/c++/11/filesystem \
@@ -3032,6 +3033,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/bits/struct_rwlock.h:
 
+../src/core/resize.h:
+
 /usr/include/x86_64-linux-gnu/bits/thread-shared-types.h:
 
 /usr/include/c++/11/ext/new_allocator.h:
@@ -3308,6 +3311,10 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/bits/wchar.h:
 
+/usr/include/c++/11/bits/locale_facets.h:
+
+/usr/include/c++/11/bits/exception.h:
+
 /usr/include/x86_64-linux-gnu/bits/typesizes.h:
 
 /usr/include/c++/11/bits/predefined_ops.h:
@@ -3535,10 +3542,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/tr1/legendre_function.tcc:
 
 /usr/include/c++/11/tr1/poly_hermite.tcc:
-
-/usr/include/c++/11/bits/exception.h:
-
-/usr/include/c++/11/bits/locale_facets.h:
 
 /usr/include/c++/11/tr1/riemann_zeta.tcc:
 

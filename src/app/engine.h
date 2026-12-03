@@ -101,7 +101,7 @@ class Engine {
   void TakeSnowmanUpdates(std::vector<SnowmanUpdate>& out);
   void TakeSnowballSpawns(std::vector<SnowballSnowmanSpawn>& out);
   // Called on the main thread when the dedicated hook thread forwards a click.
-  void DeliverHookClick(UINT msg);
+  void DeliverHookClick(UINT msg, LPARAM clickPos);
   std::vector<HWND> OverlayWindows();
   double Fps() const;  // overlay frame rate over the last second (0 before the first second)
 

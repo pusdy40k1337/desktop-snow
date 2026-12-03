@@ -1,5 +1,7 @@
 #include "platform.h"
 
+#include "../core/resize.h"
+
 #include "../core/fullscreen.h"
 
 #include <dwmapi.h>
@@ -151,13 +153,23 @@ std::wstring LegacySettingsPath() {
   return d + L"\\\x0421\x043D\x0435\x0433 \x043D\x0430 \x0434\x0435\x0441\x043A\x0442\x043E\x043F\x0435\\settings.json";
 }
 
+namespace {
+snow::HookButtonState g_hookButton;
+}
+
+bool HookLeftButtonDown() { return snow::HoldUsesHookFlag(g_hookButton.held()); }
+void SetHookLeftButton(bool down) {
+  if (down) g_hookButton.onDown();
+  else g_hookButton.onUp();
+}
+
 bool GetFrameBounds(HWND hwnd, RECT& out) {
   if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out)))) return true;
   return GetWindowRect(hwnd, &out) != FALSE;
 }
 
 HWND WindowInMoveSize() {
-  if (GetAsyncKeyState(VK_LBUTTON) >= 0) return nullptr;  // only while the button is held
+  if (!HookLeftButtonDown()) return nullptr;  // physical state from the hook, not GetAsyncKeyState
   HWND fg = GetForegroundWindow();
   if (!fg) return nullptr;
   DWORD pid = 0;

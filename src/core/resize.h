@@ -1,6 +1,7 @@
 #pragma once
 // Frame-pacing and cheap-rect helpers for interactive window resize.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 
 #include "geom.h"
@@ -45,13 +46,42 @@ inline bool ResizeEconomyActive(bool guiInMoveSize, bool sameWindow, int width, 
   return guiInMoveSize && IsRealResize(sameWindow, width, height, prevWidth, prevHeight);
 }
 
-// While a window is being resized the overlay drops to 15-20 FPS (>= 50 ms)
-// so DWM and the resizing app keep the GPU.
+// Resizing must never slow the snow down: the frame interval stays at the
+// native rate; only heavy work (EnumWindows, path rebuilds) is deferred.
 inline double FrameIntervalFor(bool resizing, double normalInterval) {
-  if (!resizing) return normalInterval;
-  return std::max(0.090, normalInterval);  // 10-12 FPS
+  (void)resizing;
+  return normalInterval;
 }
 
-inline int ResizeFpsCap(int normalCap) { return std::min(std::max(10, normalCap), 12); }
+// The low-level hook owns the physical left-button state: when it swallows a
+// click Windows does not set GetAsyncKeyState(VK_LBUTTON), so sculpting must
+// use this flag instead of the OS key state.
+struct HookButtonState {
+  std::atomic<bool> down{false};
+  void onDown() { down.store(true); }
+  void onUp() { down.store(false); }
+  bool held() const { return down.load(); }
+};
+
+inline bool HoldUsesHookFlag(bool hookDown) { return hookDown; }
+
+// At most one pile-path tessellation per this interval while a window is being
+// resized; the final rebuild is forced when the drag ends.
+constexpr double kResizeGeometryRebuildSeconds = 0.120;
+
+// Moving window: GetWindowRect + cached shadow inset, read right before drawing,
+// plus half of the last frame's motion to compensate DWM's composition lag.
+inline RectI LeadRect(RectI current, RectI previous, float lead = 0.5f) {
+  const int dx = current.left - previous.left;
+  const int dy = current.top - previous.top;
+  return RectI(current.left + static_cast<int>(std::lround(dx * lead)),
+               current.top + static_cast<int>(std::lround(dy * lead)),
+               current.right + static_cast<int>(std::lround(dx * lead)),
+               current.bottom + static_cast<int>(std::lround(dy * lead)));
+}
+
+inline RectI LateVisibleRect(RectI raw, ShadowInset inset, RectI previousRaw) {
+  return LeadRect(ApplyShadowInset(raw, inset), ApplyShadowInset(previousRaw, inset));
+}
 
 }  // namespace snow

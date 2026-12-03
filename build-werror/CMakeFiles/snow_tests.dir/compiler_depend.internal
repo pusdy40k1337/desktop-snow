@@ -884,8 +884,7 @@ CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o
  /usr/include/c++/11/bits/stl_vector.h
  /usr/include/c++/11/bits/stl_bvector.h
  /usr/include/c++/11/bits/vector.tcc
- /home/ubuntu/projects/desktop-snow/src/core/fullscreen.h
- /home/ubuntu/projects/desktop-snow/src/core/geom.h
+ /home/ubuntu/projects/desktop-snow/src/core/resize.h
  /usr/include/c++/11/algorithm
  /usr/include/c++/11/utility
  /usr/include/c++/11/bits/stl_relops.h
@@ -950,6 +949,8 @@ CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o
  /usr/include/c++/11/tr1/poly_hermite.tcc
  /usr/include/c++/11/tr1/poly_laguerre.tcc
  /usr/include/c++/11/tr1/riemann_zeta.tcc
+ /home/ubuntu/projects/desktop-snow/src/core/geom.h
+ /home/ubuntu/projects/desktop-snow/src/core/fullscreen.h
  /home/ubuntu/projects/desktop-snow/src/core/pacing.h
  /home/ubuntu/projects/desktop-snow/src/core/settings.h
  /usr/include/c++/11/filesystem

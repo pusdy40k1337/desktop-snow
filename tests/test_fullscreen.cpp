@@ -516,13 +516,12 @@ TEST(resize_loop_detection_and_shadow_inset_survive_fast_rects) {
   CHECK(fast.left == 148 && fast.top == 271 && fast.right == 1032 && fast.bottom == 740);
 }
 
-TEST(resize_frame_pacing_is_gentle_and_restores) {
-  // >= 50 ms while a move/resize loop is active, normal interval otherwise.
-  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.085);
+TEST(resize_never_lowers_the_snow_frame_rate) {
+  // The snow keeps its native cadence even while a window is resized.
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) == 1.0 / 60.0);
   CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
-  CHECK(ResizeFpsCap(60) <= 12);
-  CHECK(ResizeFpsCap(60) >= 10);
-  CHECK(ResizeFpsCap(30) >= 10);
+  // Only path tessellation is deferred (120-150 ms), with a final rebuild at the end.
+  CHECK(kResizeGeometryRebuildSeconds >= 0.120 && kResizeGeometryRebuildSeconds <= 0.150);
 }
 
 TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
@@ -536,7 +535,28 @@ TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
   // Different window id or no LMB: never economy.
   CHECK(!ResizeEconomyActive(true, false, 900, 600, 800, 600));
   CHECK(!ResizeEconomyActive(false, true, 900, 600, 800, 600));
-  // Moving must not change the normal frame interval; resizing must.
+  // Neither moving nor resizing lowers the snow frame rate.
   CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
-  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.085);
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) == 1.0 / 60.0);
+}
+
+TEST(hook_button_state_owns_sculpting_hold) {
+  HookButtonState btn;
+  CHECK(!btn.held());
+  btn.onDown();
+  CHECK(btn.held());
+  // Sculpting must use this flag even when GetAsyncKeyState would report 0.
+  CHECK(HoldUsesHookFlag(btn.held()));
+  btn.onUp();
+  CHECK(!btn.held());
+  CHECK(!HoldUsesHookFlag(btn.held()));
+}
+
+TEST(moving_window_rect_uses_cached_inset_and_half_frame_lead) {
+  const RectI raw(100, 200, 900, 700);
+  const RectI prev(80, 200, 880, 700);
+  const ShadowInset ins(8, 31, 8, 0);
+  const RectI late = LateVisibleRect(raw, ins, prev);
+  // Visible frame = raw +/- inset, then +0.5 * (dx, dy) of the last frame.
+  CHECK(late.left == 118 && late.top == 231 && late.right == 902 && late.bottom == 700);
 }
