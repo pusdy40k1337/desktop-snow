@@ -49,9 +49,9 @@ inline bool ResizeEconomyActive(bool guiInMoveSize, bool sameWindow, int width, 
 // so DWM and the resizing app keep the GPU.
 inline double FrameIntervalFor(bool resizing, double normalInterval) {
   if (!resizing) return normalInterval;
-  return std::max(0.055, normalInterval);
+  return std::max(0.090, normalInterval);  // 10-12 FPS
 }
 
-inline int ResizeFpsCap(int normalCap) { return std::min(std::max(15, normalCap), 18); }
+inline int ResizeFpsCap(int normalCap) { return std::min(std::max(10, normalCap), 12); }
 
 }  // namespace snow

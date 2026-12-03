@@ -518,11 +518,11 @@ TEST(resize_loop_detection_and_shadow_inset_survive_fast_rects) {
 
 TEST(resize_frame_pacing_is_gentle_and_restores) {
   // >= 50 ms while a move/resize loop is active, normal interval otherwise.
-  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.05);
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.085);
   CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
-  CHECK(ResizeFpsCap(60) <= 20);
-  CHECK(ResizeFpsCap(60) >= 15);
-  CHECK(ResizeFpsCap(30) >= 15);
+  CHECK(ResizeFpsCap(60) <= 12);
+  CHECK(ResizeFpsCap(60) >= 10);
+  CHECK(ResizeFpsCap(30) >= 10);
 }
 
 TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
@@ -538,5 +538,5 @@ TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
   CHECK(!ResizeEconomyActive(false, true, 900, 600, 800, 600));
   // Moving must not change the normal frame interval; resizing must.
   CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
-  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.05);
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) >= 0.085);
 }
