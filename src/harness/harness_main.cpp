@@ -2402,6 +2402,13 @@ bool RunIntegration(const Options& opt) {
                SWP_NOZORDER | SWP_NOACTIVATE);
   SleepMs(600);
   ov.Stop(iquit, kQuitTimeoutMs);
+  {
+    std::error_code tec;
+    const auto sz = fs::exists(trace, tec) ? static_cast<long long>(fs::file_size(trace, tec)) : -1;
+    Printf("  trace: exists={} bytes={} idle=[{:.2f},{:.2f}] resize=[{:.2f},{:.2f}]
+",
+           fs::exists(trace) ? "yes" : "no", sz, idleStart, idleEnd, phaseStart, phaseEnd);
+  }
   r.idleFps = FpsInRange(trace, idleStart, idleEnd);
   r.resizeFps = FpsInRange(trace, phaseStart, phaseEnd);
   r.p95Ms = P95Ms(trace, phaseStart, phaseEnd);

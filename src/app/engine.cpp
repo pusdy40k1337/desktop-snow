@@ -3125,6 +3125,7 @@ void Engine::Impl::Run() {
       std::fprintf(frameTrace, "frame,t_sample_ms\n");
     } else {
       frameTrace = nullptr;
+      Log("engine: cannot open frame trace %ls", opts.frameTracePath.c_str());
     }
   }
   costHist.fill(0.002);
