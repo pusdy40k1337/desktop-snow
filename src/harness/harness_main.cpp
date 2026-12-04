@@ -916,8 +916,8 @@ class Overlay {
   // Ordinary snowfall with default settings: no --harness, so normal pacing and
   // fullscreen handling apply. Same instance name, so the same quit event works.
   bool LaunchPlain(const fs::path& exe, const fs::path& log, HANDLE job, std::string* err,
-                   const fs::path& trace = fs::path()) {
-    std::wstring args = L" --instance harness --no-persist --log " + QuoteArg(log.native());
+                   const fs::path& trace = fs::path(), const std::wstring& instance = L"harness") {
+    std::wstring args = L" --instance " + instance + L" --no-persist --log " + QuoteArg(log.native());
     if (!trace.empty()) args += L" --trace-frames " + QuoteArg(trace.native());
     return Start(exe, args, job, err);
   }
@@ -1763,9 +1763,9 @@ class StatsView {
     if (view_) UnmapViewOfFile(view_);
     if (map_) CloseHandle(map_);
   }
-  bool Open() {
+  bool Open(const std::wstring& name = kStatsMapName) {
     if (view_) return true;
-    map_ = OpenFileMappingW(FILE_MAP_READ, FALSE, kStatsMapName);
+    map_ = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
     if (!map_) return false;
     view_ = MapViewOfFile(map_, FILE_MAP_READ, 0, 0, sizeof(snow::SharedStats));
     if (!view_) {
@@ -2240,6 +2240,7 @@ bool RunIntegration(const Options& opt) {
   }
 
   HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, kQuitEventName);
+  HANDLE iquit = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DesktopSnow.integration.Quit");
   HANDLE job = CreateJobObjectW(nullptr, nullptr);
   if (job) {
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
@@ -2290,20 +2291,38 @@ bool RunIntegration(const Options& opt) {
   fs::remove(trace, rmEc);
   Overlay ov;
   std::string err;
-  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace);
+  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration");
   if (!r.overlayStarted) {
     Printf("ERROR: cannot launch the overlay: {}\n", err);
     Print("Integration: FAIL\n");
     return false;
   }
   Printf("  launched: {}\n", ov.commandLine());
-  SleepMs(9000);  // let the snow build on the new window
-
   StatsView sv;
-  r.statsAvailable = sv.Open();
-  if (!r.statsAvailable) {
-    Printf("ERROR: shared stats unavailable (is the overlay running?)\n");
+  const std::wstring statsName = L"Local\\DesktopSnow.integration.Stats";
+  bool ready = false;
+  for (int i = 0; i < 40; ++i) {  // up to 20 s on a slow CI VM
+    SleepMs(500);
+    if (ov.Exited()) break;
+    if (!sv.Open(statsName)) continue;
+    const snow::SharedStats st = sv.Read();
+    if (st.overlays > 0 && st.overlay[0].shown && st.presents > 2) {
+      ready = true;
+      break;
+    }
   }
+  if (!ready) {
+    Printf("ERROR: overlay did not render (exited={}, stats={})\n", ov.Exited() ? "yes" : "no",
+           sv.Open(statsName) ? "open" : "missing");
+    std::ifstream in(log);
+    std::string l;
+    while (std::getline(in, l)) Printf("  overlay: {}\n", l);
+    Print("Integration: FAIL\n");
+    return false;
+  }
+  r.statsAvailable = true;
+  SleepMs(6000);  // let the snow build on the new window
+
   auto presentsOver = [&](double seconds, double* fpsOut) {
     const snow::SharedStats s0 = sv.Read();
     const int64_t t0 = Qpc();
@@ -2361,9 +2380,10 @@ bool RunIntegration(const Options& opt) {
   SetWindowPos(wnd, nullptr, base.left, base.top, base.right - base.left, base.bottom - base.top,
                SWP_NOZORDER | SWP_NOACTIVATE);
   SleepMs(600);
-  ov.Stop(quit, kQuitTimeoutMs);
+  ov.Stop(iquit, kQuitTimeoutMs);
   if (job) CloseHandle(job);
   if (quit) CloseHandle(quit);
+  if (iquit) CloseHandle(iquit);
   if (wnd) wt.Invoke([&] { DestroyWindow(wnd); });
   wt.Stop();
 
@@ -2376,6 +2396,11 @@ bool RunIntegration(const Options& opt) {
   Printf("  p95 frame time:    {:.2f} ms (need <= 18.0)\n", r.p95Ms);
   Printf("  drift in window:   {} (left/right invariant on every step)\n", r.driftInside ? "yes" : "NO");
   Printf("Integration: {}\n", ok ? "PASS" : "FAIL");
+  if (!ok) {
+    std::ifstream in(log);
+    std::string l;
+    while (std::getline(in, l)) Printf("  overlay: {}\n", l);
+  }
   return ok;
 }
 
