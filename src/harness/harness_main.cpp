@@ -2253,6 +2253,9 @@ bool RunIntegration(const Options& opt) {
     g_qpcFreq = f.QuadPart > 0 ? f.QuadPart : 1;
   }
   SetConsoleOutputCP(CP_UTF8);
+  // A maximized CI console makes DWM compose the topmost overlay over a fullscreen
+  // window and cuts the overlay to ~50 fps. Hide it for the duration of the test.
+  if (HWND con = GetConsoleWindow()) ShowWindow(con, SW_HIDE);
   fs::path out = opt.out.empty() ? fs::path(L"integration-results") : opt.out;
   std::error_code ec;
   fs::create_directories(out, ec);
