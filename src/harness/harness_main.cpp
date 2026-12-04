@@ -2301,7 +2301,7 @@ bool RunIntegration(const Options& opt) {
   StatsView sv;
   const std::wstring statsName = L"Local\\DesktopSnow.integration.Stats";
   bool ready = false;
-  for (int i = 0; i < 40; ++i) {  // up to 20 s on a slow CI VM
+  for (int i = 0; i < 120; ++i) {  // up to 60 s on a slow CI VM
     SleepMs(500);
     if (ov.Exited()) break;
     if (!sv.Open(statsName)) continue;
