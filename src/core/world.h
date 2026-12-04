@@ -40,6 +40,9 @@ struct Particle {
   float x = 0, y = 0, prevY = 0;
   float vx = 0, vy = 0;
   float gravity = 0;  // 0 = default debris gravity; >0 = gentle fall (px/s^2)
+  float terminalVy = 0;       // 0 = uncapped; collapse flakes settle at 160-440 px/s
+  float flutterAmp = 0, flutterPhase = 0, flutterFreq = 0;  // sideways sway while falling
+  float settleT = -1;         // >= 0: absorbing into a drift (0.12 s)
   float size = 3;            // diameter px
   float alpha = 1;
   float life = 0, maxLife = 0;  // maxLife 0 = recycled flake (immortal)
@@ -137,6 +140,8 @@ class World {
   void update(double now, float dt, const std::vector<WindowInput>& windows);
   // The window is gone for good: its snow falls off.
   void windowDestroyed(uint64_t id);
+  // Turns the whole drift of one window into a dense stream of flakes/clusters.
+  void collapseSurface(Surface& s);
   void clearSnow();
   // While the user sculpts a snowball the cursor must not erase the drift it
   // is being rolled from.
@@ -191,6 +196,11 @@ class World {
   std::vector<Surface*> active_;
   bool sweepEnabled_ = true;
   std::vector<Particle> particles_;
+  struct PendingDent {
+    float left = 0, right = 0, depth = 0, delay = 0;
+  };
+  std::vector<PendingDent> pendingDents_;  // avalanche wave landing on the taskbar
+  void applyPendingDents(float dt);
   std::vector<Sparkle> sparkles_;
   std::vector<PileDebris> debrisTmp_;
   std::vector<int> flakeTarget_;  // per monitor

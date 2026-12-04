@@ -140,7 +140,7 @@ TEST(world_maximized_like_window_at_screen_top_has_no_snow) {
   CHECK(s == nullptr || s->pile.mass() < 1e-3f);
 }
 
-TEST(world_minimised_window_keeps_snow_destroyed_drops_it) {
+TEST(world_minimised_window_sheds_its_snow_and_is_removed) {
   World w;
   SimSettings set = Quiet();
   set.initialDusting = 0.4f;
@@ -148,16 +148,17 @@ TEST(world_minimised_window_keeps_snow_destroyed_drops_it) {
   w.setMonitors(OneMonitor());
   std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 1400, 900), 0)};
   w.update(0.016, 1 / 60.f, wins);
-  float m = w.surface(1)->pile.mass();
-  std::vector<WindowInput> none;
-  w.update(0.033, 1 / 60.f, none);  // minimised: dormant
   CHECK(w.surface(1) != nullptr);
-  CHECK(!w.surface(1)->active);
-  w.update(0.05, 1 / 60.f, wins);   // restored
-  CHECK(w.surface(1)->pile.mass() >= m * 0.95f);
+  const size_t debrisBefore = w.stats().debris;
+  std::vector<WindowInput> none;
+  w.update(0.033, 1 / 60.f, none);  // minimised: the drift becomes falling snow
+  CHECK(w.surface(1) == nullptr);
+  CHECK(static_cast<size_t>(w.stats().debris) > debrisBefore);
+  w.update(0.05, 1 / 60.f, wins);   // restored: a fresh, empty drift
+  CHECK(w.surface(1) != nullptr);
+  CHECK(w.surface(1)->pile.mass() < 400.f);
   w.windowDestroyed(1);
   CHECK(w.surface(1) == nullptr);
-  CHECK(w.stats().debris > 0);
 }
 
 TEST(world_resize_resamples_pile) {
@@ -719,4 +720,34 @@ TEST(narrowing_from_either_side_keeps_the_drift_inside_the_window) {
     CHECK_NEAR(s->rect.right - s->rect.left, static_cast<float>(wins[0].rect.width()), 0.6f);
     CHECK_NEAR(s->pile.width(), static_cast<float>(wins[0].rect.width()), 1.f);
   }
+}
+
+TEST(hidden_high_window_dents_the_taskbar_and_adds_its_mass) {
+  World w;
+  SimSettings set = Quiet();
+  set.initialDusting = 0.6f;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  WindowInput bar;
+  bar.id = 99;
+  bar.rect = RectI(0, 1040, 1920, 1080);
+  bar.isTaskbar = true;
+  bar.holdsSnow = true;
+  std::vector<WindowInput> both = {bar, Win(1, RectI(300, 420, 900, 900), 1)};
+  w.update(0.016, 1 / 60.f, both);
+  CHECK(w.surface(1) != nullptr);
+  CHECK(w.surface(99) != nullptr);
+  const float barMass0 = w.surface(99)->pile.mass();
+  double t = 0.02;
+  // The window disappears (minimised): its drift becomes an avalanche.
+  std::vector<WindowInput> onlyBar = {bar};
+  for (int f = 0; f < 240; ++f) {
+    t += 1 / 60.0;
+    w.update(t, 1 / 60.f, onlyBar);
+  }
+  const Surface* barAfter = w.surface(99);
+  CHECK(barAfter != nullptr);
+  CHECK(w.surface(1) == nullptr);
+  CHECK(barAfter->pile.mass() > barMass0 + 5.f);  // avalanche mass landed
+  CHECK(w.stats().debris > 0);
 }

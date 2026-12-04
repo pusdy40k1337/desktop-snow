@@ -570,3 +570,17 @@ TEST(moving_window_has_no_lead_only_cached_inset) {
   // Exact GetWindowRect + inset, no forward jump.
   CHECK(late.left == 108 && late.top == 231 && late.right == 892 && late.bottom == 700);
 }
+
+TEST(drag_lead_is_one_composition_tick_and_zero_when_stopped) {
+  const RectI start(100, 200, 900, 700);
+  // 20 px in 16.7 ms at a 16.7 ms refresh -> about one tick of lead.
+  int dx = 0, dy = 0;
+  DragLeadDelta(start, RectI(120, 230, 920, 730), 1.0 / 60.0, 1.0 / 60.0, 48, dx, dy);
+  CHECK(dx == 20 && dy == 30);
+  // Stopped: exactly zero in the same frame, no inertia run-out.
+  DragLeadDelta(start, start, 1.0 / 60.0, 1.0 / 60.0, 48, dx, dy);
+  CHECK(dx == 0 && dy == 0);
+  // Huge jumps clamp to ±48.
+  DragLeadDelta(start, RectI(1000, 200, 1800, 700), 1.0 / 60.0, 1.0 / 60.0, 48, dx, dy);
+  CHECK(dx == 48 && dy == 0);
+}

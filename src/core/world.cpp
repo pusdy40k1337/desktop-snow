@@ -148,6 +148,112 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
   }
 }
 
+void World::collapseSurface(Surface& s) {
+  const float top = static_cast<float>(s.rect.top);
+  const float left = static_cast<float>(s.rect.left);
+  const float step = std::max(1.f, s.pile.step());
+  float peak = 0, sum = 0;
+  int cols = 0;
+  for (float lx = 0.f; lx <= s.pile.width(); lx += step) {
+    const float h = s.pile.heightAt(std::min(lx, s.pile.width()));
+    peak = std::max(peak, h);
+    sum += h;
+    ++cols;
+  }
+  const float avg = cols ? sum / static_cast<float>(cols) : 0.f;
+  if (peak < 1.0f) {
+    s.pile.clear();
+    return;
+  }
+  int spawned = 0;
+  for (float lx = 0.f; lx <= s.pile.width(); lx += step) {
+    const float h = s.pile.heightAt(std::min(lx, s.pile.width()));
+    if (h < 0.6f) continue;
+    const int n = std::clamp(static_cast<int>(h / 3.5f), 1, 5);
+    for (int k = 0; k < n && static_cast<int>(particles_.size()) < s_.maxParticles; ++k) {
+      Particle p;
+      p.kind = ParticleKind::Debris;
+      p.x = left + lx + rng_.range(-step * 0.5f, step * 0.5f);
+      p.y = top - h * rng_.range(0.05f, 1.f);
+      p.prevY = p.y;
+      p.vy = rng_.range(10.f, 40.f) * s.scale;
+      p.vx = rng_.range(-18.f, 18.f) * s.scale;
+      p.size = rng_.range(1.4f, 4.2f) * s.scale;
+      p.gravity = 220.f * s.scale;
+      p.terminalVy = rng_.range(160.f, 280.f) * s.scale;
+      p.flutterAmp = rng_.range(6.f, 14.f) * s.scale;
+      p.flutterPhase = rng_.range(0.f, 6.28f);
+      p.flutterFreq = rng_.range(1.4f, 3.2f);
+      p.maxLife = rng_.range(4.f, 7.f);
+      p.life = p.maxLife;
+      p.colorIndex = static_cast<uint8_t>(spawned % 3);
+      particles_.push_back(p);
+      ++spawned;
+    }
+    if (h > 10.f) {
+      for (int k = 0; k < 2 && static_cast<int>(particles_.size()) < s_.maxParticles; ++k) {
+        Particle c;
+        c.kind = ParticleKind::Debris;
+        c.x = left + lx + static_cast<float>(k) * 1.6f * s.scale;
+        c.y = top - h * rng_.range(0.2f, 0.9f);
+        c.prevY = c.y;
+        c.vx = rng_.range(-12.f, 12.f) * s.scale;
+        c.vy = rng_.range(20.f, 50.f) * s.scale;
+        c.size = rng_.range(4.5f, 7.5f) * s.scale;
+        c.gravity = 360.f * s.scale;
+        c.terminalVy = rng_.range(340.f, 440.f) * s.scale;
+        c.flutterAmp = rng_.range(3.f, 7.f) * s.scale;
+        c.flutterPhase = rng_.range(0.f, 6.28f);
+        c.flutterFreq = rng_.range(0.8f, 1.8f);
+        c.maxLife = rng_.range(3.f, 5.f);
+        c.life = c.maxLife;
+        c.colorIndex = static_cast<uint8_t>((spawned + 1) % 3);
+        particles_.push_back(c);
+        ++spawned;
+      }
+    }
+  }
+  if (!s.isTaskbar && (avg >= 10.f || peak >= 16.f)) {
+    for (auto& [id, t] : surfaces_) {
+      if (!t.isTaskbar) continue;
+      const float ovl = std::min(static_cast<float>(s.rect.right), static_cast<float>(t.rect.right)) -
+                        std::max(left, static_cast<float>(t.rect.left));
+      if (ovl <= 8.f) continue;
+      const float fall = std::max(0.f, static_cast<float>(t.rect.top) - top);
+      pendingDents_.push_back({std::max(left, static_cast<float>(t.rect.left)),
+                               std::min(static_cast<float>(s.rect.right), static_cast<float>(t.rect.right)),
+                               std::clamp(avg * 0.35f, 4.f, 18.f), std::max(0.12f, fall / 350.f)});
+      break;
+    }
+  }
+  s.pile.clear();
+}
+
+void World::applyPendingDents(float dt) {
+  for (auto& d : pendingDents_) d.delay -= dt;
+  pendingDents_.erase(std::remove_if(pendingDents_.begin(), pendingDents_.end(),
+                                     [&](const PendingDent& d) {
+                                       if (d.delay > 0.f) return false;
+                                       for (auto& [id, s] : surfaces_) {
+                                         if (!s.isTaskbar) continue;
+                                         const float cx = 0.5f * (d.left + d.right);
+                                         const float half = 0.5f * (d.right - d.left);
+                                         s.pile.crater(cx - static_cast<float>(s.rect.left), half, d.depth, 0);
+                                         debrisTmp_.clear();
+                                         for (int k = 0; k < 10; ++k) {
+                                           const float t = (k + 0.5f) / 10.f;
+                                           debrisTmp_.push_back({static_cast<float>(s.rect.left) + d.left +
+                                                                     (d.right - d.left) * t,
+                                                                 2.f, 1.2f});
+                                         }
+                                         spawnDebris(s, debrisTmp_, Vec2(0, 20.f * s.scale), 30.f * s.scale, true);
+                                         break;
+                                       }
+                                       return true;
+                                     }),
+                      pendingDents_.end());
+}
+
 void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
   active_.clear();
   for (auto& [id, s] : surfaces_) s.active = false;
@@ -266,10 +372,15 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     active_.push_back(&s);
   }
 
-  // Unseen surfaces stay dormant (minimised / other desktop) and keep their snow.
+  // Minimised / hidden / destroyed windows shed their whole drift instead of
+  // silently losing it. The taskbar itself is kept (explorer hiccups).
   for (auto it = surfaces_.begin(); it != surfaces_.end();) {
-    if (!it->second.active && now_ - it->second.lastSeen > 600.0) it = surfaces_.erase(it);
-    else ++it;
+    if (!it->second.active && !it->second.isTaskbar) {
+      collapseSurface(it->second);
+      it = surfaces_.erase(it);
+    } else {
+      ++it;
+    }
   }
 
   drawOrder_.clear();
@@ -280,12 +391,7 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
 void World::windowDestroyed(uint64_t id) {
   auto it = surfaces_.find(id);
   if (it == surfaces_.end()) return;
-  Surface& s = it->second;
-  if (s.active && !s.pile.empty()) {
-    debrisTmp_.clear();
-    s.pile.scatter(1.f, 2.2f * s.scale * s.scale, 300, debrisTmp_);
-    spawnDebris(s, debrisTmp_, Vec2(0, 0), 40.f * s.scale);
-  }
+  collapseSurface(it->second);
   surfaces_.erase(it);
 }
 
@@ -583,12 +689,38 @@ void World::updateParticles(float dt) {
       }
       int mi = MonitorIndexAt(monitors_, p.x, p.y);
       float scale = mi >= 0 ? monitors_[static_cast<size_t>(mi)].scale : 1.f;
+      if (p.settleT >= 0.f) {
+        p.settleT += dt;  // 0.12 s absorb: sink 2-3 px, alpha -> 0
+        p.y += 12.f * dt;
+        p.alpha = std::max(0.f, 1.f - p.settleT / 0.12f);
+        if (p.settleT >= 0.12f) p.maxLife = -1;
+        continue;
+      }
       p.vy += (p.gravity > 0.f ? p.gravity : kDebrisGravity * scale) * dt;
+      if (p.terminalVy > 0.f) p.vy = std::min(p.vy, p.terminalVy);
       float drag = std::max(0.f, 1.f - 0.9f * dt);
       p.vx *= drag;
       p.x += p.vx * dt;
+      if (p.flutterAmp > 0.f) p.x += std::sin(t * p.flutterFreq + p.flutterPhase) * p.flutterAmp * dt;
       p.prevY = p.y;
       p.y += p.vy * dt;
+      bool absorbed = false;
+      for (auto& [sid, sf] : surfaces_) {
+        if (sf.resizing || sf.pile.width() <= 0.f) continue;
+        if (p.x < static_cast<float>(sf.rect.left) || p.x >= static_cast<float>(sf.rect.right)) continue;
+        const float sy = SurfaceY(sf, p.x);
+        if (p.prevY <= sy && p.y >= sy) {
+          const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
+          const float dip = p.size / std::max(0.3f, sf.scale);
+          sf.pile.deposit(lx, 0.16f * dip * dip * sf.scale * s_.growth, &sf.exposed);
+          p.y = sy - 1.f;
+          p.settleT = 0.f;
+          p.alpha = 0.95f;
+          absorbed = true;
+          break;
+        }
+      }
+      if (absorbed) continue;
       float lifeFrac = p.life / p.maxLife;
       p.alpha = 0.95f * std::min(1.f, lifeFrac / 0.4f);
       if (p.y > bottomAll + 60.f) p.maxLife = -1;
@@ -705,6 +837,7 @@ void World::update(double now, float dt, const std::vector<WindowInput>& windows
   updatePiles(dt);
   ensureFlakes();
   updateParticles(dt);
+  applyPendingDents(dt);
   updateSparkles();
   firstFrame_ = false;
 }

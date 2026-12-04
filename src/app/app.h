@@ -45,6 +45,9 @@ class App {
   // Re-evaluates which monitors show a fullscreen app or a maximised window;
   // changes apply after the debounce unless `immediate`.
   void CheckFullscreen(bool immediate = false);
+  // Cheap 45 ms foreground probe: hides the snow the moment the active window is
+  // maximised/fullscreen, without EnumWindows or a full re-scan.
+  void QuickForegroundPause();
   void RegisterHotkeys();
   void UnregisterHotkeys();
 

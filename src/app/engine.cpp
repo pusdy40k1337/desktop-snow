@@ -269,8 +269,9 @@ struct Engine::Impl {
   RECT latePrevRaw_{};
   bool latePrevValid_ = false;
   double latePrevTime_ = 0;
-  Vec2 moveEmaVel_{0, 0};
-  Vec2 moveOffset_{0, 0};
+  RectI dragStartRect_{};
+  double dragStartTime_ = 0;
+  bool dragStartValid_ = false;
   double lastBoundsPoll_ = -1e9;
   void RefreshMovingRect();
   void DeliverHookClick(UINT msg, LPARAM clickPos);
@@ -1164,6 +1165,9 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
         if (GetWindowRect(tw.hwnd, &raw)) {
           const RectI fast = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), tw.inset);
           r = RECT{fast.left, fast.top, fast.right, fast.bottom};
+          dragStartRect_ = fast;
+          dragStartTime_ = ft.sample;
+          dragStartValid_ = true;
           fastDone = true;
         }
       }
@@ -1260,15 +1264,13 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
 
 void Engine::Impl::RefreshMovingRect() {
   if (!movingHwnd_) {
-    moveEmaVel_ = Vec2();
-    moveOffset_ = Vec2();
+    dragStartValid_ = false;
     latePrevValid_ = false;
     return;
   }
   RECT raw{};
   if (!GetWindowRect(movingHwnd_, &raw)) return;
   const double now = Now();
-  const double dt = latePrevValid_ ? std::max(1e-4, now - latePrevTime_) : 0.0;
   ShadowInset ins{};
   if (snap) {
     for (const auto& tw : snap->windows) {
@@ -1278,29 +1280,19 @@ void Engine::Impl::RefreshMovingRect() {
       }
     }
   }
-  const RectI curRaw(raw.left, raw.top, raw.right, raw.bottom);
-  if (latePrevValid_ && dt > 0.0) {
-    const double ix = (static_cast<double>(raw.left) - static_cast<double>(latePrevRaw_.left)) / dt;
-    const double iy = (static_cast<double>(raw.top) - static_cast<double>(latePrevRaw_.top)) / dt;
-    moveEmaVel_.x = 0.45f * static_cast<float>(ix) + 0.55f * moveEmaVel_.x;
-    moveEmaVel_.y = 0.45f * static_cast<float>(iy) + 0.55f * moveEmaVel_.y;
+  const RectI endVis = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), ins);
+  int leadX = 0, leadY = 0;
+  if (dragStartValid_) {
+    const double dt = std::max(1e-5, now - dragStartTime_);
+    const double refresh = lastPeriod > 0.001 ? lastPeriod : 1.0 / 60.0;
+    DragLeadDelta(dragStartRect_, endVis, dt, refresh, 48, leadX, leadY);
   }
-  const bool stopped = latePrevValid_ && raw.left == latePrevRaw_.left && raw.top == latePrevRaw_.top;
-  if (stopped) {
-    // Two-frame decay to exactly zero, no forward overshoot at rest.
-    moveEmaVel_ = Vec2();
-    moveOffset_ = moveOffset_ * 0.5f;
-    if (std::fabs(moveOffset_.x) < 0.5f && std::fabs(moveOffset_.y) < 0.5f) moveOffset_ = Vec2();
-  } else {
-    const float refresh = static_cast<float>(lastPeriod > 0.001 ? lastPeriod : 1.0 / 60.0);
-    moveOffset_.x = std::clamp(moveEmaVel_.x * refresh, -48.f, 48.f);
-    moveOffset_.y = std::clamp(moveEmaVel_.y * refresh, -48.f, 48.f);
-  }
-  RectI late = ApplyShadowInset(curRaw, ins);
-  late.left += static_cast<int>(std::lround(moveOffset_.x));
-  late.right += static_cast<int>(std::lround(moveOffset_.x));
-  late.top += static_cast<int>(std::lround(moveOffset_.y));
-  late.bottom += static_cast<int>(std::lround(moveOffset_.y));
+  RectI late = endVis;
+  late.left += leadX;
+  late.right += leadX;
+  late.top += leadY;
+  late.bottom += leadY;
+  dragStartValid_ = false;  // next frame takes a fresh rectStart in BuildInputs
   latePrevRaw_ = raw;
   latePrevTime_ = now;
   latePrevValid_ = true;

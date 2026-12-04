@@ -30,7 +30,7 @@ enum : UINT {
   ID_QUIT,
 };
 
-enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW };
+enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS };
 constexpr UINT HK_TOGGLE = 1, HK_DECORATE = 2;
 constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 10;
 constexpr size_t kDiagHistory = 200;  // decision changes kept for "Copy diagnostics"
@@ -416,6 +416,34 @@ void App::SaveDiagnostics() {
   std::wstring args = L"/select,\"" + path + L"\"";
   ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
   Balloon(std::string(UiTr(UiStr::DiagSaved, lang_)) + " " + Narrow(path));
+}
+
+void App::QuickForegroundPause() {
+  if (opts_.harness) return;
+  if (!state_.settings.pauseFullscreen && !state_.settings.pauseMaximized) return;
+  HWND fg = GetForegroundWindow();
+  if (!fg || fg == hwnd_ || (settingsWnd_.Hwnd() && fg == settingsWnd_.Hwnd())) return;
+  if (GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return;  // overlays, trays, our own windows
+  RECT wr{};
+  if (!GetWindowRect(fg, &wr)) return;
+  const HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+  for (const auto& m : EnumerateMonitors()) {
+    if (m.handle != mon) continue;
+    const bool maxed = state_.settings.pauseMaximized && IsZoomed(fg);
+    const bool coversWork = state_.settings.pauseMaximized && wr.left <= m.info.work.left &&
+                            wr.top <= m.info.work.top && wr.right >= m.info.work.right &&
+                            wr.bottom >= m.info.work.bottom;
+    const bool full = state_.settings.pauseFullscreen && wr.left <= m.info.rect.left &&
+                      wr.top <= m.info.rect.top && wr.right >= m.info.rect.right &&
+                      wr.bottom >= m.info.rect.bottom;
+    if ((maxed || coversWork || full) &&
+        std::find(hiddenMonitors_.begin(), hiddenMonitors_.end(), m.info.id) == hiddenMonitors_.end()) {
+      hiddenMonitors_.push_back(m.info.id);
+      PushConfig();  // the engine hides the overlay and presents a transparent frame at once
+      Log("fast fullscreen: %s hidden (%s)", m.info.id.c_str(), maxed ? "maximized" : "covers monitor");
+    }
+    break;
+  }
 }
 
 void App::RegisterHotkeys() {
@@ -1502,6 +1530,9 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     case WM_TIMER:
       switch (w) {
+        case T_FAST_FS:
+          QuickForegroundPause();
+          break;
         case T_FULLSCREEN:
           CheckFullscreen();
           if (DiagnosticsLogging())
@@ -1690,6 +1721,7 @@ int App::Run(const LaunchOptions& opts) {
   // hidden, closed) trigger a check; this timer is the fallback.
   CheckFullscreen(true);
   SetTimer(hwnd_, T_FULLSCREEN, 500, nullptr);
+  SetTimer(hwnd_, T_FAST_FS, 45, nullptr);
   SetTimer(hwnd_, T_SLOW, 30000, nullptr);
   if (opts_.trainNow) SetTimer(hwnd_, T_TRAIN_NOW, 2000, nullptr);
   if (!opts_.harness && !opts_.noPersist && state_.decor.trees.empty() && state_.decor.snowmen.empty() &&
