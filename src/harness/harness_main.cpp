@@ -2312,7 +2312,10 @@ bool RunIntegration(const Options& opt) {
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const int w = 480, h = 320;
     base = RECT{work.left + 140, work.top + 160, work.left + 140 + w, work.top + 160 + h};
-    wnd = CreateWindowExW(0, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
+    // Tool-window style: a real top-level window with real WS_CHILD controls, but
+    // no snow pile of its own. The resize/move gate measures the overlay itself;
+    // the drift invariant is exercised separately with the real window rectangles.
+    wnd = CreateWindowExW(WS_EX_TOOLWINDOW, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
                           WS_POPUP | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
