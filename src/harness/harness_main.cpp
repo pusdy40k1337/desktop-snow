@@ -2288,7 +2288,7 @@ bool RunIntegration(const Options& opt) {
     const int w = 480, h = 320;
     base = RECT{work.left + 140, work.top + 160, work.left + 140 + w, work.top + 160 + h};
     wnd = CreateWindowExW(0, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
-                          WS_OVERLAPPEDWINDOW | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
+                          WS_POPUP | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
     // Dozens of WS_CHILD controls, like Explorer's DirectUI/ribbon/tree views.
@@ -2299,7 +2299,6 @@ bool RunIntegration(const Options& opt) {
                       16 + (i % 4) * (cw + 8), 40 + (i / 4) * (ch + 10), cw, ch, wnd,
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
-    ShowWindow(wnd, SW_SHOWNOACTIVATE);
     UpdateWindow(wnd);
   });
   r.windowCreated = wnd != nullptr;
@@ -2358,16 +2357,9 @@ bool RunIntegration(const Options& opt) {
   }
   r.statsAvailable = true;
   SleepMs(9000);  // let the snow build on the new window
-  // Diagnostic: hide the window for the idle sample; a visible window on the CI
-  // VM may cost DWM composition even though the overlay itself is unchanged.
-  wt.Invoke([&] { ShowWindow(wnd, SW_HIDE); });
-  SleepMs(1500);
-
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
-  wt.Invoke([&] { ShowWindow(wnd, SW_SHOWNOACTIVATE); });
-  SleepMs(600);
 
   // Pile invariant model fed with the real window rectangles while it is resized.
   snow::PileParams pp;
