@@ -917,9 +917,11 @@ class Overlay {
   // fullscreen handling apply. Same instance name, so the same quit event works.
   bool LaunchPlain(const fs::path& exe, const fs::path& log, HANDLE job, std::string* err,
                    const fs::path& trace = fs::path(), const std::wstring& instance = L"harness",
-                   bool noPause = false, const fs::path& telemetry = fs::path()) {
+                   bool noPause = false, const fs::path& telemetry = fs::path(),
+                   const std::wstring& sync = L"") {
     std::wstring args = L" --instance " + instance + L" --no-persist --log " + QuoteArg(log.native());
     if (noPause) args += L" --no-pause";
+    if (!sync.empty()) args += L" --sync " + sync;
     if (!trace.empty()) args += L" --trace-frames " + QuoteArg(trace.native());
     if (!telemetry.empty()) args += L" --telemetry " + QuoteArg(telemetry.native());
     return Start(exe, args, job, err);
@@ -2345,7 +2347,7 @@ bool RunIntegration(const Options& opt) {
   fs::remove(trace, rmEc);
   Overlay ov;
   std::string err;
-  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", false, telemetry);
+  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", false, telemetry, L"vsync");
   if (!r.overlayStarted) {
     Printf("ERROR: cannot launch the overlay: {}\n", err);
     Print("Integration: FAIL\n");
