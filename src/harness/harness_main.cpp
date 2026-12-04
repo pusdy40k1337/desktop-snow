@@ -2247,6 +2247,11 @@ double P95Ms(const fs::path& trace, double startSec, double endSec) {
 
 bool RunIntegration(const Options& opt) {
   IntegrationReport r;
+  {
+    LARGE_INTEGER f{};
+    QueryPerformanceFrequency(&f);
+    g_qpcFreq = f.QuadPart > 0 ? f.QuadPart : 1;
+  }
   SetConsoleOutputCP(CP_UTF8);
   fs::path out = opt.out.empty() ? fs::path(L"integration-results") : opt.out;
   std::error_code ec;
