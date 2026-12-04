@@ -520,8 +520,9 @@ TEST(resize_never_lowers_the_snow_frame_rate) {
   // The snow keeps its native cadence even while a window is resized.
   CHECK(FrameIntervalFor(true, 1.0 / 60.0) == 1.0 / 60.0);
   CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
-  // Only path tessellation is deferred (120-150 ms), with a final rebuild at the end.
-  CHECK(kResizeGeometryRebuildSeconds >= 0.120 && kResizeGeometryRebuildSeconds <= 0.150);
+  // No DWM IPC is allowed while any move/resize loop is active.
+  CHECK(!DwmReadAllowed(true));
+  CHECK(DwmReadAllowed(false));
 }
 
 TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
@@ -557,19 +558,19 @@ TEST(moving_window_rect_uses_cached_inset_and_half_frame_lead) {
   const RectI prev(80, 200, 880, 700);
   const ShadowInset ins(8, 31, 8, 0);
   const RectI late = LateVisibleRect(raw, ins, prev);
-  // Visible frame = raw +/- inset, then +0.5 * (dx, dy) of the last frame.
-  CHECK(late.left == 118 && late.top == 231 && late.right == 902 && late.bottom == 700);
+  // Visible frame = raw +/- inset, then one full frame of (dx, dy).
+  CHECK(late.left == 128 && late.top == 231 && late.right == 912 && late.bottom == 700);
 }
 
-TEST(explorer_only_present_pacing_keeps_other_windows_smooth) {
-  CHECK(IsExplorerResizeClass(L"CabinetWClass"));
-  CHECK(IsExplorerResizeClass(L"ExploreWClass"));
-  CHECK(!IsExplorerResizeClass(L"Chrome_WidgetWin_1"));
-  CHECK(!IsExplorerResizeClass(L"ConsoleWindowClass"));
-  // Explorer: one present per 75 ms.
-  CHECK(!ExplorerPresentDue(true, 1.00, 1.00));
-  CHECK(!ExplorerPresentDue(true, 1.074, 1.00));
-  CHECK(ExplorerPresentDue(true, 1.08, 1.00));
-  // Every other window: always due (60+ FPS).
-  CHECK(ExplorerPresentDue(false, 1.001, 1.00));
+TEST(moving_window_lead_is_one_frame_clamped_and_returns_to_rest) {
+  const RectI prev(100, 200, 900, 700);
+  // One full frame of motion.
+  const RectI moved = LeadRect(RectI(120, 230, 920, 730), prev);
+  CHECK(moved.left == 140 && moved.top == 260 && moved.right == 940 && moved.bottom == 760);
+  // Clamped to +/-60 px even on a huge jump.
+  const RectI jump = LeadRect(RectI(1000, 200, 1800, 700), prev);
+  CHECK(jump.left == 1060 && jump.top == 200);
+  // Stopped: exact position, no lead, no bounce.
+  const RectI still = LeadRect(prev, prev);
+  CHECK(still.left == 100 && still.top == 200 && still.right == 900 && still.bottom == 700);
 }

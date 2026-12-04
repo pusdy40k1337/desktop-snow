@@ -265,9 +265,6 @@ struct Engine::Impl {
   std::atomic<uint32_t> clickDownSeq{0}, clickUpSeq{0};
   std::atomic<int> clickDownX{0}, clickDownY{0}, clickUpX{0}, clickUpY{0};
   uint32_t seenDownSeq_ = 0, seenUpSeq_ = 0;  // render thread only
-  HWND resizeClassHwnd_ = nullptr;
-  bool resizeExplorer_ = false;
-  double lastExplorerPresentAt_ = 0;
   HWND movingHwnd_ = nullptr;   // dragged without a size change: late 1:1 refresh
   RECT latePrevRaw_{};
   bool latePrevValid_ = false;
@@ -1107,20 +1104,9 @@ FrameTiming Engine::Impl::Pace() {
   }
   resizeHwnd_ = realResize ? mv : nullptr;
   windowResizing_ = realResize;
-  if (realResize) {
-    if (resizeClassHwnd_ != mv) {
-      wchar_t cls[64]{};
-      GetClassNameW(mv, cls, 64);
-      resizeExplorer_ = IsExplorerResizeClass(std::wstring(cls));
-      resizeClassHwnd_ = mv;
-    }
-  } else {
-    resizeClassHwnd_ = nullptr;
-    resizeExplorer_ = false;
-  }
   movingHwnd_ = (mv && sameWindow && !realResize) ? mv : nullptr;
   if (!movingHwnd_) latePrevValid_ = false;
-  if (tracker) tracker->SetResizing(realResize);
+  if (tracker) tracker->SetResizing(realResize || movingHwnd_ != nullptr);
   bool moving = !hot.empty() || opts.harness || mv != nullptr;
   // The fps cap is for idle snowfall only: while a window moves every
   // composition needs a fresh pile position, or the pile lags a whole refresh
@@ -1173,7 +1159,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
           fastDone = true;
         }
       }
-      if (!fastDone && resizeHwnd_) {
+      if (!fastDone && (resizeHwnd_ || movingHwnd_)) {
         if (tw.hwnd == resizeHwnd_) {
           RECT raw{};
           if (GetWindowRect(tw.hwnd, &raw)) {
@@ -1187,8 +1173,12 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
         }
       }
       if (!fastDone) {
-        RECT fr;  // exact visible frame, every frame, before drawing
-        if (GetFrameBounds(tw.hwnd, fr)) r = fr;
+        if (DwmReadAllowed(!resizeHwnd_ && !movingHwnd_)) {
+          RECT fr;  // exact visible frame, every frame, before drawing
+          if (GetFrameBounds(tw.hwnd, fr)) r = fr;
+        } else {
+          r = tw.frame;  // cached: no DWM IPC while the user drags an edge
+        }
       }
     }
     MotionTracker& mt = motion[tw.hwnd];
@@ -1664,11 +1654,7 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // While the user drags an edge the path is rebuilt at most every 90 ms; the
   // final rebuild is forced by resizeDirty when the loop ends.
   if (s.resizing && g.fill) {
-    // Cheap stretch between rebuilds; at most one tessellation per 120 ms.
-    if (versionChanged && Now() - g.builtAt >= kResizeGeometryRebuildSeconds) {
-      BuildPileGeom(s, g);
-      g.builtAt = Now();
-    }
+    // Frozen path through the whole drag: only the GPU stretch below changes.
   } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
@@ -2198,13 +2184,6 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   }
   if (!content && !ov.hadContent) return false;  // nothing changed on screen: skip the present
   ov.hadContent = content;
-  // Explorer's DirectUI repaints through GDI into DWM: present at most every
-  // 75 ms while its size is changing. Other apps keep every frame.
-  if (resizeExplorer_ && windowResizing_ &&
-      !ExplorerPresentDue(true, Now(), lastExplorerPresentAt_)) {
-    return false;
-  }
-  if (resizeExplorer_ && windowResizing_) lastExplorerPresentAt_ = Now();
   // Always sync interval 0: DWM composes this swap chain, so it can't tear, and
   // Pace() already times the frame. With interval 1 the frame-latency release
   // came one refresh after the frame's target, halving the frame rate (CI telemetry).
