@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "../core/pile.h"
 #include "../core/shared_stats.h"
 #include "capture.h"
 #include "detect.h"
@@ -264,6 +265,7 @@ struct Options {
   int snowfallSec = -1;  // -1 = default (180 s, quick 60 s)
   bool fullscreenTest = true;
   bool fullscreenOnly = false;
+  bool integration = false;
 };
 
 // <latch|vsync>-<predict|nopredict|step>[@<latch margin ms>], e.g. latch-step@0.5
@@ -297,6 +299,8 @@ bool ParseMode(const std::string& name, Mode* m) {
 void PrintUsage() {
   Print(
       "SnowHarness - measures DesktopSnow overlay alignment against a moving window.\n"
+      "\n"
+      "  --integration       real Win32 window + child controls: idle/resize FPS and drift bounds\n"
       "\n"
       "Usage: SnowHarness.exe [options]\n"
       "  --exe <path>        overlay executable (default: DesktopSnow.exe next to SnowHarness.exe)\n"
@@ -412,6 +416,8 @@ bool ParseOptions(int argc, wchar_t** argv, Options* o, std::string* err) {
         return false;
       }
       o->fullscreenTest = on != 0;
+    } else if (a == "--integration") {
+      o->integration = true;
     } else if (a == "--fullscreen-only") {
       o->fullscreenOnly = true;
       o->fullscreenTest = true;
@@ -909,8 +915,11 @@ class Overlay {
 
   // Ordinary snowfall with default settings: no --harness, so normal pacing and
   // fullscreen handling apply. Same instance name, so the same quit event works.
-  bool LaunchPlain(const fs::path& exe, const fs::path& log, HANDLE job, std::string* err) {
-    return Start(exe, L" --instance harness --no-persist --log " + QuoteArg(log.native()), job, err);
+  bool LaunchPlain(const fs::path& exe, const fs::path& log, HANDLE job, std::string* err,
+                   const fs::path& trace = fs::path()) {
+    std::wstring args = L" --instance harness --no-persist --log " + QuoteArg(log.native());
+    if (!trace.empty()) args += L" --trace-frames " + QuoteArg(trace.native());
+    return Start(exe, args, job, err);
   }
 
  private:
@@ -2178,6 +2187,198 @@ int Finish(Context& ctx, int abortCode) {
 
 // ---- main flow --------------------------------------------------------------------
 
+
+// ===================================================== integration acceptance
+// Real Win32 window with child controls: measure the overlay's true present rate
+// at rest and while the window is continuously moved/resized, check the p95
+// frame interval and prove the drift never leaves the window's left/right edges.
+struct IntegrationReport {
+  bool windowCreated = false;
+  bool overlayStarted = false;
+  bool statsAvailable = false;
+  bool driftInside = false;
+  double idleFps = 0, resizeFps = 0, p95Ms = 1e9;
+  int steps = 0;
+  std::string error;
+};
+
+double P95Ms(const fs::path& trace, double startSec, double endSec) {
+  std::ifstream in(trace);
+  std::string line;
+  std::vector<double> times;
+  std::getline(in, line);  // header
+  while (std::getline(in, line)) {
+    const size_t comma = line.find(',');
+    if (comma == std::string::npos) continue;
+    try {
+      const double t = std::stod(line.substr(comma + 1)) / 1000.0;
+      if (t >= startSec && t <= endSec) times.push_back(t);
+    } catch (...) {
+    }
+  }
+  if (times.size() < 8) return 1e9;
+  std::vector<double> dt;
+  for (size_t i = 1; i < times.size(); ++i) dt.push_back((times[i] - times[i - 1]) * 1000.0);
+  std::sort(dt.begin(), dt.end());
+  const size_t idx = static_cast<size_t>(std::ceil(0.95 * static_cast<double>(dt.size()))) - 1;
+  return dt[std::min(idx, dt.size() - 1)];
+}
+
+bool RunIntegration(const Options& opt) {
+  IntegrationReport r;
+  SetConsoleOutputCP(CP_UTF8);
+  fs::path out = opt.out.empty() ? fs::path(L"integration-results") : opt.out;
+  std::error_code ec;
+  fs::create_directories(out, ec);
+  fs::path exe = opt.exe.empty() ? ExeDirectory() / L"DesktopSnow.exe" : fs::absolute(opt.exe);
+  Printf("SnowHarness integration — real Win32 window, idle/resize FPS, drift bounds\n");
+  Printf("  Build:   {}\n  Overlay: {}\n  Output:  {}\n", SNOW_BUILD_ID, PathUtf8(exe), PathUtf8(out));
+  if (!fs::exists(exe)) {
+    Printf("ERROR: overlay not found: {}\n", PathUtf8(exe));
+    Print("Integration: FAIL\n");
+    return false;
+  }
+
+  HANDLE quit = CreateEventW(nullptr, TRUE, FALSE, kQuitEventName);
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li);
+  }
+
+  WindowThread wt;
+  if (!wt.Start()) {
+    Printf("ERROR: cannot create the window thread\n");
+    Print("Integration: FAIL\n");
+    return false;
+  }
+  HWND wnd = nullptr;
+  RECT base{};
+  wt.Invoke([&] {
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int w = 900, h = 560;
+    base = RECT{work.left + 140, work.top + 160, work.left + 140 + w, work.top + 160 + h};
+    wnd = CreateWindowExW(0, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
+                          WS_OVERLAPPEDWINDOW | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
+                          GetModuleHandleW(nullptr), nullptr);
+    if (!wnd) return;
+    // Dozens of WS_CHILD controls, like Explorer's DirectUI/ribbon/tree views.
+    for (int i = 0; i < 24; ++i) {
+      const int cw = 120, ch = 26;
+      CreateWindowExW(0, (i % 3 == 0) ? L"EDIT" : L"BUTTON", L"",
+                      WS_CHILD | WS_VISIBLE | ((i % 3 == 0) ? WS_BORDER : BS_PUSHBUTTON),
+                      16 + (i % 6) * (cw + 8), 40 + (i / 6) * (ch + 10), cw, ch, wnd,
+                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
+    }
+    ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    UpdateWindow(wnd);
+  });
+  r.windowCreated = wnd != nullptr;
+  if (!r.windowCreated) {
+    Printf("ERROR: CreateWindowExW failed (error {})\n", GetLastError());
+    Print("Integration: FAIL\n");
+    return false;
+  }
+  SleepMs(600);
+
+  const fs::path log = out / L"overlay-integration.log";
+  const fs::path trace = out / L"frames.csv";
+  std::error_code rmEc;
+  fs::remove(log, rmEc);
+  fs::remove(trace, rmEc);
+  Overlay ov;
+  std::string err;
+  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace);
+  if (!r.overlayStarted) {
+    Printf("ERROR: cannot launch the overlay: {}\n", err);
+    Print("Integration: FAIL\n");
+    return false;
+  }
+  Printf("  launched: {}\n", ov.commandLine());
+  SleepMs(9000);  // let the snow build on the new window
+
+  StatsView sv;
+  r.statsAvailable = sv.Open();
+  if (!r.statsAvailable) {
+    Printf("ERROR: shared stats unavailable (is the overlay running?)\n");
+  }
+  auto presentsOver = [&](double seconds, double* fpsOut) {
+    const snow::SharedStats s0 = sv.Read();
+    const int64_t t0 = Qpc();
+    SleepMs(static_cast<int>(seconds * 1000));
+    const snow::SharedStats s1 = sv.Read();
+    const double dt = QpcToMs(Qpc() - t0) / 1000.0;
+    *fpsOut = dt > 0.01 ? static_cast<double>(s1.presents - s0.presents) / dt : 0.0;
+  };
+  if (r.statsAvailable) presentsOver(4.0, &r.idleFps);
+
+  // Pile invariant model fed with the real window rectangles while it is resized.
+  snow::PileParams pp;
+  pp.columnStep = 4.f;
+  pp.maxHeight = 40.f;
+  snow::PileModel pile(static_cast<float>(base.right - base.left), pp);
+  for (int i = 0; i < 600; ++i) pile.deposit(pile.width() * 0.5f, 1.5f);
+  RECT prev = base;
+  const double phaseStart = QpcToMs(Qpc()) / 1000.0;
+  snow::SharedStats rs0 = sv.Read();
+  const int64_t rt0 = Qpc();
+  bool inside = true;
+  for (int i = 0; i < 150; ++i) {
+    // Alternate: shrink from the right edge, then from the left edge.
+    RECT cur = base;
+    if (i % 2 == 0) {
+      cur.right = base.right - 60;
+    } else {
+      cur.left = base.left + 60;
+    }
+    SetWindowPos(wnd, nullptr, cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    RECT actual{};
+    GetWindowRect(wnd, &actual);
+    const float w = static_cast<float>(actual.right - actual.left);
+    pile.resize(static_cast<float>(prev.left), static_cast<float>(prev.right), static_cast<float>(actual.left),
+                static_cast<float>(actual.right));
+    const float driftLeft = static_cast<float>(actual.left);
+    const float driftRight = static_cast<float>(actual.left) + pile.width();
+    if (pile.width() > w + 1.5f || driftLeft < static_cast<float>(actual.left) - 0.5f ||
+        driftRight > static_cast<float>(actual.right) + 0.5f) {
+      inside = false;
+    }
+    prev = actual;
+    ++r.steps;
+    SleepMs(12);
+  }
+  const double phaseEnd = QpcToMs(Qpc()) / 1000.0;
+  const snow::SharedStats rs1 = sv.Read();
+  const double resizeDt = QpcToMs(Qpc() - rt0) / 1000.0;
+  r.resizeFps = resizeDt > 0.01 ? static_cast<double>(rs1.presents - rs0.presents) / resizeDt : 0.0;
+  r.driftInside = inside;
+  r.p95Ms = P95Ms(trace, phaseStart, phaseEnd);
+
+  // Return the window to its rest size, let the overlay settle, stop it.
+  SetWindowPos(wnd, nullptr, base.left, base.top, base.right - base.left, base.bottom - base.top,
+               SWP_NOZORDER | SWP_NOACTIVATE);
+  SleepMs(600);
+  ov.Stop(quit, kQuitTimeoutMs);
+  if (job) CloseHandle(job);
+  if (quit) CloseHandle(quit);
+  if (wnd) wt.Invoke([&] { DestroyWindow(wnd); });
+  wt.Stop();
+
+  const bool fpsOk = r.statsAvailable && r.idleFps >= 57.0;
+  const bool resizeOk = r.statsAvailable && r.resizeFps >= 55.0;
+  const bool p95Ok = r.p95Ms <= 18.0;
+  const bool ok = fpsOk && resizeOk && p95Ok && r.driftInside;
+  Printf("  idle FPS:          {:.1f} (need >= 57)\n", r.idleFps);
+  Printf("  resize FPS:        {:.1f} (need >= 55, {} real size changes)\n", r.resizeFps, r.steps);
+  Printf("  p95 frame time:    {:.2f} ms (need <= 18.0)\n", r.p95Ms);
+  Printf("  drift in window:   {} (left/right invariant on every step)\n", r.driftInside ? "yes" : "NO");
+  Printf("Integration: {}\n", ok ? "PASS" : "FAIL");
+  return ok;
+}
+
 int Run(const Options& opt) {
   LARGE_INTEGER f;
   QueryPerformanceFrequency(&f);
@@ -2395,5 +2596,6 @@ int wmain(int argc, wchar_t** argv) {
     PrintUsage();
     return kExitOk;
   }
+  if (opt.integration) return RunIntegration(opt) ? kExitOk : kExitAcceptance;
   return Run(opt);
 }

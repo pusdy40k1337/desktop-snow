@@ -39,6 +39,7 @@ enum class ParticleKind : uint8_t { Flake = 0, Debris = 1, Confetti = 2 };
 struct Particle {
   float x = 0, y = 0, prevY = 0;
   float vx = 0, vy = 0;
+  float gravity = 0;  // 0 = default debris gravity; >0 = gentle fall (px/s^2)
   float size = 3;            // diameter px
   float alpha = 1;
   float life = 0, maxLife = 0;  // maxLife 0 = recycled flake (immortal)
@@ -175,7 +176,8 @@ class World {
   void computeExposure(Surface& s, const std::vector<WindowInput>& windows);
   void ensureFlakes();
   void spawnFlake(Particle& p, uint16_t monitor, bool anywhere);
-  void spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread);
+  void spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread,
+                   bool gentle = false);
   void updateGusts(float dt);
   void updateCursor(float dt);
   void updateParticles(float dt);

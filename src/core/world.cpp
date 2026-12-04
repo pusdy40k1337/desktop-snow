@@ -117,7 +117,8 @@ void World::computeExposure(Surface& s, const std::vector<WindowInput>& windows)
   }
 }
 
-void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread) {
+void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread,
+                        bool gentle) {
   float scale = s.scale;
   float mpp = 2.2f * scale * scale;
   for (const auto& d : debris) {
@@ -127,6 +128,7 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
     p.x = static_cast<float>(s.rect.left) + d.localX + rng_.range(-0.5f, 0.5f) * s.pile.step();
     p.y = BaseY(s, p.x) - d.height * rng_.range(0.15f, 1.0f);
     p.prevY = p.y;
+    if (gentle) p.gravity = 420.f * scale;  // slow, soft waterfall from a cut edge
     float k = std::sqrt(std::max(0.2f, d.mass / mpp));
     p.size = std::min(10.f * scale, (1.8f + 1.8f * rng_.uniform()) * scale * k);
     if (s_.reducedMotion) {
@@ -197,28 +199,28 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     const bool widthChanged = std::fabs(delta) > 0.5f;
     auto doResize = [&]() {
       const float oldLeft = static_cast<float>(s.rect.left);
+      const float oldW = s.pile.width();
+      const float cut = std::fabs(targetW - oldW);
       const bool leftSame = std::fabs(static_cast<float>(w.rect.left) - oldLeft) < 0.5f;
-      const float spilled = s.pile.resize(oldLeft, oldLeft + s.pile.width(), static_cast<float>(w.rect.left),
+      const float spilled = s.pile.resize(oldLeft, oldLeft + oldW, static_cast<float>(w.rect.left),
                                           static_cast<float>(w.rect.right));
       s.spillAcc += spilled;
       if (spilled > 0.5f) {
-        const float edgeLocal = leftSame ? targetW : 0.f;
+        // Spread the shed snow across the whole cut span, not one narrow spot.
+        const int bits = std::clamp(static_cast<int>(spilled / 2.f), 1, 24);
         const float outward = leftSame ? 1.f : -1.f;
-        const int bits = std::clamp(static_cast<int>(spilled / 5.f), 1, 20);
         debrisTmp_.clear();
         for (int k = 0; k < bits; ++k) {
-          const float lx = std::clamp(edgeLocal - outward * static_cast<float>(k) * 1.5f, 1.f,
-                                      std::max(1.f, targetW - 1.f));
-          debrisTmp_.push_back({lx, 6.f, spilled / static_cast<float>(bits)});
+          const float t = (static_cast<float>(k) + 0.5f) / static_cast<float>(bits);
+          const float lx = leftSame ? targetW + t * std::max(1.f, cut) : -t * std::max(1.f, cut);
+          debrisTmp_.push_back({lx, 7.f, spilled / static_cast<float>(bits)});
         }
-        spawnDebris(s, debrisTmp_, Vec2(outward * 25.f * s.scale, 30.f * s.scale), 42.f * s.scale);
+        spawnDebris(s, debrisTmp_, Vec2(outward * 30.f * s.scale, 36.f * s.scale), 55.f * s.scale, true);
       }
     };
-    // While the user drags an edge the heightmap is trimmed in 5 px steps (the
-    // cached path is stretched between steps); outside a drag changes apply at once.
-    const bool stepReached = !w.moveSize || std::fabs(delta) >= 4.f;
+    // Trim on every changed pixel: the drift never sticks out past either edge.
     bool resizedNow = false;
-    if (widthChanged && stepReached) {
+    if (widthChanged) {
       doResize();
       resizedNow = true;
       s.resizing = true;
@@ -231,7 +233,6 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
         resizedNow = true;
       }
       s.resizing = false;
-      // Exactly one forced geometry rebuild after the drag (or a programmatic resize).
       if (resizedNow || widthChanged || wasResizing) s.resizeDirty = true;
     }
     s.rect = w.rect;
@@ -582,7 +583,7 @@ void World::updateParticles(float dt) {
       }
       int mi = MonitorIndexAt(monitors_, p.x, p.y);
       float scale = mi >= 0 ? monitors_[static_cast<size_t>(mi)].scale : 1.f;
-      p.vy += kDebrisGravity * scale * dt;
+      p.vy += (p.gravity > 0.f ? p.gravity : kDebrisGravity * scale) * dt;
       float drag = std::max(0.f, 1.f - 0.9f * dt);
       p.vx *= drag;
       p.x += p.vx * dt;

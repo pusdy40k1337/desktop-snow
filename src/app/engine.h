@@ -21,6 +21,7 @@ struct LaunchOptions {
   bool debug = false;         // force the debug overlay on
   bool noPersist = false;
   std::wstring telemetryPath; // per-frame CSV (window vs pile)
+  std::wstring frameTracePath; // per-frame CSV: frame, t_sample_ms (for integration FPS)
   std::wstring logPath;       // --log: append the log here instead of %LOCALAPPDATA%\DesktopSnow\logs
   bool diagnostics = false;   // --diagnostics: log every pause decision every 0.5 s
   bool trainNow = false;      // --train-now: send the gift train once, ~2 s after start

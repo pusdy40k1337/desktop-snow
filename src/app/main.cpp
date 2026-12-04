@@ -92,6 +92,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     } else if (a == L"--no-persist") opts.noPersist = true;
     else if (a == L"--instance") opts.instance = next();
     else if (a == L"--telemetry") opts.telemetryPath = next();
+    else if (a == L"--trace-frames") opts.frameTracePath = next();
     else if (a == L"--log") opts.logPath = next();
     else if (a == L"--sync") opts.syncOverride = snow::win::Narrow(next());
     else if (a == L"--predict") opts.predictOverride = next() == L"off" ? 0 : 1;

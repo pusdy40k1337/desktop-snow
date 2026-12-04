@@ -169,6 +169,11 @@ jobs:
         shell: cmd
         run: call "%PKG%\TEST.cmd" --quick --rates 60,144,1000 --snowfall 120
 
+      - name: Integration (real Win32 window): idle >= 57 FPS, resize >= 55 FPS, p95 <= 18 ms, drift inside
+        shell: cmd
+        timeout-minutes: 10
+        run: call "%PKG%\SnowHarness.exe" --integration --exe "%PKG%\DesktopSnow.exe" --out "%PKG%\integration-results"
+
       - name: Check SnowHarness-results.txt was written next to the exe
         shell: pwsh
         run: |

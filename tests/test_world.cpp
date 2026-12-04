@@ -671,7 +671,7 @@ TEST(indent_stays_within_eighty_five_percent_of_the_radius) {
   CHECK(pile.heightAt(100.f) < pile.heightAt(100.f + 21.f));
 }
 
-TEST(resize_batches_trims_to_five_pixels_and_rebuilds_only_at_the_end) {
+TEST(resize_trims_every_pixel_and_rebuilds_only_at_the_end) {
   World w;
   w.configure(Quiet());
   w.setMonitors(OneMonitor());
@@ -681,10 +681,10 @@ TEST(resize_batches_trims_to_five_pixels_and_rebuilds_only_at_the_end) {
   CHECK(s != nullptr);
   const float w0 = s->pile.width();
   wins[0].moveSize = true;
-  // 2 px steps: no heightmap work until 5 px have accumulated.
+  // 1-2 px steps trim immediately: the drift never sticks out.
   wins[0].rect = RectI(400, 500, 898, 900);
   w.update(2.1, 1 / 60.f, wins);
-  CHECK_NEAR(w.surface(1)->pile.width(), w0, 0.01f);
+  CHECK_NEAR(w.surface(1)->pile.width(), w0 - 2.f, 0.6f);
   wins[0].rect = RectI(400, 500, 894, 900);
   w.update(2.2, 1 / 60.f, wins);
   CHECK_NEAR(w.surface(1)->pile.width(), w0 - 6.f, 1.f);
@@ -692,4 +692,31 @@ TEST(resize_batches_trims_to_five_pixels_and_rebuilds_only_at_the_end) {
   wins[0].moveSize = false;
   w.update(2.3, 1 / 60.f, wins);
   CHECK(w.surface(1)->resizeDirty);   // exactly one rebuild after the drag
+}
+
+TEST(narrowing_from_either_side_keeps_the_drift_inside_the_window) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 900, 900), 0)};
+  for (int f = 0; f < 120; ++f) w.update(f / 60.0, 1 / 60.f, wins);
+  wins[0].moveSize = true;
+  // Shrink from the right edge: right moves left, left stays.
+  for (int step = 1; step <= 6; ++step) {
+    wins[0].rect = RectI(400, 500, 900 - step * 10, 900);
+    w.update(3.0 + step / 60.0, 1 / 60.f, wins);
+    const Surface* s = w.surface(1);
+    CHECK(s != nullptr);
+    CHECK_NEAR(s->rect.right - s->rect.left, static_cast<float>(wins[0].rect.width()), 0.6f);
+    CHECK_NEAR(s->pile.width(), static_cast<float>(wins[0].rect.width()), 1.f);
+  }
+  // Shrink from the left edge: left moves right, right stays.
+  for (int step = 1; step <= 6; ++step) {
+    wins[0].rect = RectI(400 + step * 10, 500, 840, 900);
+    w.update(4.0 + step / 60.0, 1 / 60.f, wins);
+    const Surface* s = w.surface(1);
+    CHECK(s != nullptr);
+    CHECK_NEAR(s->rect.right - s->rect.left, static_cast<float>(wins[0].rect.width()), 0.6f);
+    CHECK_NEAR(s->pile.width(), static_cast<float>(wins[0].rect.width()), 1.f);
+  }
 }

@@ -268,6 +268,10 @@ struct Engine::Impl {
   HWND movingHwnd_ = nullptr;   // dragged without a size change: late 1:1 refresh
   RECT latePrevRaw_{};
   bool latePrevValid_ = false;
+  double latePrevTime_ = 0;
+  Vec2 moveEmaVel_{0, 0};
+  Vec2 moveOffset_{0, 0};
+  double lastBoundsPoll_ = -1e9;
   void RefreshMovingRect();
   void DeliverHookClick(UINT msg, LPARAM clickPos);
   static DWORD WINAPI HookThreadMain(LPVOID self);
@@ -319,6 +323,7 @@ struct Engine::Impl {
   double hotSpeed = 0, hotErrPx = 0, hotErrAvg = 0;
   std::unordered_map<HWND, std::pair<double, Vec2d>> lastPrediction;  // target time, predicted pos
   FILE* telemetry = nullptr;
+  FILE* frameTrace = nullptr;
   uint64_t frameNo = 0;
   HANDLE readyEvent = nullptr;
   bool readySignaled = false;
@@ -1144,6 +1149,8 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   inputSrc.clear();
   if (!snap) return;
   bool predict = PredictOn();
+  const bool pollDue = ft.sample - lastBoundsPoll_ >= 0.250;
+  if (pollDue) lastBoundsPoll_ = ft.sample;
   for (const auto& tw : snap->windows) {
     RECT r = tw.frame;
     const HotWindow* h = nullptr;
@@ -1173,11 +1180,14 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
         }
       }
       if (!fastDone) {
-        if (DwmReadAllowed(!resizeHwnd_ && !movingHwnd_)) {
-          RECT fr;  // exact visible frame, every frame, before drawing
+        // Idle: DWM is polled at most every 250 ms (or for hot windows); during a
+        // move/resize loop not at all.
+        const bool hotWindow = h != nullptr;
+        if (DwmReadAllowed(!resizeHwnd_ && !movingHwnd_) && (hotWindow || pollDue)) {
+          RECT fr;
           if (GetFrameBounds(tw.hwnd, fr)) r = fr;
         } else {
-          r = tw.frame;  // cached: no DWM IPC while the user drags an edge
+          r = tw.frame;
         }
       }
     }
@@ -1248,9 +1258,16 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
 }
 
 void Engine::Impl::RefreshMovingRect() {
-  if (!movingHwnd_) return;
+  if (!movingHwnd_) {
+    moveEmaVel_ = Vec2();
+    moveOffset_ = Vec2();
+    latePrevValid_ = false;
+    return;
+  }
   RECT raw{};
   if (!GetWindowRect(movingHwnd_, &raw)) return;
+  const double now = Now();
+  const double dt = latePrevValid_ ? std::max(1e-4, now - latePrevTime_) : 0.0;
   ShadowInset ins{};
   if (snap) {
     for (const auto& tw : snap->windows) {
@@ -1261,9 +1278,30 @@ void Engine::Impl::RefreshMovingRect() {
     }
   }
   const RectI curRaw(raw.left, raw.top, raw.right, raw.bottom);
-  const RectI late = LateVisibleRect(curRaw, ins,
-                                     RectI(latePrevRaw_.left, latePrevRaw_.top, latePrevRaw_.right, latePrevRaw_.bottom));
+  if (latePrevValid_ && dt > 0.0) {
+    const double ix = (static_cast<double>(raw.left) - static_cast<double>(latePrevRaw_.left)) / dt;
+    const double iy = (static_cast<double>(raw.top) - static_cast<double>(latePrevRaw_.top)) / dt;
+    moveEmaVel_.x = 0.45f * static_cast<float>(ix) + 0.55f * moveEmaVel_.x;
+    moveEmaVel_.y = 0.45f * static_cast<float>(iy) + 0.55f * moveEmaVel_.y;
+  }
+  const bool stopped = latePrevValid_ && raw.left == latePrevRaw_.left && raw.top == latePrevRaw_.top;
+  if (stopped) {
+    // Two-frame decay to exactly zero, no forward overshoot at rest.
+    moveEmaVel_ = Vec2();
+    moveOffset_ = moveOffset_ * 0.5f;
+    if (std::fabs(moveOffset_.x) < 0.5f && std::fabs(moveOffset_.y) < 0.5f) moveOffset_ = Vec2();
+  } else {
+    const float refresh = static_cast<float>(lastPeriod > 0.001 ? lastPeriod : 1.0 / 60.0);
+    moveOffset_.x = std::clamp(moveEmaVel_.x * refresh, -48.f, 48.f);
+    moveOffset_.y = std::clamp(moveEmaVel_.y * refresh, -48.f, 48.f);
+  }
+  RectI late = ApplyShadowInset(curRaw, ins);
+  late.left += static_cast<int>(std::lround(moveOffset_.x));
+  late.right += static_cast<int>(std::lround(moveOffset_.x));
+  late.top += static_cast<int>(std::lround(moveOffset_.y));
+  late.bottom += static_cast<int>(std::lround(moveOffset_.y));
   latePrevRaw_ = raw;
+  latePrevTime_ = now;
   latePrevValid_ = true;
   const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(movingHwnd_));
   RectI before = late;
@@ -1271,7 +1309,6 @@ void Engine::Impl::RefreshMovingRect() {
   for (auto& wi : inputs)
     if (wi.id == id) wi.rect = late;
   world.setSurfaceRect(id, late);
-  // Snowballs glued to the dragged window move in the same frame.
   const int ddx = late.left - before.left, ddy = late.top - before.top;
   if (ddx || ddy) {
     for (auto& b : balls) {
@@ -1660,7 +1697,7 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // final rebuild is forced by resizeDirty when the loop ends.
   if (s.resizing && g.fill) {
     // Frozen path through the whole drag: only the GPU stretch below changes.
-  } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.05)) {
+  } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.040)) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
     visualDirty.erase(s.id);
@@ -2192,9 +2229,15 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   // Always sync interval 0: DWM composes this swap chain, so it can't tear, and
   // Pace() already times the frame. With interval 1 the frame-latency release
   // came one refresh after the frame's target, halving the frame rate (CI telemetry).
-  // Present on the DWM composition tick: one overlay frame per VSync, so the
-  // snow lands in the same frame as the moving window and never floods DWM.
-  hr = ov.swap->Present(1, 0);
+  // Single sync source: Pace() already waited on the frame-latency waitable, so
+  // Present(0,0) never double-waits VSync (that trap halved the rate to 30).
+  // While a window is being resized, never block on DWM at all.
+  if (windowResizing_) {
+    hr = ov.swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) hr = ov.swap->Present(0, 0);
+  } else {
+    hr = ov.swap->Present(0, 0);
+  }
   if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
     Log("engine: device lost on present (0x%08lx)", static_cast<unsigned long>(hr));
     deviceLost = true;
@@ -2986,6 +3029,8 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
 
 bool Engine::Impl::Frame(const FrameTiming& ft) {
   ++frameNo;
+  if (frameTrace) std::fprintf(frameTrace, "%llu,%.4f
+", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
   BuildInputs(ft);
@@ -3076,6 +3121,14 @@ void Engine::Impl::Run() {
                    "frame,t_sample_ms,t_target_ms,mode,lead_ms,hwnd,raw_left,raw_top,drawn_left,drawn_top,vx,vy,"
                    "cost_ms\n");
   }
+  if (!opts.frameTracePath.empty()) {
+    if (_wfopen_s(&frameTrace, opts.frameTracePath.c_str(), L"wb") == 0 && frameTrace) {
+      std::fprintf(frameTrace, "frame,t_sample_ms
+");
+    } else {
+      frameTrace = nullptr;
+    }
+  }
   costHist.fill(0.002);
   OpenSharedStats();
   RegisterClass();
@@ -3149,6 +3202,7 @@ void Engine::Impl::Run() {
   DestroyOverlays();
   ReleaseDevice();
   if (telemetry) std::fclose(telemetry);
+  if (frameTrace) std::fclose(frameTrace);
   if (readyEvent) CloseHandle(readyEvent);
   if (shared) UnmapViewOfFile(shared);
   if (sharedMap) CloseHandle(sharedMap);
