@@ -2357,11 +2357,17 @@ bool RunIntegration(const Options& opt) {
     return false;
   }
   r.statsAvailable = true;
-  SleepMs(6000);  // let the snow build on the new window
+  SleepMs(9000);  // let the snow build on the new window
+  // Diagnostic: hide the window for the idle sample; a visible window on the CI
+  // VM may cost DWM composition even though the overlay itself is unchanged.
+  wt.Invoke([&] { ShowWindow(wnd, SW_HIDE); });
+  SleepMs(1500);
 
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
+  wt.Invoke([&] { ShowWindow(wnd, SW_SHOWNOACTIVATE); });
+  SleepMs(600);
 
   // Pile invariant model fed with the real window rectangles while it is resized.
   snow::PileParams pp;
