@@ -2300,8 +2300,6 @@ bool RunIntegration(const Options& opt) {
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
     ShowWindow(wnd, SW_SHOWNOACTIVATE);
-    BringWindowToTop(wnd);
-    SetForegroundWindow(wnd);
     UpdateWindow(wnd);
   });
   r.windowCreated = wnd != nullptr;
