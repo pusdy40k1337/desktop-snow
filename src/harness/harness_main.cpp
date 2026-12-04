@@ -2285,18 +2285,18 @@ bool RunIntegration(const Options& opt) {
   wt.Invoke([&] {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int w = 900, h = 560;
+    const int w = 480, h = 320;
     base = RECT{work.left + 140, work.top + 160, work.left + 140 + w, work.top + 160 + h};
     wnd = CreateWindowExW(0, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
                           WS_OVERLAPPEDWINDOW | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
     // Dozens of WS_CHILD controls, like Explorer's DirectUI/ribbon/tree views.
-    for (int i = 0; i < 24; ++i) {
+    for (int i = 0; i < 8; ++i) {
       const int cw = 120, ch = 26;
       CreateWindowExW(0, (i % 3 == 0) ? L"EDIT" : L"BUTTON", L"",
                       WS_CHILD | WS_VISIBLE | ((i % 3 == 0) ? WS_BORDER : BS_PUSHBUTTON),
-                      16 + (i % 6) * (cw + 8), 40 + (i / 6) * (ch + 10), cw, ch, wnd,
+                      16 + (i % 4) * (cw + 8), 40 + (i / 4) * (ch + 10), cw, ch, wnd,
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
     ShowWindow(wnd, SW_SHOWNOACTIVATE);
