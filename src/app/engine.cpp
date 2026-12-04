@@ -3029,8 +3029,7 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
 
 bool Engine::Impl::Frame(const FrameTiming& ft) {
   ++frameNo;
-  if (frameTrace) std::fprintf(frameTrace, "%llu,%.4f
-", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
+  if (frameTrace) std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
   BuildInputs(ft);
@@ -3123,8 +3122,7 @@ void Engine::Impl::Run() {
   }
   if (!opts.frameTracePath.empty()) {
     if (_wfopen_s(&frameTrace, opts.frameTracePath.c_str(), L"wb") == 0 && frameTrace) {
-      std::fprintf(frameTrace, "frame,t_sample_ms
-");
+      std::fprintf(frameTrace, "frame,t_sample_ms\n");
     } else {
       frameTrace = nullptr;
     }
