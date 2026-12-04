@@ -2204,6 +2204,25 @@ struct IntegrationReport {
   std::string error;
 };
 
+double FpsInRange(const fs::path& trace, double startSec, double endSec) {
+  std::ifstream in(trace);
+  std::string line;
+  std::vector<double> times;
+  std::getline(in, line);
+  while (std::getline(in, line)) {
+    const size_t comma = line.find(',');
+    if (comma == std::string::npos) continue;
+    try {
+      const double t = std::stod(line.substr(comma + 1)) / 1000.0;
+      if (t >= startSec && t <= endSec) times.push_back(t);
+    } catch (...) {
+    }
+  }
+  if (times.size() < 2) return 0.0;
+  const double span = times.back() - times.front();
+  return span > 0.01 ? static_cast<double>(times.size() - 1) / span : 0.0;
+}
+
 double P95Ms(const fs::path& trace, double startSec, double endSec) {
   std::ifstream in(trace);
   std::string line;
@@ -2337,15 +2356,9 @@ bool RunIntegration(const Options& opt) {
   r.statsAvailable = true;
   SleepMs(6000);  // let the snow build on the new window
 
-  auto presentsOver = [&](double seconds, double* fpsOut) {
-    const snow::SharedStats s0 = sv.Read();
-    const int64_t t0 = Qpc();
-    SleepMs(static_cast<int>(seconds * 1000));
-    const snow::SharedStats s1 = sv.Read();
-    const double dt = QpcToMs(Qpc() - t0) / 1000.0;
-    *fpsOut = dt > 0.01 ? static_cast<double>(s1.presents - s0.presents) / dt : 0.0;
-  };
-  if (r.statsAvailable) presentsOver(4.0, &r.idleFps);
+  const double idleStart = QpcToMs(Qpc()) / 1000.0;
+  SleepMs(4000);
+  const double idleEnd = QpcToMs(Qpc()) / 1000.0;
 
   // Pile invariant model fed with the real window rectangles while it is resized.
   snow::PileParams pp;
@@ -2355,8 +2368,6 @@ bool RunIntegration(const Options& opt) {
   for (int i = 0; i < 600; ++i) pile.deposit(pile.width() * 0.5f, 1.5f);
   RECT prev = base;
   const double phaseStart = QpcToMs(Qpc()) / 1000.0;
-  snow::SharedStats rs0 = sv.Read();
-  const int64_t rt0 = Qpc();
   bool inside = true;
   for (int i = 0; i < 150; ++i) {
     // Alternate: shrink from the right edge, then from the left edge.
@@ -2384,17 +2395,16 @@ bool RunIntegration(const Options& opt) {
     SleepMs(12);
   }
   const double phaseEnd = QpcToMs(Qpc()) / 1000.0;
-  const snow::SharedStats rs1 = sv.Read();
-  const double resizeDt = QpcToMs(Qpc() - rt0) / 1000.0;
-  r.resizeFps = resizeDt > 0.01 ? static_cast<double>(rs1.presents - rs0.presents) / resizeDt : 0.0;
   r.driftInside = inside;
-  r.p95Ms = P95Ms(trace, phaseStart, phaseEnd);
 
   // Return the window to its rest size, let the overlay settle, stop it.
   SetWindowPos(wnd, nullptr, base.left, base.top, base.right - base.left, base.bottom - base.top,
                SWP_NOZORDER | SWP_NOACTIVATE);
   SleepMs(600);
   ov.Stop(iquit, kQuitTimeoutMs);
+  r.idleFps = FpsInRange(trace, idleStart, idleEnd);
+  r.resizeFps = FpsInRange(trace, phaseStart, phaseEnd);
+  r.p95Ms = P95Ms(trace, phaseStart, phaseEnd);
   if (job) CloseHandle(job);
   if (quit) CloseHandle(quit);
   if (iquit) CloseHandle(iquit);
