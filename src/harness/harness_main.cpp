@@ -2345,7 +2345,7 @@ bool RunIntegration(const Options& opt) {
   fs::remove(trace, rmEc);
   Overlay ov;
   std::string err;
-  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", true, telemetry);
+  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", false, telemetry);
   if (!r.overlayStarted) {
     Printf("ERROR: cannot launch the overlay: {}\n", err);
     Print("Integration: FAIL\n");
