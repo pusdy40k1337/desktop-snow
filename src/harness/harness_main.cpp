@@ -2405,8 +2405,7 @@ bool RunIntegration(const Options& opt) {
   {
     std::error_code tec;
     const auto sz = fs::exists(trace, tec) ? static_cast<long long>(fs::file_size(trace, tec)) : -1;
-    Printf("  trace: exists={} bytes={} idle=[{:.2f},{:.2f}] resize=[{:.2f},{:.2f}]
-",
+    Printf("  trace: exists={} bytes={} idle=[{:.2f},{:.2f}] resize=[{:.2f},{:.2f}]\n",
            fs::exists(trace) ? "yes" : "no", sz, idleStart, idleEnd, phaseStart, phaseEnd);
   }
   r.idleFps = FpsInRange(trace, idleStart, idleEnd);
