@@ -3049,6 +3049,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   double dt = prevSimTime > 0 ? ft.target - prevSimTime : 1.0 / 60;
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
   world.update(ft.target, simDt, inputs);
+  if (shared) shared->debris = world.stats().debris;
   RefreshMovingRect();  // latest GetWindowRect + inset + half-frame lead, right before drawing
   UpdateVisualHeights(simDt);
   UpdateSnowball(ft.target, static_cast<float>(clampd(dt, 0.0, 0.1)));
