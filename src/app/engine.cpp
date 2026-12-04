@@ -324,6 +324,7 @@ struct Engine::Impl {
   std::unordered_map<HWND, std::pair<double, Vec2d>> lastPrediction;  // target time, predicted pos
   FILE* telemetry = nullptr;
   FILE* frameTrace = nullptr;
+  std::vector<double> frameTraceTimes;  // buffered; flushed once at shutdown
   uint64_t frameNo = 0;
   HANDLE readyEvent = nullptr;
   bool readySignaled = false;
@@ -3201,7 +3202,14 @@ void Engine::Impl::Run() {
   DestroyOverlays();
   ReleaseDevice();
   if (telemetry) std::fclose(telemetry);
-  if (frameTrace) std::fclose(frameTrace);
+  if (!opts.frameTracePath.empty()) {
+    if (_wfopen_s(&frameTrace, opts.frameTracePath.c_str(), L"wb") == 0 && frameTrace) {
+      std::fprintf(frameTrace, "frame,t_sample_ms\n");
+      for (size_t i = 0; i < frameTraceTimes.size(); ++i)
+        std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(i + 1), frameTraceTimes[i]);
+      std::fclose(frameTrace);
+    }
+  }
   if (readyEvent) CloseHandle(readyEvent);
   if (shared) UnmapViewOfFile(shared);
   if (sharedMap) CloseHandle(sharedMap);
