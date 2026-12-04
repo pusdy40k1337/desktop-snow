@@ -34,3 +34,11 @@
 2343	2363	1796323761092449438	libsnowcore.a	6bad95a04d9daceb
 1	2715	1796323761443449742	CMakeFiles/snow_tests.dir/tests/test_world.cpp.o	c74717519c6b781d
 2715	2782	1796323761509449799	bin/snow_tests	c92354b7aedc229c
+0	8	0	/home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs	bf1ee6cc80fd65c8
+1	1475	1796388964407717216	CMakeFiles/snow_tests.dir/tests/test_snowball.cpp.o	3e6ec73872b0210e
+1	2993	1796388965926718580	CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o	5019029e394bd343
+2993	3079	1796388966011718656	bin/snow_tests	c92354b7aedc229c
+0	8	0	/home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs	bf1ee6cc80fd65c8
+1	1398	1796388987043737538	CMakeFiles/snow_tests.dir/tests/test_snowball.cpp.o	3e6ec73872b0210e
+0	2986	1796388988631738963	CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o	5019029e394bd343
+2986	3055	1796388988699739024	bin/snow_tests	c92354b7aedc229c

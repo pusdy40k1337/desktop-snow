@@ -260,6 +260,14 @@ struct Engine::Impl {
   HWND resizeHwnd_ = nullptr;   // economy mode: real size change with LMB held
   HWND moveCand_ = nullptr;     // window inside GUI_INMOVESIZE (move or resize)
   int moveW_ = 0, moveH_ = 0;   // its GetWindowRect size last frame
+  // Clicks arrive on the app thread; the render thread consumes them via seq
+  // counters (OnSnowballMouse must never touch world/balls cross-thread).
+  std::atomic<uint32_t> clickDownSeq{0}, clickUpSeq{0};
+  std::atomic<int> clickDownX{0}, clickDownY{0}, clickUpX{0}, clickUpY{0};
+  uint32_t seenDownSeq_ = 0, seenUpSeq_ = 0;  // render thread only
+  HWND resizeClassHwnd_ = nullptr;
+  bool resizeExplorer_ = false;
+  double lastExplorerPresentAt_ = 0;
   HWND movingHwnd_ = nullptr;   // dragged without a size change: late 1:1 refresh
   RECT latePrevRaw_{};
   bool latePrevValid_ = false;
@@ -1099,6 +1107,17 @@ FrameTiming Engine::Impl::Pace() {
   }
   resizeHwnd_ = realResize ? mv : nullptr;
   windowResizing_ = realResize;
+  if (realResize) {
+    if (resizeClassHwnd_ != mv) {
+      wchar_t cls[64]{};
+      GetClassNameW(mv, cls, 64);
+      resizeExplorer_ = IsExplorerResizeClass(std::wstring(cls));
+      resizeClassHwnd_ = mv;
+    }
+  } else {
+    resizeClassHwnd_ = nullptr;
+    resizeExplorer_ = false;
+  }
   movingHwnd_ = (mv && sameWindow && !realResize) ? mv : nullptr;
   if (!movingHwnd_) latePrevValid_ = false;
   if (tracker) tracker->SetResizing(realResize);
@@ -2179,6 +2198,13 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   }
   if (!content && !ov.hadContent) return false;  // nothing changed on screen: skip the present
   ov.hadContent = content;
+  // Explorer's DirectUI repaints through GDI into DWM: present at most every
+  // 75 ms while its size is changing. Other apps keep every frame.
+  if (resizeExplorer_ && windowResizing_ &&
+      !ExplorerPresentDue(true, Now(), lastExplorerPresentAt_)) {
+    return false;
+  }
+  if (resizeExplorer_ && windowResizing_) lastExplorerPresentAt_ = Now();
   // Always sync interval 0: DWM composes this swap chain, so it can't tear, and
   // Pace() already times the frame. With interval 1 the frame-latency release
   // came one refresh after the frame's target, halving the frame rate (CI telemetry).
@@ -2243,12 +2269,21 @@ DWORD WINAPI Engine::Impl::HookThreadMain(LPVOID self) {
 // ---------------------------------------------------------------- popup menus
 
 void Engine::Impl::DeliverHookClick(UINT msg, LPARAM clickPos) {
+  // Runs on the app thread: only publish the event; the render thread applies it.
   POINT pt{hookX.load(), hookY.load()};
   if (clickPos != 0) {
     pt.x = GET_X_LPARAM(clickPos);
     pt.y = GET_Y_LPARAM(clickPos);
   }
-  OnSnowballMouse(msg, pt);
+  if (msg == WM_APP_SNOWBALL_DOWN) {
+    clickDownX.store(pt.x);
+    clickDownY.store(pt.y);
+    clickDownSeq.fetch_add(1);
+  } else if (msg == WM_APP_SNOWBALL_UP) {
+    clickUpX.store(pt.x);
+    clickUpY.store(pt.y);
+    clickUpSeq.fetch_add(1);
+  }
 }
 
 void Engine::Impl::ScanPopupMenus(double now) {
@@ -2290,10 +2325,8 @@ bool Engine::Impl::SnowballSurfaceAt(POINT pt, const Surface*& out, float& local
     if (lx < 0.f || lx > s->pile.width()) continue;
     const float h = s->pile.heightAt(std::clamp(lx, 0.f, s->pile.width()));
     if (h < 1.f) continue;
-    // Wide vertical band: thin snow still starts a ball reliably.
-    const float base = static_cast<float>(s->rect.top);
-    const float bandTop = base - std::max(h, 16.f * s->scale) - 6.f * s->scale;
-    if (static_cast<float>(pt.y) < bandTop || static_cast<float>(pt.y) > base + 8.f * s->scale) continue;
+    // Wide vertical band: thin snow still starts a ball reliably on every surface.
+    if (!SnowballClickInBand(static_cast<float>(pt.y), static_cast<float>(s->rect.top), h, s->scale)) continue;
     {
       out = s;
       localX = lx;
@@ -2695,6 +2728,26 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
 void Engine::Impl::UpdateSnowball(double now, float dt) {
   ballLastNow = now;
   if (dt <= 0.f) dt = 1.f / 60.f;
+  const uint32_t dseq = clickDownSeq.load();
+  if (dseq != seenDownSeq_) {
+    seenDownSeq_ = dseq;
+    OnSnowballMouse(WM_LBUTTONDOWN, POINT{clickDownX.load(), clickDownY.load()});
+  }
+  const uint32_t useq = clickUpSeq.load();
+  if (useq != seenUpSeq_) {
+    seenUpSeq_ = useq;
+    OnSnowballMouse(WM_LBUTTONUP, POINT{clickUpX.load(), clickUpY.load()});
+  }
+  // The hook owns the physical button: if the UP never arrived, release the drag.
+  if (!HookLeftButtonDown()) {
+    bool held = false;
+    for (const auto& b : balls) held = held || b.held;
+    if (held) {
+      POINT cp{};
+      GetCursorPos(&cp);
+      OnSnowballMouse(WM_LBUTTONUP, cp);
+    }
+  }
   POINT cp{};
   if (GetCursorPos(&cp)) {
     if (cursorSeen) {

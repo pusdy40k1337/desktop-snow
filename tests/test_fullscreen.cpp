@@ -560,3 +560,16 @@ TEST(moving_window_rect_uses_cached_inset_and_half_frame_lead) {
   // Visible frame = raw +/- inset, then +0.5 * (dx, dy) of the last frame.
   CHECK(late.left == 118 && late.top == 231 && late.right == 902 && late.bottom == 700);
 }
+
+TEST(explorer_only_present_pacing_keeps_other_windows_smooth) {
+  CHECK(IsExplorerResizeClass(L"CabinetWClass"));
+  CHECK(IsExplorerResizeClass(L"ExploreWClass"));
+  CHECK(!IsExplorerResizeClass(L"Chrome_WidgetWin_1"));
+  CHECK(!IsExplorerResizeClass(L"ConsoleWindowClass"));
+  // Explorer: one present per 75 ms.
+  CHECK(!ExplorerPresentDue(true, 1.00, 1.00));
+  CHECK(!ExplorerPresentDue(true, 1.074, 1.00));
+  CHECK(ExplorerPresentDue(true, 1.08, 1.00));
+  // Every other window: always due (60+ FPS).
+  CHECK(ExplorerPresentDue(false, 1.001, 1.00));
+}

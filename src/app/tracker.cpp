@@ -38,6 +38,9 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
   if (style & WS_CHILD) return false;
   std::string cls = WindowClass(hwnd);
   bool taskbar = cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
+  // Desktop wallpaper hosts are not windows for snow purposes: they would sit
+  // under the taskbar and swallow its clicks.
+  if (!taskbar && (cls == "Progman" || cls == "WorkerW")) return false;
   if (!taskbar && IsShellPopupClass(cls)) return false;
   // Floating tool windows without a title (shell previews, helper popups) must
   // never host snow: hovering taskbar icons used to tear the taskbar drift.

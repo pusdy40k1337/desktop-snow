@@ -920,6 +920,34 @@ CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o: ../tests/test_fullscreen.
   /usr/include/c++/11/bits/unordered_map.h \
   /usr/include/c++/11/bits/erase_if.h \
   /usr/include/c++/11/pstl/execution_defs.h \
+  /usr/include/c++/11/atomic \
+  /usr/include/c++/11/bits/atomic_base.h \
+  /usr/include/c++/11/bits/atomic_lockfree_defines.h \
+  /usr/include/c++/11/bits/atomic_wait.h \
+  /usr/include/c++/11/climits \
+  /usr/lib/gcc/x86_64-linux-gnu/11/include/limits.h \
+  /usr/lib/gcc/x86_64-linux-gnu/11/include/syslimits.h \
+  /usr/include/limits.h \
+  /usr/include/x86_64-linux-gnu/bits/posix1_lim.h \
+  /usr/include/x86_64-linux-gnu/bits/local_lim.h \
+  /usr/include/linux/limits.h \
+  /usr/include/x86_64-linux-gnu/bits/posix2_lim.h \
+  /usr/include/x86_64-linux-gnu/bits/xopen_lim.h \
+  /usr/include/x86_64-linux-gnu/bits/uio_lim.h \
+  /usr/include/unistd.h \
+  /usr/include/x86_64-linux-gnu/bits/posix_opt.h \
+  /usr/include/x86_64-linux-gnu/bits/environments.h \
+  /usr/include/x86_64-linux-gnu/bits/confname.h \
+  /usr/include/x86_64-linux-gnu/bits/getopt_posix.h \
+  /usr/include/x86_64-linux-gnu/bits/getopt_core.h \
+  /usr/include/x86_64-linux-gnu/bits/unistd_ext.h \
+  /usr/include/linux/close_range.h \
+  /usr/include/syscall.h \
+  /usr/include/x86_64-linux-gnu/sys/syscall.h \
+  /usr/include/x86_64-linux-gnu/asm/unistd.h \
+  /usr/include/x86_64-linux-gnu/asm/unistd_64.h \
+  /usr/include/x86_64-linux-gnu/bits/syscall.h \
+  /usr/include/c++/11/bits/std_mutex.h \
   /usr/include/c++/11/cmath \
   /usr/include/math.h \
   /usr/include/x86_64-linux-gnu/bits/math-vector.h \
@@ -2983,8 +3011,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/istream:
 
-/usr/include/c++/11/sstream:
-
 /usr/include/c++/11/bits/quoted_string.h:
 
 /usr/include/c++/11/bits/ostream.tcc:
@@ -3011,6 +3037,40 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/cwctype:
 
+/usr/include/c++/11/bits/parse_numbers.h:
+
+/usr/include/c++/11/ctime:
+
+/usr/include/c++/11/ratio:
+
+/usr/include/c++/11/filesystem:
+
+../src/core/pacing.h:
+
+/usr/include/x86_64-linux-gnu/bits/wctype-wchar.h:
+
+../src/core/fullscreen.h:
+
+/usr/include/x86_64-linux-gnu/bits/syscall.h:
+
+/usr/include/c++/11/sstream:
+
+/usr/include/x86_64-linux-gnu/asm/unistd_64.h:
+
+/usr/include/x86_64-linux-gnu/sys/syscall.h:
+
+/usr/include/linux/close_range.h:
+
+/usr/include/x86_64-linux-gnu/bits/unistd_ext.h:
+
+/usr/include/x86_64-linux-gnu/bits/getopt_core.h:
+
+/usr/include/x86_64-linux-gnu/bits/confname.h:
+
+/usr/include/x86_64-linux-gnu/bits/xopen_lim.h:
+
+/usr/include/x86_64-linux-gnu/bits/posix2_lim.h:
+
 /usr/include/x86_64-linux-gnu/bits/cpu-set.h:
 
 /usr/include/wctype.h:
@@ -3020,10 +3080,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/pthread.h:
 
 /usr/include/x86_64-linux-gnu/c++/11/bits/gthr-default.h:
-
-/usr/include/c++/11/bits/shared_ptr_base.h:
-
-/usr/include/c++/11/bits/basic_string.h:
 
 /usr/include/x86_64-linux-gnu/bits/endian.h:
 
@@ -3060,6 +3116,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/cstdlib:
 
 /usr/include/c++/11/bits/stl_iterator_base_types.h:
+
+/usr/include/c++/11/bits/std_mutex.h:
 
 /usr/include/c++/11/tr1/poly_laguerre.tcc:
 
@@ -3113,6 +3171,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/iomanip:
 
+/usr/include/x86_64-linux-gnu/asm/unistd.h:
+
 /usr/include/c++/11/cctype:
 
 /usr/include/c++/11/unordered_map:
@@ -3135,6 +3195,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/lib/gcc/x86_64-linux-gnu/11/include/stdint.h:
 
+/usr/include/unistd.h:
+
 /usr/include/c++/11/bits/stl_algobase.h:
 
 /usr/include/c++/11/cwchar:
@@ -3149,9 +3211,9 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/bits/stl_iterator.h:
 
-/usr/include/c++/11/bits/sstream.tcc:
+/usr/include/c++/11/bits/fs_path.h:
 
-/usr/include/c++/11/new:
+/usr/include/x86_64-linux-gnu/bits/stdlib-float.h:
 
 /usr/include/x86_64-linux-gnu/bits/uintn-identity.h:
 
@@ -3168,12 +3230,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/streambuf:
 
 /usr/include/x86_64-linux-gnu/bits/time64.h:
-
-/usr/include/x86_64-linux-gnu/bits/wctype-wchar.h:
-
-../src/core/fullscreen.h:
-
-/usr/include/c++/11/ctime:
 
 /usr/include/c++/11/iosfwd:
 
@@ -3219,6 +3275,10 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/bits/sched.h:
 
+/usr/include/c++/11/locale:
+
+/usr/include/ctype.h:
+
 /usr/include/c++/11/bits/stream_iterator.h:
 
 /usr/include/c++/11/bits/cpp_type_traits.h:
@@ -3226,6 +3286,10 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/bits/stl_iterator_base_funcs.h:
 
 /usr/include/x86_64-linux-gnu/bits/atomic_wide_counter.h:
+
+/usr/include/c++/11/chrono:
+
+/usr/include/x86_64-linux-gnu/bits/wordsize.h:
 
 /usr/include/c++/11/bits/algorithmfwd.h:
 
@@ -3241,10 +3305,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/c++/11/bits/cpu_defines.h:
 
-/usr/include/c++/11/debug/debug.h:
-
-/usr/include/features-time64.h:
-
 /usr/include/c++/11/cstdint:
 
 /usr/include/x86_64-linux-gnu/bits/waitstatus.h:
@@ -3259,13 +3319,13 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/c++/11/bits/gthr.h:
 
-/usr/include/x86_64-linux-gnu/bits/stdlib-float.h:
-
-/usr/include/c++/11/bits/fs_path.h:
+/usr/include/x86_64-linux-gnu/bits/environments.h:
 
 /usr/include/x86_64-linux-gnu/c++/11/bits/os_defines.h:
 
 /usr/include/c++/11/bits/exception_defines.h:
+
+/usr/include/c++/11/atomic:
 
 /usr/include/x86_64-linux-gnu/bits/libc-header-start.h:
 
@@ -3275,9 +3335,13 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/tuple:
 
+/usr/include/syscall.h:
+
 /usr/include/c++/11/bits/stl_tree.h:
 
 /usr/include/x86_64-linux-gnu/bits/types/time_t.h:
+
+/usr/include/x86_64-linux-gnu/bits/uio_lim.h:
 
 /usr/include/c++/11/string:
 
@@ -3293,11 +3357,21 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/ext/numeric_traits.h:
 
+/usr/include/c++/11/bits/atomic_base.h:
+
 /usr/include/c++/11/bits/iterator_concepts.h:
 
 ../src/core/ui_strings.h:
 
+/usr/include/x86_64-linux-gnu/bits/posix_opt.h:
+
 /usr/include/c++/11/bits/ranges_algobase.h:
+
+/usr/include/c++/11/bits/shared_ptr_base.h:
+
+/usr/include/c++/11/bits/basic_string.h:
+
+/usr/include/linux/limits.h:
 
 /usr/include/x86_64-linux-gnu/bits/types/sigset_t.h:
 
@@ -3311,6 +3385,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/x86_64-linux-gnu/bits/wchar.h:
 
+/usr/include/x86_64-linux-gnu/bits/local_lim.h:
+
 /usr/include/c++/11/bits/locale_facets.h:
 
 /usr/include/c++/11/bits/exception.h:
@@ -3319,6 +3395,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/bits/predefined_ops.h:
 
+/usr/include/c++/11/bits/atomic_wait.h:
+
 /usr/include/x86_64-linux-gnu/bits/types/struct_itimerspec.h:
 
 /usr/include/x86_64-linux-gnu/bits/stdio_lim.h:
@@ -3326,6 +3404,8 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/x86_64-linux-gnu/bits/timex.h:
 
 /usr/include/c++/11/bits/invoke.h:
+
+/usr/include/x86_64-linux-gnu/bits/getopt_posix.h:
 
 /usr/include/time.h:
 
@@ -3336,10 +3416,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/functional:
 
 /usr/include/linux/errno.h:
-
-/usr/include/ctype.h:
-
-/usr/include/c++/11/locale:
 
 /usr/include/x86_64-linux-gnu/c++/11/bits/atomic_word.h:
 
@@ -3370,10 +3446,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 /usr/include/c++/11/bits/exception_ptr.h:
 
 /usr/include/c++/11/cstdio:
-
-/usr/include/x86_64-linux-gnu/bits/wordsize.h:
-
-/usr/include/c++/11/chrono:
 
 /usr/include/stdio.h:
 
@@ -3407,9 +3479,21 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/bits/stl_vector.h:
 
+/usr/include/c++/11/bits/fs_fwd.h:
+
+/usr/include/x86_64-linux-gnu/bits/types/clockid_t.h:
+
+/usr/include/x86_64-linux-gnu/bits/types/struct___jmp_buf_tag.h:
+
+/usr/include/c++/11/bits/stl_bvector.h:
+
 /usr/include/c++/11/bits/vector.tcc:
 
-/usr/include/c++/11/bits/stl_relops.h:
+/usr/include/c++/11/debug/debug.h:
+
+/usr/include/features-time64.h:
+
+/usr/lib/gcc/x86_64-linux-gnu/11/include/syslimits.h:
 
 /usr/include/c++/11/bits/range_access.h:
 
@@ -3471,9 +3555,17 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/tr1/bessel_function.tcc:
 
+/usr/include/c++/11/bits/atomic_lockfree_defines.h:
+
 /usr/include/c++/11/bits/ranges_util.h:
 
 /usr/include/c++/11/limits:
+
+/usr/include/c++/11/bits/sstream.tcc:
+
+/usr/include/c++/11/new:
+
+/usr/include/c++/11/climits:
 
 /usr/include/c++/11/bits/uses_allocator.h:
 
@@ -3527,8 +3619,6 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 /usr/include/c++/11/bits/specfun.h:
 
-/usr/include/c++/11/filesystem:
-
 ../src/harness/sweeps.h:
 
 /usr/include/c++/11/array:
@@ -3557,20 +3647,14 @@ CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: ../tests/test_world.cpp \
 
 ../tests/test.h:
 
-/usr/include/c++/11/ratio:
-
 /usr/include/x86_64-linux-gnu/bits/pthreadtypes.h:
 
 ../src/core/geom.h:
 
-../src/core/pacing.h:
+/usr/lib/gcc/x86_64-linux-gnu/11/include/limits.h:
 
-/usr/include/x86_64-linux-gnu/bits/types/clockid_t.h:
+/usr/include/c++/11/bits/stl_relops.h:
 
-/usr/include/x86_64-linux-gnu/bits/types/struct___jmp_buf_tag.h:
+/usr/include/limits.h:
 
-/usr/include/c++/11/bits/stl_bvector.h:
-
-/usr/include/c++/11/bits/fs_fwd.h:
-
-/usr/include/c++/11/bits/parse_numbers.h:
+/usr/include/x86_64-linux-gnu/bits/posix1_lim.h:

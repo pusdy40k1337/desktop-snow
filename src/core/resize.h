@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <string>
 
 #include "geom.h"
 
@@ -82,6 +83,18 @@ inline RectI LeadRect(RectI current, RectI previous, float lead = 0.5f) {
 
 inline RectI LateVisibleRect(RectI raw, ShadowInset inset, RectI previousRaw) {
   return LeadRect(ApplyShadowInset(raw, inset), ApplyShadowInset(previousRaw, inset));
+}
+
+// Only Explorer's DirectUI windows need the DWM present to be slowed down; every
+// other app keeps 60+ FPS while resizing.
+inline bool IsExplorerResizeClass(const std::wstring& cls) {
+  return cls == L"CabinetWClass" || cls == L"ExploreWClass";
+}
+
+// At most one presented overlay frame per 75 ms while Explorer is resized.
+constexpr double kExplorerResizePresentInterval = 0.075;
+inline bool ExplorerPresentDue(bool explorerResizing, double now, double lastPresent) {
+  return !explorerResizing || now - lastPresent >= kExplorerResizePresentInterval;
 }
 
 }  // namespace snow

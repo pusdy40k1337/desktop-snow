@@ -347,3 +347,20 @@ TEST(grab_hitbox_is_the_ball_plus_two_pixels) {
   CHECK(BallOutsideEdge(401.f, 100.f, 400.f));
   CHECK(!BallOutsideEdge(250.f, 100.f, 400.f));
 }
+
+TEST(sculpting_click_band_covers_taskbar_and_window_edges) {
+  // Thin snow on a taskbar: -max(h,16)-8 .. +12 around the edge.
+  CHECK(SnowballClickInBand(100.f, 100.f, 3.f, 1.f));    // at the edge
+  CHECK(SnowballClickInBand(100.f - 20.f, 100.f, 3.f, 1.f));
+  CHECK(SnowballClickInBand(100.f + 11.f, 100.f, 3.f, 1.f));
+  CHECK(!SnowballClickInBand(100.f + 13.f, 100.f, 3.f, 1.f));
+  CHECK(!SnowballClickInBand(100.f - 25.f, 100.f, 3.f, 1.f));
+  // The same band works on a window top edge with thick snow.
+  CHECK(SnowballClickInBand(300.f, 300.f, 30.f, 1.f));
+  CHECK(SnowballClickInBand(300.f - 35.f, 300.f, 30.f, 1.f));
+  CHECK(!SnowballClickInBand(300.f - 40.f, 300.f, 30.f, 1.f));
+  // DPI scale widens the band proportionally.
+  CHECK(SnowballClickInBand(100.f - 20.f, 100.f, 3.f, 2.f));
+  CHECK(SnowballClickInBand(100.f - 45.f, 100.f, 3.f, 2.f));
+  CHECK(!SnowballClickInBand(100.f - 50.f, 100.f, 3.f, 2.f));
+}

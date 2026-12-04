@@ -413,6 +413,13 @@ inline float AvoidCraterDepositX(float x, float craterCenterX, float craterRadiu
   return craterCenterX + (d >= 0.f ? 1.f : -1.f) * craterRadius * 1.2f;
 }
 
+// Any snow surface (taskbar or a window top edge) accepts a sculpting click in
+// this band around its top edge; thin snow still starts a ball.
+inline bool SnowballClickInBand(float clickY, float surfaceTop, float snowHeight, float scale) {
+  const float bandTop = surfaceTop - std::max(snowHeight, 16.f * scale) - 8.f * scale;
+  return clickY >= bandTop && clickY <= surfaceTop + 12.f * scale;
+}
+
 // Click grab: the visual ball plus a 2 px tolerance, nothing more.
 inline bool BallOutsideEdge(float centerX, float left, float right) { return centerX < left || centerX > right; }
 
