@@ -1261,9 +1261,8 @@ void Engine::Impl::RefreshMovingRect() {
     }
   }
   const RectI curRaw(raw.left, raw.top, raw.right, raw.bottom);
-  const RectI late = latePrevValid_ ? LateVisibleRect(curRaw, ins, RectI(latePrevRaw_.left, latePrevRaw_.top,
-                                                                        latePrevRaw_.right, latePrevRaw_.bottom))
-                                    : ApplyShadowInset(curRaw, ins);
+  const RectI late = LateVisibleRect(curRaw, ins,
+                                     RectI(latePrevRaw_.left, latePrevRaw_.top, latePrevRaw_.right, latePrevRaw_.bottom));
   latePrevRaw_ = raw;
   latePrevValid_ = true;
   const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(movingHwnd_));
@@ -1533,6 +1532,12 @@ void Engine::Impl::UpdateDecor(double now) {
     over = TowerPressAt(cp) || BallUnder(cp) != nullptr || SnowballSurfaceAt(cp, hs, lx);
     for (const auto& b : balls)
       if (b.held) over = true;
+    // Hard stop: a click inside the taskbar body always belongs to the system.
+    for (const auto& sfc : world.surfaces())
+      if (sfc.second.isTaskbar && static_cast<float>(cp.y) > static_cast<float>(sfc.second.rect.top) + 1.f) {
+        over = false;
+        break;
+      }
   }
   hookSwallow.store(over);
 }
@@ -2187,10 +2192,9 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   // Always sync interval 0: DWM composes this swap chain, so it can't tear, and
   // Pace() already times the frame. With interval 1 the frame-latency release
   // came one refresh after the frame's target, halving the frame rate (CI telemetry).
-  hr = ov.swap->Present(0, DXGI_PRESENT_DO_NOT_WAIT);
-  if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-    hr = ov.swap->Present(0, 0);  // fallback: never sleep, just hand it to DWM
-  }
+  // Present on the DWM composition tick: one overlay frame per VSync, so the
+  // snow lands in the same frame as the moving window and never floods DWM.
+  hr = ov.swap->Present(1, 0);
   if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
     Log("engine: device lost on present (0x%08lx)", static_cast<unsigned long>(hr));
     deviceLost = true;
@@ -2304,8 +2308,12 @@ bool Engine::Impl::SnowballSurfaceAt(POINT pt, const Surface*& out, float& local
     if (lx < 0.f || lx > s->pile.width()) continue;
     const float h = s->pile.heightAt(std::clamp(lx, 0.f, s->pile.width()));
     if (h < 1.f) continue;
-    // Wide vertical band: thin snow still starts a ball reliably on every surface.
-    if (!SnowballClickInBand(static_cast<float>(pt.y), static_cast<float>(s->rect.top), h, s->scale)) continue;
+    if (s->isTaskbar) {
+      // Never eat clicks on the taskbar body/icons: only real snow above the bar.
+      if (!TaskbarSculptClickAllowed(static_cast<float>(pt.y), static_cast<float>(s->rect.top), h)) continue;
+    } else if (!SnowballClickInBand(static_cast<float>(pt.y), static_cast<float>(s->rect.top), h, s->scale)) {
+      continue;
+    }
     {
       out = s;
       localX = lx;

@@ -420,6 +420,12 @@ inline bool SnowballClickInBand(float clickY, float surfaceTop, float snowHeight
   return clickY >= bandTop && clickY <= surfaceTop + 12.f * scale;
 }
 
+// Taskbar clicks are only captured on real snow above the bar: never on the
+// buttons/icons inside it and never on a cleaned strip.
+inline bool TaskbarSculptClickAllowed(float clickY, float taskbarTop, float snowHeight) {
+  return snowHeight >= 2.f && clickY <= taskbarTop + 1.f && clickY >= taskbarTop - snowHeight - 4.f;
+}
+
 // Click grab: the visual ball plus a 2 px tolerance, nothing more.
 inline bool BallOutsideEdge(float centerX, float left, float right) { return centerX < left || centerX > right; }
 

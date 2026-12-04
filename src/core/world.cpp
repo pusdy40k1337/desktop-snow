@@ -216,7 +216,7 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     };
     // While the user drags an edge the heightmap is trimmed in 5 px steps (the
     // cached path is stretched between steps); outside a drag changes apply at once.
-    const bool stepReached = !w.moveSize || std::fabs(delta) >= 5.f;
+    const bool stepReached = !w.moveSize || std::fabs(delta) >= 4.f;
     bool resizedNow = false;
     if (widthChanged && stepReached) {
       doResize();

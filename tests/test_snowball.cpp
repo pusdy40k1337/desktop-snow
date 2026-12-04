@@ -364,3 +364,17 @@ TEST(sculpting_click_band_covers_taskbar_and_window_edges) {
   CHECK(SnowballClickInBand(100.f - 45.f, 100.f, 3.f, 2.f));
   CHECK(!SnowballClickInBand(100.f - 50.f, 100.f, 3.f, 2.f));
 }
+
+TEST(taskbar_clicks_never_eat_icons_or_empty_snow) {
+  // Body of the taskbar / icons: never captured.
+  CHECK(!TaskbarSculptClickAllowed(101.5f, 100.f, 20.f));
+  CHECK(!TaskbarSculptClickAllowed(120.f, 100.f, 20.f));
+  // At the edge or on the snow above it: captured.
+  CHECK(TaskbarSculptClickAllowed(100.f, 100.f, 20.f));
+  CHECK(TaskbarSculptClickAllowed(85.f, 100.f, 20.f));
+  // No real snow: not captured at all.
+  CHECK(!TaskbarSculptClickAllowed(99.f, 100.f, 1.9f));
+  CHECK(!TaskbarSculptClickAllowed(99.f, 100.f, 0.f));
+  // Below the drift's bottom: not captured.
+  CHECK(!TaskbarSculptClickAllowed(75.f, 100.f, 20.f));
+}

@@ -68,21 +68,18 @@ inline bool HoldUsesHookFlag(bool hookDown) { return hookDown; }
 
 
 
-// Moving window: GetWindowRect + cached shadow inset, read right before drawing,
-// plus one full frame of motion (clamped) to compensate DWM's composition lag.
-inline RectI LeadRect(RectI current, RectI previous, int maxLead = 60) {
-  const int dx = std::clamp(current.left - previous.left, -maxLead, maxLead);
-  const int dy = std::clamp(current.top - previous.top, -maxLead, maxLead);
-  return RectI(current.left + dx, current.top + dy, current.right + dx, current.bottom + dy);
-}
+
 
 // While a window is inside a move/resize loop the engine must not touch DWM:
 // GetWindowRect + cached inset is the only source for the active window, cached
 // frames for the rest.
 inline bool DwmReadAllowed(bool inMoveResizeLoop) { return !inMoveResizeLoop; }
 
+// No lead, no rounding games: the exact visible frame from the latest
+// GetWindowRect plus the inset measured while the window was at rest.
 inline RectI LateVisibleRect(RectI raw, ShadowInset inset, RectI previousRaw) {
-  return LeadRect(ApplyShadowInset(raw, inset), ApplyShadowInset(previousRaw, inset));
+  (void)previousRaw;
+  return ApplyShadowInset(raw, inset);
 }
 
 }  // namespace snow

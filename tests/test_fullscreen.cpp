@@ -558,19 +558,15 @@ TEST(moving_window_rect_uses_cached_inset_and_half_frame_lead) {
   const RectI prev(80, 200, 880, 700);
   const ShadowInset ins(8, 31, 8, 0);
   const RectI late = LateVisibleRect(raw, ins, prev);
-  // Visible frame = raw +/- inset, then one full frame of (dx, dy).
-  CHECK(late.left == 128 && late.top == 231 && late.right == 912 && late.bottom == 700);
+  // Visible frame = raw +/- inset only: no lead, no over-shoot.
+  CHECK(late.left == 108 && late.top == 231 && late.right == 892 && late.bottom == 700);
 }
 
-TEST(moving_window_lead_is_one_frame_clamped_and_returns_to_rest) {
-  const RectI prev(100, 200, 900, 700);
-  // One full frame of motion.
-  const RectI moved = LeadRect(RectI(120, 230, 920, 730), prev);
-  CHECK(moved.left == 140 && moved.top == 260 && moved.right == 940 && moved.bottom == 760);
-  // Clamped to +/-60 px even on a huge jump.
-  const RectI jump = LeadRect(RectI(1000, 200, 1800, 700), prev);
-  CHECK(jump.left == 1060 && jump.top == 200);
-  // Stopped: exact position, no lead, no bounce.
-  const RectI still = LeadRect(prev, prev);
-  CHECK(still.left == 100 && still.top == 200 && still.right == 900 && still.bottom == 700);
+TEST(moving_window_has_no_lead_only_cached_inset) {
+  const RectI raw(100, 200, 900, 700);
+  const RectI prev(80, 200, 880, 700);  // moved 20 px since the previous frame
+  const ShadowInset ins(8, 31, 8, 0);
+  const RectI late = LateVisibleRect(raw, ins, prev);
+  // Exact GetWindowRect + inset, no forward jump.
+  CHECK(late.left == 108 && late.top == 231 && late.right == 892 && late.bottom == 700);
 }
