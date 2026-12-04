@@ -1670,6 +1670,10 @@ int App::Run(const LaunchOptions& opts) {
   ChangeWindowMessageFilterEx(hwnd_, taskbarCreatedMsg_, MSGFLT_ALLOW, nullptr);
 
   LoadState();
+  if (opts_.noPause) {
+    state_.settings.pauseFullscreen = false;
+    state_.settings.pauseMaximized = false;
+  }
   RefreshSystemState();
   if (!opts_.harness) InitSettingsWindow();
   tracker_.Start(hwnd_);

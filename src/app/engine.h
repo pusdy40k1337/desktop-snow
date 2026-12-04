@@ -20,6 +20,7 @@ struct LaunchOptions {
   bool console = false;
   bool debug = false;         // force the debug overlay on
   bool noPersist = false;
+  bool noPause = false;       // --no-pause: ignore fullscreen/maximized pauses (tests)
   std::wstring telemetryPath; // per-frame CSV (window vs pile)
   std::wstring frameTracePath; // per-frame CSV: frame, t_sample_ms (for integration FPS)
   std::wstring logPath;       // --log: append the log here instead of %LOCALAPPDATA%\DesktopSnow\logs
