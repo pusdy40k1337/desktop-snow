@@ -917,10 +917,11 @@ class Overlay {
   // fullscreen handling apply. Same instance name, so the same quit event works.
   bool LaunchPlain(const fs::path& exe, const fs::path& log, HANDLE job, std::string* err,
                    const fs::path& trace = fs::path(), const std::wstring& instance = L"harness",
-                   bool noPause = false) {
+                   bool noPause = false, const fs::path& telemetry = fs::path()) {
     std::wstring args = L" --instance " + instance + L" --no-persist --log " + QuoteArg(log.native());
     if (noPause) args += L" --no-pause";
     if (!trace.empty()) args += L" --trace-frames " + QuoteArg(trace.native());
+    if (!telemetry.empty()) args += L" --telemetry " + QuoteArg(telemetry.native());
     return Start(exe, args, job, err);
   }
 
@@ -2223,6 +2224,27 @@ double FpsInRange(const fs::path& trace, double startSec, double endSec) {
   return span > 0.01 ? static_cast<double>(times.size() - 1) / span : 0.0;
 }
 
+double AvgCostMs(const fs::path& telemetry) {
+  std::ifstream in(telemetry);
+  std::string line;
+  std::getline(in, line);
+  double sum = 0;
+  int n = 0;
+  while (std::getline(in, line)) {
+    const size_t comma = line.find_last_of(',');
+    if (comma == std::string::npos) continue;
+    try {
+      const double c = std::stod(line.substr(comma + 1));
+      if (c > 0 && c < 1000) {
+        sum += c;
+        ++n;
+      }
+    } catch (...) {
+    }
+  }
+  return n ? sum / n : 0.0;
+}
+
 double P95Ms(const fs::path& trace, double startSec, double endSec) {
   std::ifstream in(trace);
   std::string line;
@@ -2314,12 +2336,13 @@ bool RunIntegration(const Options& opt) {
 
   const fs::path log = out / L"overlay-integration.log";
   const fs::path trace = out / L"frames.csv";
+  const fs::path telemetry = out / L"telemetry.csv";
   std::error_code rmEc;
   fs::remove(log, rmEc);
   fs::remove(trace, rmEc);
   Overlay ov;
   std::string err;
-  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", true);
+  r.overlayStarted = ov.LaunchPlain(exe, log, job, &err, trace, L"integration", true, telemetry);
   if (!r.overlayStarted) {
     Printf("ERROR: cannot launch the overlay: {}\n", err);
     Print("Integration: FAIL\n");
