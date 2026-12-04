@@ -2274,6 +2274,8 @@ bool RunIntegration(const Options& opt) {
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
     ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    BringWindowToTop(wnd);
+    SetForegroundWindow(wnd);
     UpdateWindow(wnd);
   });
   r.windowCreated = wnd != nullptr;
@@ -2312,11 +2314,19 @@ bool RunIntegration(const Options& opt) {
     }
   }
   if (!ready) {
-    Printf("ERROR: overlay did not render (exited={}, stats={})\n", ov.Exited() ? "yes" : "no",
-           sv.Open(statsName) ? "open" : "missing");
+    const snow::SharedStats st = sv.Read();
+    Printf("ERROR: overlay did not render (exited={}, stats={}, overlays={}, shown={}, frames={}, presents={}, hiddenWaits={})\n",
+           ov.Exited() ? "yes" : "no", sv.Open(statsName) ? "open" : "missing", st.overlays,
+           st.overlays > 0 ? st.overlay[0].shown : -1, static_cast<long long>(st.frames),
+           static_cast<long long>(st.presents), static_cast<long long>(st.hiddenWaits));
     std::ifstream in(log);
     std::string l;
-    while (std::getline(in, l)) Printf("  overlay: {}\n", l);
+    int lines = 0;
+    while (std::getline(in, l)) {
+      Printf("  overlay: {}\n", l);
+      ++lines;
+    }
+    Printf("  overlay log lines: {} (path {})\n", lines, PathUtf8(log));
     Print("Integration: FAIL\n");
     return false;
   }
