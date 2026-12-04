@@ -2314,6 +2314,8 @@ bool RunIntegration(const Options& opt) {
     }
   }
   if (!ready) {
+    ov.Stop(iquit, kQuitTimeoutMs);
+    SleepMs(300);
     const snow::SharedStats st = sv.Read();
     Printf("ERROR: overlay did not render (exited={}, stats={}, overlays={}, shown={}, frames={}, presents={}, hiddenWaits={})\n",
            ov.Exited() ? "yes" : "no", sv.Open(statsName) ? "open" : "missing", st.overlays,
