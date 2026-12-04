@@ -2318,7 +2318,7 @@ bool RunIntegration(const Options& opt) {
     // no snow pile of its own. The resize/move gate measures the overlay itself;
     // the drift invariant is exercised separately with the real window rectangles.
     wnd = CreateWindowExW(WS_EX_TOOLWINDOW, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
-                          WS_POPUP | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
+                          WS_POPUP, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
     // Dozens of WS_CHILD controls, like Explorer's DirectUI/ribbon/tree views.
@@ -2329,7 +2329,6 @@ bool RunIntegration(const Options& opt) {
                       16 + (i % 4) * (cw + 8), 40 + (i / 4) * (ch + 10), cw, ch, wnd,
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
-    UpdateWindow(wnd);
   });
   r.windowCreated = wnd != nullptr;
   if (!r.windowCreated) {
@@ -2391,6 +2390,11 @@ bool RunIntegration(const Options& opt) {
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
+  wt.Invoke([&] {
+    ShowWindow(wnd, SW_SHOWNOACTIVATE);
+    UpdateWindow(wnd);
+  });
+  SleepMs(2500);  // tracker sees the window before the resize loop
 
   // Pile invariant model fed with the real window rectangles while it is resized.
   snow::PileParams pp;
