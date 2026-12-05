@@ -1932,6 +1932,43 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   return true;
 }
 
+namespace {
+
+// One exact 2D exclusion geometry: `area` minus every visible window body.
+// Used for guests, background decorations, falling flakes and airborne chunks.
+ComPtr<ID2D1PathGeometry> BuildExcludeMask(ID2D1Factory* factory, const RectI& area,
+                                           const std::vector<RectI>& holes) {
+  if (!factory || area.empty()) return nullptr;
+  ComPtr<ID2D1PathGeometry> mask;
+  if (FAILED(factory->CreatePathGeometry(&mask))) return nullptr;
+  ComPtr<ID2D1GeometrySink> sink;
+  if (FAILED(mask->Open(&sink))) return nullptr;
+  sink->BeginFigure(D2D1::Point2F(static_cast<float>(area.left), static_cast<float>(area.top)),
+                    D2D1_FIGURE_BEGIN_FILLED);
+  sink->AddLine(D2D1::Point2F(static_cast<float>(area.right), static_cast<float>(area.top)));
+  sink->AddLine(D2D1::Point2F(static_cast<float>(area.right), static_cast<float>(area.bottom)));
+  sink->AddLine(D2D1::Point2F(static_cast<float>(area.left), static_cast<float>(area.bottom)));
+  sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+  sink->Close();
+  for (const RectI& r : holes) {
+    ComPtr<ID2D1RectangleGeometry> rg;
+    factory->CreateRectangleGeometry(
+        D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right),
+                    static_cast<float>(r.bottom)),
+        &rg);
+    ComPtr<ID2D1PathGeometry> next;
+    if (!rg || FAILED(factory->CreatePathGeometry(&next))) continue;
+    ComPtr<ID2D1GeometrySink> nextSink;
+    if (FAILED(next->Open(&nextSink))) continue;
+    if (FAILED(mask->CombineWithGeometry(rg.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, nextSink.Get()))) continue;
+    nextSink->Close();
+    mask.Attach(next.Detach());
+  }
+  return mask;
+}
+
+}  // namespace
+
 bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
@@ -1968,7 +2005,22 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
     f.night = c.settings.extras.dayNightTint ? c.night : 0.f;
     f.dpiScale = ov.scale;
     double now = ft.target;
-    // Desktop level: trees and snowmen without a window.
+    std::vector<RectI> windowBodies;
+    windowBodies.reserve(inputs.size());
+    for (const WindowInput& w : inputs)
+      if (!w.isTaskbar) windowBodies.push_back(w.rect);
+    // Exact 2D window bodies from DWMWA_EXTENDED_FRAME_BOUNDS (WindowInput::rect).
+    ComPtr<ID2D1PathGeometry> desktopMask = BuildExcludeMask(d2dFactory, ov.rect, windowBodies);
+    auto pushDesktopMask = [&]() {
+      if (!desktopMask) return false;
+      dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), desktopMask.Get(),
+                                          D2D1_ANTIALIAS_MODE_ALIASED),
+                    nullptr);
+      return true;
+    };
+    const bool desktopMasked = pushDesktopMask();
+    // Desktop level: trees and snowmen without a window. The common mask hides
+    // every background object behind open window rectangles.
     for (const auto& t : d.trees) {
       for (const auto& it : layoutLocal) {
         if (!it.tree || it.id != t.id) continue;
@@ -2049,6 +2101,31 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
         content = true;
       }
     };
+    auto drawBall = [&](const Ball& b) {
+      Vec2 p = BallPos(b, true);
+      if (b.hitT0 >= 0 && b.squashT0 < 0) {
+        const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
+        if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
+      }
+      const float x = p.x, y = p.y;
+      const float extent = b.radius * 1.5f;  // include the impact squash across monitor seams
+      if (x + extent <= ov.rect.left || x - extent >= ov.rect.right ||
+          y + extent <= ov.rect.top || y - extent >= ov.rect.bottom) return;
+      if (b.squashT0 >= 0) {
+        const BallSquash sq = BallSquashScale(static_cast<float>(ft.target - b.squashT0));
+        decorR.DrawSnowballSquash(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin, sq.sx, sq.sy);
+        content = true;
+      } else if (b.radius > 0.5f) {
+        decorR.DrawSnowball(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin);
+        content = true;
+      }
+    };
+    // Balls belong to their host surface: drawn together with its pile, so any
+    // window above the host erases them in the z-order loop.
+    auto drawBallsOn = [&](uint64_t surfaceId) {
+      for (const auto& b : balls)
+        if (b.surface == surfaceId && !b.falling && !b.held) drawBall(b);
+    };
     drawSnowmenOn(0);
     // The taskbar's pile (and snowmen standing on the taskbar) belongs to the
     // desktop level: windows drawn below clear it where they are, so it never
@@ -2061,6 +2138,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
           if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
         }
         drawSnowmenOn(w.id);
+        drawBallsOn(w.id);
       };
       std::vector<RectI> holes;
       for (const RectI& m : menuRects) {
@@ -2093,6 +2171,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       dc->SetTransform(base);
     }
+    if (desktopMasked) dc->PopLayer();
     ReadDrawFrames(ft, previousDrag);
     // Windows from the bottom of the z-order up: each window hides what is
     // beneath it (that is how piles get clipped by windows in front).
@@ -2104,6 +2183,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
           if (s->active && DrawPile(*s, w.rect, ov.rect, base)) content = true;
         }
         drawSnowmenOn(w.id);
+        drawBallsOn(w.id);
       }
       }
     // Sparkles: small four-point glints fading in and out on pile tops.
@@ -2119,8 +2199,13 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s, s * 0.18f), br);
       content = true;
     }
-    if (DrawParticles(ov)) content = true;
+    {
+      const bool masked = pushDesktopMask();
+      if (DrawParticles(ov)) content = true;
+      if (masked) dc->PopLayer();
+    }
     int idx = static_cast<int>(&ov - overlays.data());
+    const bool guestsMasked = pushDesktopMask();
     if (actors.train().active && actors.train().monitor == idx) {
       const TrainState& tr = actors.train();
       const float spriteHeight = 90.f * tr.scale;
@@ -2132,52 +2217,12 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
           return w.id == reinterpret_cast<uintptr_t>(moveCand_);
         });
         const auto windows = TrainWindowCoverage(strip, moveCand_, drag != inputs.end() ? &drag->rect : nullptr);
-        // Strict 2D occlusion: draw the train through a geometric mask equal to
-        // the strip minus every visible window rectangle. Windows above the train
-        // do not clip it; a window covering only the upper part hides only there.
-        const std::vector<RectI> occluders = VisibleTrainRects(strip, windows);
-        ComPtr<ID2D1PathGeometry> mask;
-        bool masked = false;
-        if (d2dFactory && SUCCEEDED(d2dFactory->CreatePathGeometry(&mask))) {
-          ComPtr<ID2D1GeometrySink> sink;
-          if (SUCCEEDED(mask->Open(&sink))) {
-            sink->BeginFigure(D2D1::Point2F(static_cast<float>(strip.left), static_cast<float>(strip.top)),
-                              D2D1_FIGURE_BEGIN_FILLED);
-            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.right), static_cast<float>(strip.top)));
-            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.right), static_cast<float>(strip.bottom)));
-            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.left), static_cast<float>(strip.bottom)));
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            sink->Close();
-            masked = true;
-            for (const RectI& r : occluders) {
-              ComPtr<ID2D1RectangleGeometry> rg;
-              d2dFactory->CreateRectangleGeometry(
-                  D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right),
-                              static_cast<float>(r.bottom)),
-                  &rg);
-              ComPtr<ID2D1PathGeometry> next;
-              if (!rg || FAILED(d2dFactory->CreatePathGeometry(&next))) continue;
-              ComPtr<ID2D1GeometrySink> nextSink;
-              if (FAILED(next->Open(&nextSink))) continue;
-              if (FAILED(mask->CombineWithGeometry(rg.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, nextSink.Get()))) {
-                continue;
-              }
-              nextSink->Close();
-              mask.Attach(next.Detach());
-            }
-          }
-        }
-        if (masked) {
-          D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(D2D1::InfiniteRect(), mask.Get(),
-                                                           D2D1_ANTIALIAS_MODE_ALIASED);
-          dc->PushLayer(lp, nullptr);
-        }
+        // The train is part of the shared guest layer above this block.
         if (sprites.train)
           DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
                      0.f, 1.f);
         else
           decorR.DrawTrain(f, tr);
-        if (masked) dc->PopLayer();
         content = true;
       }
     }
@@ -2202,25 +2247,10 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       content = true;
     }
-    for (const auto& b : balls) {
-      Vec2 p = BallPos(b, true);
-      if (b.hitT0 >= 0 && b.squashT0 < 0) {
-        const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
-        if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
-      }
-      const float x = p.x, y = p.y;
-      const float extent = b.radius * 1.5f;  // include the impact squash across monitor seams
-      if (x + extent <= ov.rect.left || x - extent >= ov.rect.right ||
-          y + extent <= ov.rect.top || y - extent >= ov.rect.bottom) continue;
-      if (b.squashT0 >= 0) {
-        const BallSquash sq = BallSquashScale(static_cast<float>(ft.target - b.squashT0));
-        decorR.DrawSnowballSquash(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin, sq.sx, sq.sy);
-        content = true;
-      } else if (b.radius > 0.5f) {
-        decorR.DrawSnowball(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin);
-        content = true;
-      }
-      }
+    if (guestsMasked) dc->PopLayer();
+    const bool airborneMasked = pushDesktopMask();
+    for (const auto& b : balls)
+      if (b.falling || b.held) drawBall(b);
     for (const auto& d : ballDebris) {
       if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
       const D2D1_POINT_2F c = D2D1::Point2F(d.x, d.y);
@@ -2238,6 +2268,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       content = true;
     }
+    if (airborneMasked) dc->PopLayer();
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
