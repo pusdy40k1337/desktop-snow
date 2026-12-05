@@ -131,9 +131,6 @@ class World {
   void setPausedMonitors(const std::vector<uint8_t>& paused) { paused_ = paused; }
   bool monitorPaused(size_t i) const { return i < paused_.size() && paused_[i] != 0; }
   void setCursor(Vec2 p, bool valid);
-  // Late visual refresh while a window is dragged: move an existing surface
-  // without touching its snow, physics or animation state.
-  void setSurfaceRect(uint64_t id, RectI rect);
   void seed(uint64_t s) { rng_.reseed(s); }
 
   // Advance to `now` (seconds). `windows` must be in z-order, topmost first.

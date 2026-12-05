@@ -51,11 +51,6 @@ void World::setMonitors(const std::vector<MonitorInfo>& monitors) {
   }
 }
 
-void World::setSurfaceRect(uint64_t id, RectI rect) {
-  auto it = surfaces_.find(id);
-  if (it != surfaces_.end()) it->second.rect = rect;
-}
-
 void World::setCursor(Vec2 p, bool valid) {
   cursorPrev_ = cursor_;
   cursorPrevValid_ = cursorValid_;

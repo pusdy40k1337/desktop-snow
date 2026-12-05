@@ -75,24 +75,4 @@ inline bool HoldUsesHookFlag(bool hookDown) { return hookDown; }
 // frames for the rest.
 inline bool DwmReadAllowed(bool inMoveResizeLoop) { return !inMoveResizeLoop; }
 
-// No lead, no rounding games: the exact visible frame from the latest
-// GetWindowRect plus the inset measured while the window was at rest.
-// One DWM-composition tick of lead for the actively dragged window: derived
-// from the real displacement between the frame start and the draw, clamped, and
-// exactly zero the moment the window stops.
-inline void DragLeadDelta(RectI start, RectI end, double dt, double refresh, int maxLead, int& dx, int& dy) {
-  dx = dy = 0;
-  if ((start.left == end.left && start.top == end.top) || dt <= 1e-5) return;
-  const double period = refresh > 1e-4 ? refresh : 1.0 / 60.0;
-  dx = static_cast<int>(std::lround((static_cast<double>(end.left - start.left) / dt) * period));
-  dy = static_cast<int>(std::lround((static_cast<double>(end.top - start.top) / dt) * period));
-  dx = std::clamp(dx, -maxLead, maxLead);
-  dy = std::clamp(dy, -maxLead, maxLead);
-}
-
-inline RectI LateVisibleRect(RectI raw, ShadowInset inset, RectI previousRaw) {
-  (void)previousRaw;
-  return ApplyShadowInset(raw, inset);
-}
-
 }  // namespace snow

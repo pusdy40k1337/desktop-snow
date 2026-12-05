@@ -46,6 +46,7 @@ class DecorRenderer {
                          float wobble, bool highlight);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
+  static float TrainHeight(const TrainState& train);
   void DrawTrain(const DecorFrame& f, const TrainState& t);
   void DrawYeti(const DecorFrame& f, const YetiState& y);
 

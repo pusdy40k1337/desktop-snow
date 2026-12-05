@@ -55,6 +55,7 @@ std::wstring LegacySettingsPath();  // the Electron app's settings.json
 
 // Visible frame bounds (no invisible resize borders). Falls back to GetWindowRect.
 bool GetFrameBounds(HWND hwnd, RECT& out);
+std::vector<RectI> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds);
 // Physical left button as seen by the low-level hook (GetAsyncKeyState stays 0
 // when the hook swallows a click).
 bool HookLeftButtonDown();

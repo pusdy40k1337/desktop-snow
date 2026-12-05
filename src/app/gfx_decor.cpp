@@ -1056,6 +1056,12 @@ void DecorRenderer::DrawSanta(const DecorFrame& f, const SantaState& s) {
 // ---------------------------------------------------------------------------
 // Gift train
 
+float DecorRenderer::TrainHeight(const TrainState& train) {
+  // Upper bound in design coordinates, including the rising smoke puffs.
+  const float len = train.length > 1.f ? train.length : 330.f * (train.scale > 0.f ? train.scale : 1.f);
+  return 160.f * len / kTrainDesignLen;
+}
+
 void DecorRenderer::DrawTrain(const DecorFrame& f, const TrainState& t) {
   if (!dc_) return;
   ensureGeometry();

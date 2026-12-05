@@ -1,8 +1,8 @@
 #include "platform.h"
 
-#include "../core/resize.h"
-
 #include "../core/fullscreen.h"
+#include "../core/resize.h"
+#include "../core/train_visibility.h"
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
@@ -166,6 +166,45 @@ void SetHookLeftButton(bool down) {
 bool GetFrameBounds(HWND hwnd, RECT& out) {
   if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out)))) return true;
   return GetWindowRect(hwnd, &out) != FALSE;
+}
+
+std::vector<RectI> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds) {
+  std::vector<RectI> coverage;
+  struct Context {
+    RectI strip;
+    HWND dragging;
+    const RectI* dragBounds;
+    std::vector<RectI>& coverage;
+  } context{strip, dragging, dragBounds, coverage};
+  EnumWindows(
+      [](HWND hwnd, LPARAM param) -> BOOL {
+        auto& ctx = *reinterpret_cast<Context*>(param);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        const std::string cls = WindowClass(hwnd);
+        if (cls.starts_with("DesktopSnowOverlay.") || !IsTrainOccluderClass(cls)) return TRUE;
+
+        RectI bounds;
+        if (hwnd == ctx.dragging && ctx.dragBounds) {
+          bounds = *ctx.dragBounds;
+        } else {
+          RECT frame{};
+          const bool measured = hwnd == ctx.dragging
+              ? SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))
+              : GetFrameBounds(hwnd, frame);
+          if (!measured) return TRUE;
+          bounds = RectI(frame.left, frame.top, frame.right, frame.bottom);
+        }
+        if (!ctx.strip.intersects(bounds) || IsCloaked(hwnd)) return TRUE;
+        BYTE alpha = 255;
+        DWORD flags = 0;
+        if ((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
+            GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
+          return TRUE;
+        ctx.coverage.push_back(bounds);
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&context));
+  return coverage;
 }
 
 HWND WindowInMoveSize() {

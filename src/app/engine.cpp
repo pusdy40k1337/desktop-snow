@@ -28,15 +28,18 @@
 #include <cwchar>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
 #include "../core/actors.h"
+#include "../core/drag_motion.h"
 #include "../core/motion.h"
 #include "../core/pacing.h"
 #include "../core/shared_stats.h"
 #include "../core/theme.h"
+#include "../core/train_visibility.h"
 #include "../core/world.h"
 #include "gfx_common.h"
 #include "gfx_decor.h"
@@ -257,23 +260,20 @@ struct Engine::Impl {
   DWORD mouseThreadId = 0;
   std::atomic<LONG> hookX{0}, hookY{0};
   std::atomic<bool> hookSwallow{false};
-  HWND resizeHwnd_ = nullptr;   // economy mode: real size change with LMB held
-  HWND moveCand_ = nullptr;     // window inside GUI_INMOVESIZE (move or resize)
-  int moveW_ = 0, moveH_ = 0;   // its GetWindowRect size last frame
+  HWND moveCand_ = nullptr;
+  DragMotion dragMotion_;
+  std::optional<RectI> dragBounds_;  // last late sample, reused by the next simulation step
+  bool dragResized_ = false;
+  bool dragSampled_ = false;
+  uint64_t dragLayerId_ = 0;
+  Vec2 dragOffset_;
   // Clicks arrive on the app thread; the render thread consumes them via seq
   // counters (OnSnowballMouse must never touch world/balls cross-thread).
   std::atomic<uint32_t> clickDownSeq{0}, clickUpSeq{0};
   std::atomic<int> clickDownX{0}, clickDownY{0}, clickUpX{0}, clickUpY{0};
   uint32_t seenDownSeq_ = 0, seenUpSeq_ = 0;  // render thread only
-  HWND movingHwnd_ = nullptr;   // dragged without a size change: late 1:1 refresh
-  RECT latePrevRaw_{};
-  bool latePrevValid_ = false;
-  double latePrevTime_ = 0;
-  RectI dragStartRect_{};
-  double dragStartTime_ = 0;
-  bool dragStartValid_ = false;
   double lastBoundsPoll_ = -1e9;
-  void RefreshMovingRect();
+  void SampleDrag(double period);
   void DeliverHookClick(UINT msg, LPARAM clickPos);
   static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
@@ -373,10 +373,10 @@ struct Engine::Impl {
   void ConfigureWorld();
   // drawing
   bool RenderOverlay(Overlay& ov, const FrameTiming& ft);
-  bool DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATRIX_3X2_F& base);
+  bool DrawPile(const Surface& s, const RectI& rect, const RectI& viewport, const D2D1_MATRIX_3X2_F& base);
   void BuildPileGeom(const Surface& s, PileGeom& g);
   bool DrawParticles(const Overlay& ov);
-  bool DrawHarness(const Overlay& ov);
+  bool DrawHarness(const Overlay& ov, const D2D1_MATRIX_3X2_F& base);
   bool DrawDebug(const Overlay& ov, const FrameTiming& ft);
   bool DrawDecorateUi(const Overlay& ov);
   // Snowball rolling: press on a snow drift, drag to scoop it up and grow.
@@ -384,7 +384,7 @@ struct Engine::Impl {
   bool OnSnowballMouse(UINT msg, POINT pt);  // true = swallow the click
   void UpdateSnowball(double now, float dt);
   bool SnowballSurfaceAt(POINT pt, const Surface*& out, float& localX) const;
-  void ClearWindowRect(const WindowInput& w);
+  void ClearWindowRect(const RectI& rect, float cornerRadius);
   IDWriteTextFormat* Format(std::unordered_map<int, ComPtr<IDWriteTextFormat>>& cache, const wchar_t* family,
                             float size, float scale, bool bold);
   const Theme& CurTheme() const { return GetTheme(c.settings.theme); }
@@ -1087,33 +1087,15 @@ FrameTiming Engine::Impl::Pace() {
   // GUI_INMOVESIZE covers both moving and resizing: only a real size change is
   // economy mode; a move keeps every composition (snow stays glued to the frame).
   const HWND mv = WindowInMoveSize();
-  const HWND prevCand = moveCand_;
-  int mw = 0, mh = 0;
-  bool haveSize = false;
-  if (mv) {
-    RECT wr{};
-    if (GetWindowRect(mv, &wr)) {
-      mw = wr.right - wr.left;
-      mh = wr.bottom - wr.top;
-      haveSize = true;
-    }
-  }
-  const bool sameWindow = mv != nullptr && mv == moveCand_;
-  const bool realResize = haveSize && ResizeEconomyActive(true, sameWindow, mw, mh, moveW_, moveH_);
-  if (!mv && prevCand && tracker) tracker->RequestRescan();  // one exact pass when the loop ends
-  if (haveSize) {
+  if (mv != moveCand_) {
+    if (moveCand_ && tracker) tracker->RequestRescan();
+    dragMotion_.sample(0, std::nullopt, now, period);
+    dragBounds_.reset();
+    dragResized_ = false;
     moveCand_ = mv;
-    moveW_ = mw;
-    moveH_ = mh;
-  } else {
-    moveCand_ = nullptr;
-    moveW_ = moveH_ = 0;
   }
-  resizeHwnd_ = realResize ? mv : nullptr;
-  windowResizing_ = realResize;
-  movingHwnd_ = (mv && sameWindow && !realResize) ? mv : nullptr;
-  if (!movingHwnd_) latePrevValid_ = false;
-  if (tracker) tracker->SetResizing(realResize || movingHwnd_ != nullptr);
+  windowResizing_ = dragResized_;
+  if (tracker) tracker->SetResizing(mv != nullptr);
   bool moving = !hot.empty() || opts.harness || mv != nullptr;
   // The fps cap is for idle snowfall only: while a window moves every
   // composition needs a fresh pile position, or the pile lags a whole refresh
@@ -1158,43 +1140,13 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     const HotWindow* h = nullptr;
     for (const auto& hw : hot)
       if (hw.hwnd == tw.hwnd) h = &hw;
-    {
-      bool fastDone = false;
-      if (!resizeHwnd_ && movingHwnd_ && tw.hwnd == movingHwnd_) {
-        RECT raw{};
-        if (GetWindowRect(tw.hwnd, &raw)) {
-          const RectI fast = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), tw.inset);
-          r = RECT{fast.left, fast.top, fast.right, fast.bottom};
-          dragStartRect_ = fast;
-          dragStartTime_ = ft.sample;
-          dragStartValid_ = true;
-          fastDone = true;
-        }
-      }
-      if (!fastDone && (resizeHwnd_ || movingHwnd_)) {
-        if (tw.hwnd == resizeHwnd_) {
-          RECT raw{};
-          if (GetWindowRect(tw.hwnd, &raw)) {
-            const RectI fast = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), tw.inset);
-            r = RECT{fast.left, fast.top, fast.right, fast.bottom};
-            fastDone = true;
-          }
-        } else {
-          r = tw.frame;  // cached: no DwmGetWindowAttribute for background windows
-          fastDone = true;
-        }
-      }
-      if (!fastDone) {
-        // Idle: DWM is polled at most every 250 ms (or for hot windows); during a
-        // move/resize loop not at all.
-        const bool hotWindow = h != nullptr;
-        if (DwmReadAllowed(!resizeHwnd_ && !movingHwnd_) && (hotWindow || pollDue)) {
-          RECT fr;
-          if (GetFrameBounds(tw.hwnd, fr)) r = fr;
-        } else {
-          r = tw.frame;
-        }
-      }
+    if (moveCand_ == tw.hwnd && dragBounds_) {
+      const RectI& bounds = *dragBounds_;
+      r = RECT{bounds.left, bounds.top, bounds.right, bounds.bottom};
+    } else if (DwmReadAllowed(moveCand_ != nullptr) && (h || pollDue)) {
+      // Outside a move/resize loop, poll DWM periodically and for hot windows.
+      RECT fr;
+      if (GetFrameBounds(tw.hwnd, fr)) r = fr;
     }
     MotionTracker& mt = motion[tw.hwnd];
     if (!mt.initialized()) mt.reset(ft.sample, Vec2d(r.left, r.top));
@@ -1203,7 +1155,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     long dx = 0, dy = 0;
     bool resizing = (r.right - r.left) != (tw.frame.right - tw.frame.left) ||
                     (r.bottom - r.top) != (tw.frame.bottom - tw.frame.top);
-    if (predict && h && !h->moveSize && !resizing) {
+    if (predict && h && !h->moveSize && tw.hwnd != moveCand_ && !resizing) {
       bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
       Vec2d p = stepped ? mt.predictStepped(ft.target, ft.sample) : mt.predict(ft.target, ft.sample);
       dx = std::lround(p.x - r.left);
@@ -1219,7 +1171,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     wi.scale = tw.scale;
     wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
     wi.accel = static_cast<float>(mt.accelMagnitude());
-    wi.moveSize = h && h->moveSize;
+    wi.moveSize = (h && h->moveSize) || (tw.hwnd == moveCand_ && windowResizing_);
     inputs.push_back(wi);
     inputSrc.push_back(&tw);
 
@@ -1262,54 +1214,26 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   }
 }
 
-void Engine::Impl::RefreshMovingRect() {
-  if (!movingHwnd_) {
-    dragStartValid_ = false;
-    latePrevValid_ = false;
-    return;
-  }
+void Engine::Impl::SampleDrag(double period) {
+  if (!moveCand_) return;
+  const uint64_t id = reinterpret_cast<uintptr_t>(moveCand_);
+  const auto input = std::find_if(inputs.begin(), inputs.end(), [id](const WindowInput& w) { return w.id == id; });
   RECT raw{};
-  if (!GetWindowRect(movingHwnd_, &raw)) return;
-  const double now = Now();
-  ShadowInset ins{};
-  if (snap) {
-    for (const auto& tw : snap->windows) {
-      if (tw.hwnd == movingHwnd_) {
-        ins = tw.inset;
-        break;
-      }
-    }
+  dragBounds_.reset();
+  if (GetWindowRect(moveCand_, &raw)) {
+    const ShadowInset inset = input == inputs.end() ? ShadowInset{} : inputSrc[input - inputs.begin()]->inset;
+    const RectI bounds = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), inset);
+    if (!bounds.empty()) dragBounds_ = bounds;
   }
-  const RectI endVis = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), ins);
-  int leadX = 0, leadY = 0;
-  if (dragStartValid_) {
-    const double dt = std::max(1e-5, now - dragStartTime_);
-    const double refresh = lastPeriod > 0.001 ? lastPeriod : 1.0 / 60.0;
-    DragLeadDelta(dragStartRect_, endVis, dt, refresh, 48, leadX, leadY);
-  }
-  RectI late = endVis;
-  late.left += leadX;
-  late.right += leadX;
-  late.top += leadY;
-  late.bottom += leadY;
-  dragStartValid_ = false;  // next frame takes a fresh rectStart in BuildInputs
-  latePrevRaw_ = raw;
-  latePrevTime_ = now;
-  latePrevValid_ = true;
-  const uint64_t id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(movingHwnd_));
-  RectI before = late;
-  if (const Surface* old = world.surface(id)) before = old->rect;
-  for (auto& wi : inputs)
-    if (wi.id == id) wi.rect = late;
-  world.setSurfaceRect(id, late);
-  const int ddx = late.left - before.left, ddy = late.top - before.top;
-  if (ddx || ddy) {
-    for (auto& b : balls) {
-      if (b.surface != id) continue;
-      b.flightX += static_cast<float>(ddx);
-      b.y += static_cast<float>(ddy);
-    }
-  }
+  const DragSample sample = dragMotion_.sample(id, dragBounds_, Now(), period);
+  dragResized_ = sample.resized;
+  windowResizing_ = dragResized_;
+  if (!dragBounds_ || input == inputs.end() || sample.resized) return;
+  const RectI& latest = *dragBounds_;
+  if (latest.width() != input->rect.width() || latest.height() != input->rect.height()) return;
+  dragLayerId_ = id;
+  dragOffset_ = Vec2(static_cast<float>(latest.left - input->rect.left + sample.lead.x),
+                     static_cast<float>(latest.top - input->rect.top + sample.lead.y));
 }
 
 void Engine::Impl::UpdateDecor(double now) {
@@ -1581,12 +1505,12 @@ Color Engine::Impl::SnowColor() const {
   return col;
 }
 
-void Engine::Impl::ClearWindowRect(const WindowInput& w) {
+void Engine::Impl::ClearWindowRect(const RectI& rect, float cornerRadius) {
   dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-  D2D1_RECT_F r = D2D1::RectF(static_cast<float>(w.rect.left), static_cast<float>(w.rect.top),
-                              static_cast<float>(w.rect.right), static_cast<float>(w.rect.bottom));
-  if (w.cornerRadius > 0.5f) {
-    dc->FillRoundedRectangle(D2D1::RoundedRect(r, w.cornerRadius, w.cornerRadius), brush(D2D1::ColorF(0, 0, 0, 0)));
+  D2D1_RECT_F r = D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
+                              static_cast<float>(rect.right), static_cast<float>(rect.bottom));
+  if (cornerRadius > 0.5f) {
+    dc->FillRoundedRectangle(D2D1::RoundedRect(r, cornerRadius, cornerRadius), brush(D2D1::ColorF(0, 0, 0, 0)));
   } else {
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     dc->FillRectangle(r, brush(D2D1::ColorF(0, 0, 0, 0)));
@@ -1672,12 +1596,13 @@ void Engine::Impl::UpdateVisualHeights(float dt) {
   }
 }
 
-bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATRIX_3X2_F& base) {
+bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& viewport,
+                            const D2D1_MATRIX_3X2_F& base) {
   if (s.pile.empty()) return false;
   float peak = s.pile.peak();
-  RectI bound(s.rect.left, s.rect.top - static_cast<int>(peak) - 3, s.rect.right,
-              s.rect.top + static_cast<int>(s.cornerRadius) + 1);
-  if (!bound.intersects(ov.rect)) return false;
+  RectI bound(rect.left, rect.top - static_cast<int>(peak) - 3, rect.right,
+              rect.top + static_cast<int>(s.cornerRadius) + 1);
+  if (!bound.intersects(viewport)) return false;
   PileGeom& g = pileGeoms[s.id];
   // Slow growth changes the shape a little every frame; rebuilding the path at
   // 20 Hz is visually identical. Big changes (scatter, resize) rebuild at once.
@@ -1686,11 +1611,13 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
   // snowfall growth still rebuilds at 20 Hz to save CPU.
   const bool visualMoved = visualDirty.find(s.id) != visualDirty.end();
   const bool versionChanged = g.version != s.pile.version();
-  // While the user drags an edge the path is rebuilt at most every 90 ms; the
-  // final rebuild is forced by resizeDirty when the loop ends.
-  if (s.resizing && g.fill) {
-    // Frozen path through the whole drag: only the GPU stretch below changes.
-  } else if (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.040)) {
+  const bool translating = s.id == dragLayerId_;
+  const bool resizing = s.resizing || rect.width() != s.rect.width();
+  // A size change can leave a stretched path cached when the drag settles.
+  const bool finishResize = translating && g.fill && g.width != s.pile.width();
+  if (finishResize || (!g.fill && (translating || resizing)) ||
+      (!translating && !(resizing && g.fill) &&
+       (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.040)))) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
     visualDirty.erase(s.id);
@@ -1708,14 +1635,14 @@ bool Engine::Impl::DrawPile(const Surface& s, const Overlay& ov, const D2D1_MATR
                                     pileStops.Get(), &pileBrush);
     pileBrushTheme = th.id;
   }
-  // While the user drags the edge the cached path is only stretched: no CPU
-  // tessellation at all. It snaps to a freshly built path once the drag ends.
-  const float cachedW = g.width > 1.f ? g.width : s.pile.width();
-  const float liveW = s.resizing ? static_cast<float>(s.rect.width()) : s.pile.width();
-  const float stretch = (cachedW > 1.f && liveW > 1.f) ? liveW / cachedW : 1.f;
-  dc->SetTransform(D2D1::Matrix3x2F::Scale(stretch, 1.f) *
-                   D2D1::Matrix3x2F::Translation(static_cast<float>(s.rect.left), static_cast<float>(s.rect.top)) *
-                   *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
+  auto transform = D2D1::Matrix3x2F::Translation(static_cast<float>(rect.left), static_cast<float>(rect.top)) *
+                   *D2D1::Matrix3x2F::ReinterpretBaseType(&base);
+  const float liveWidth = resizing ? static_cast<float>(rect.width()) : s.pile.width();
+  if (!translating && g.width > 1.f && liveWidth > 1.f) {
+    const float stretch = liveWidth / g.width;
+    transform = D2D1::Matrix3x2F::Scale(stretch, 1.f) * transform;
+  }
+  dc->SetTransform(transform);
   float tint = c.settings.extras.dayNightTint ? 0.25f * c.night : 0.f;
   if (pileBrush) {
     pileBrush->SetStartPoint(D2D1::Point2F(0, -std::max(4.f, g.peak)));
@@ -1802,7 +1729,7 @@ bool Engine::Impl::DrawParticles(const Overlay& ov) {
   return any;
 }
 
-bool Engine::Impl::DrawHarness(const Overlay& ov) {
+bool Engine::Impl::DrawHarness(const Overlay& ov, const D2D1_MATRIX_3X2_F& base) {
   // Measurement mode: 1-px outline just outside each SnowHarnessTarget window,
   // magenta at 50% alpha, drawn with exactly the transform used for piles.
   bool any = false;
@@ -1810,15 +1737,24 @@ bool Engine::Impl::DrawHarness(const Overlay& ov) {
   ID2D1SolidColorBrush* br = brush(D2D1::ColorF(1.f, 0.f, 1.f, 0.5f));
   for (size_t i = 0; i < inputs.size(); ++i) {
     if (inputSrc[i]->className != "SnowHarnessTarget") continue;
-    const RectI& w = inputs[i].rect;
-    if (!w.offset(0, 0).intersects(RectI(ov.rect.left - 2, ov.rect.top - 2, ov.rect.right + 2, ov.rect.bottom + 2)))
+    const uint64_t id = inputs[i].id;
+    const bool moving = id == dragLayerId_;
+    const RectI& w = !moving && id == reinterpret_cast<uintptr_t>(moveCand_) && dragBounds_
+                         ? *dragBounds_ : inputs[i].rect;
+    const RectI displayed = moving ? w.offset(static_cast<int>(std::lround(dragOffset_.x)),
+                                               static_cast<int>(std::lround(dragOffset_.y))) : w;
+    if (!displayed.intersects(RectI(ov.rect.left - 2, ov.rect.top - 2, ov.rect.right + 2, ov.rect.bottom + 2)))
       continue;
     float L = static_cast<float>(w.left), T = static_cast<float>(w.top), R = static_cast<float>(w.right),
           B = static_cast<float>(w.bottom);
+    if (moving)
+      dc->SetTransform(D2D1::Matrix3x2F::Translation(dragOffset_.x, dragOffset_.y) *
+                       *D2D1::Matrix3x2F::ReinterpretBaseType(&base));
     dc->FillRectangle(D2D1::RectF(L - 1, T - 1, R + 1, T), br);  // row top-1
     dc->FillRectangle(D2D1::RectF(L - 1, B, R + 1, B + 1), br);  // row bottom
     dc->FillRectangle(D2D1::RectF(L - 1, T, L, B), br);          // column left-1
     dc->FillRectangle(D2D1::RectF(R, T, R + 1, B), br);          // column right
+    if (moving) dc->SetTransform(base);
     any = true;
   }
   dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -1955,11 +1891,21 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
 bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
+  if (!dragSampled_) {
+    dragSampled_ = true;
+    SampleDrag(ft.period);
+  }
   dc->BeginDraw();
   dc->Clear(D2D1::ColorF(0, 0, 0, 0));
   D2D1_MATRIX_3X2_F base =
       D2D1::Matrix3x2F::Translation(-static_cast<float>(ov.rect.left), -static_cast<float>(ov.rect.top));
   dc->SetTransform(base);
+  const D2D1_MATRIX_3X2_F dragBase =
+      D2D1::Matrix3x2F::Translation(dragOffset_.x, dragOffset_.y) * *D2D1::Matrix3x2F::ReinterpretBaseType(&base);
+  const RectI dragViewport(ov.rect.left - static_cast<int>(std::ceil(dragOffset_.x)),
+                           ov.rect.top - static_cast<int>(std::ceil(dragOffset_.y)),
+                           ov.rect.right - static_cast<int>(std::floor(dragOffset_.x)),
+                           ov.rect.bottom - static_cast<int>(std::floor(dragOffset_.y)));
   bool content = false;
   // After a pause (fullscreen app closed, snow switched back on) the content
   // fades in instead of popping up.
@@ -1978,7 +1924,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
   }
   if (opts.harness) {
-    content = DrawHarness(ov) || content;
+    content = DrawHarness(ov, base) || content;
   } else {
     gfx::DecorFrame f;
     f.time = ft.target;
@@ -2048,7 +1994,8 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         SnowmanBox b = SnowmanBounds(dr.base, dr.height);
         RectI box(static_cast<int>(b.left) - 40, static_cast<int>(b.top) - 40, static_cast<int>(b.right) + 40,
                   static_cast<int>(b.bottom) + 20);
-        if (!box.intersects(ov.rect)) continue;
+        const RectI& viewport = surfaceId && surfaceId == dragLayerId_ ? dragViewport : ov.rect;
+        if (!box.intersects(viewport)) continue;
         if (flying) {
           // Real parts: three balls, stick arms, coal buttons, scarf, face with
           // the carrot and the hat each fly on their own pose (core/knock.h)
@@ -2076,7 +2023,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       if (!w.isTaskbar) continue;
       auto drawTaskbar = [&]() {
         if (const Surface* s = world.surface(w.id)) {
-          if (s->active && DrawPile(*s, ov, base)) content = true;
+          if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
         }
         drawSnowmenOn(w.id);
       };
@@ -2115,13 +2062,21 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     // beneath it (that is how piles get clipped by windows in front).
     for (size_t k = inputs.size(); k-- > 0;) {
       const WindowInput& w = inputs[k];
-      if (!w.rect.intersects(ov.rect)) continue;
-      if (content) ClearWindowRect(w);
-      if (w.isTaskbar) continue;
-      if (const Surface* s = world.surface(w.id)) {
-        if (s->active && DrawPile(*s, ov, base)) content = true;
+      const bool moving = w.id == dragLayerId_;
+      const RectI& viewport = moving ? dragViewport : ov.rect;
+      const bool resizing = windowResizing_ && w.id == reinterpret_cast<uintptr_t>(moveCand_) && dragBounds_;
+      const RectI& rect = resizing ? *dragBounds_ : w.rect;
+      if (!rect.intersects(viewport)) continue;
+      const D2D1_MATRIX_3X2_F& layerBase = moving ? dragBase : base;
+      if (moving) dc->SetTransform(layerBase);
+      if (content) ClearWindowRect(rect, w.cornerRadius);
+      if (!w.isTaskbar) {
+        if (const Surface* s = world.surface(w.id)) {
+          if (s->active && DrawPile(*s, rect, viewport, layerBase)) content = true;
+        }
+        drawSnowmenOn(w.id);
       }
-      drawSnowmenOn(w.id);
+      if (moving) dc->SetTransform(base);
     }
     // Sparkles: small four-point glints fading in and out on pile tops.
     for (const auto& sp : world.sparkles()) {
@@ -2139,12 +2094,26 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     int idx = static_cast<int>(&ov - overlays.data());
     if (actors.train().active && actors.train().monitor == idx) {
       const TrainState& tr = actors.train();
-      if (sprites.train)
-        DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, 90.f * tr.scale, tr.dir < 0, 0.f,
-                   1.f);
-      else
-        decorR.DrawTrain(f, tr);
-      content = true;
+      const float spriteHeight = 90.f * tr.scale;
+      const float height = sprites.train ? spriteHeight : gfx::DecorRenderer::TrainHeight(tr);
+      const RectI strip(ov.rect.left, std::max(ov.rect.top, static_cast<int>(std::floor(tr.groundY - height))),
+                        ov.rect.right, std::min(ov.rect.bottom, static_cast<int>(tr.groundY)));
+      if (!strip.empty()) {
+        const auto windows = TrainWindowCoverage(strip, moveCand_, dragBounds_ ? &*dragBounds_ : nullptr);
+        for (const auto& visible : VisibleTrainIntervals(strip, windows)) {
+          // The current transform maps screen pixels to this overlay's target.
+          dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(visible.left), static_cast<float>(strip.top),
+                                            static_cast<float>(visible.right), static_cast<float>(strip.bottom)),
+                                  D2D1_ANTIALIAS_MODE_ALIASED);
+          if (sprites.train)
+            DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
+                       0.f, 1.f);
+          else
+            decorR.DrawTrain(f, tr);
+          dc->PopAxisAlignedClip();
+          content = true;
+        }
+      }
     }
     if (actors.yeti().active && actors.yeti().monitor == idx) {
       const YetiState& y = actors.yeti();
@@ -2168,26 +2137,24 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       content = true;
     }
     for (const auto& b : balls) {
+      const bool moving = dragLayerId_ && b.surface == dragLayerId_ && !b.falling && !b.held;
+      const Vec2 offset = moving ? dragOffset_ : Vec2{};
+      Vec2 p = BallPos(b);
+      if (b.hitT0 >= 0 && b.squashT0 < 0) {
+        const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
+        if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
+      }
+      if (!ov.rect.containsF(p.x + offset.x, p.y + offset.y)) continue;
+      if (moving) dc->SetTransform(dragBase);
       if (b.squashT0 >= 0) {
         const BallSquash sq = BallSquashScale(static_cast<float>(ft.target - b.squashT0));
-        const Vec2 sp = BallPos(b);
-        if (ov.rect.containsF(sp.x, sp.y)) {
-          decorR.DrawSnowballSquash(f, D2D1::Point2F(sp.x, sp.y), b.radius, b.spin, sq.sx, sq.sy);
-          content = true;
-        }
-        continue;
-      }
-      float kx = 0.f, ky = 0.f;
-      if (b.hitT0 >= 0) {
-        const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
-        if (!kp.done) { kx = kp.dx; ky = kp.dy; }
-      }
-      const Vec2 p = BallPos(b);
-      if (!ov.rect.containsF(p.x + kx, p.y + ky)) continue;
-      if (b.radius > 0.5f) {
-        decorR.DrawSnowball(f, D2D1::Point2F(p.x + kx, p.y + ky), b.radius, b.spin);
+        decorR.DrawSnowballSquash(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin, sq.sx, sq.sy);
+        content = true;
+      } else if (b.radius > 0.5f) {
+        decorR.DrawSnowball(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin);
         content = true;
       }
+      if (moving) dc->SetTransform(base);
     }
     for (const auto& d : ballDebris) {
       if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
@@ -3042,13 +3009,15 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
   world.update(ft.target, simDt, inputs);
   if (shared) shared->debris = world.stats().debris;
-  RefreshMovingRect();  // latest GetWindowRect + inset + half-frame lead, right before drawing
   UpdateVisualHeights(simDt);
   UpdateSnowball(ft.target, static_cast<float>(clampd(dt, 0.0, 0.1)));
   UpdateDecor(ft.target);
   ScanPopupMenus(ft.target);
   prevSimTime = ft.target;
 
+  dragSampled_ = false;
+  dragLayerId_ = 0;
+  dragOffset_ = {};
   bool presented = false;
   for (auto& ov : overlays) {
     if (!ov.shown || deviceLost) continue;
@@ -3063,6 +3032,11 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
       if (shared) InterlockedIncrement64(&shared->presents);
     }
     presented = did || presented;
+  }
+  if (!dragSampled_ && moveCand_) {
+    dragMotion_.sample(0, std::nullopt, ft.sample, ft.period);
+    dragBounds_.reset();
+    dragResized_ = false;
   }
   ++stats.frames;
   bool movingNow = !hot.empty() || opts.harness || WindowInMoveSize() != nullptr;
@@ -3172,6 +3146,9 @@ void Engine::Impl::Run() {
       MsgWaitForMultipleObjectsEx(1, hs, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
       prevSimTime = 0;
       lastFrameSample = 0;
+      dragMotion_.sample(0, std::nullopt, 0, 0);
+      dragBounds_.reset();
+      dragResized_ = false;
       continue;
     }
     FrameTiming ft = Pace();
