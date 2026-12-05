@@ -64,6 +64,8 @@ class PileModel {
   // carries snow from its source column. Columns without a particle keep their
   // snow when the debris budget is limited. Returns the mass actually removed.
   float scatter(float fraction, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
+  // Continuous wind erosion; the particle budget limits the trail, not the height loss.
+  float blowSnow(float speed, float dt, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
   // Same, restricted to [x0, x1) local px, fraction can taper towards the range ends.
   float removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,
                     std::vector<PileDebris>& out);

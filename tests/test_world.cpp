@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
 #include "../src/core/actors.h"
 #include "../src/core/decor.h"
+#include "../src/core/snowball.h"
 #include "../src/core/strings.h"
 #include "../src/core/theme.h"
 #include "../src/core/world.h"
@@ -167,6 +169,103 @@ TEST(world_shake_spawns_nothing_from_empty_or_thin_drifts) {
     CHECK(world.stats().bursts == 0);
     CHECK(world.surface(1)->shakeRevision == 0);
     CHECK(pile.mass() == before);
+  }
+}
+
+TEST(world_drag_sheds_continuously_at_measured_bounds_and_stops_on_release) {
+  World world;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  world.configure(set);
+  world.setMonitors(OneMonitor());
+  const RectI start(400, 500, 700, 900);
+  std::vector<WindowInput> windows = {Win(1, start, 0)};
+  world.update(0.0, 0.f, windows);
+  for (float x = 1.5f; x < 300.f; x += 3.f) world.depositPile(1, x, 20.f);
+
+  windows.front().dragging = true;
+  windows.front().velocity = Vec2(1200.f, 600.f);
+  float priorMass = world.surface(1)->pile.mass();
+  constexpr float dt = 1.f / 60.f;
+  for (int frame = 1; frame <= 4; ++frame) {
+    windows.front().rect = start.offset(20 * frame, 10 * frame);
+    world.update(frame * dt, dt, windows);
+    const Surface& surface = *world.surface(1);
+    CHECK(surface.rect == windows.front().rect);
+    CHECK(surface.pile.mass() < priorMass);
+    CHECK(surface.pile.mass() > priorMass * 0.9f);
+    CHECK(surface.dragShedSnow && !surface.resizing);
+    CHECK(surface.shakeRevision == 0);
+    priorMass = surface.pile.mass();
+  }
+  CHECK(world.stats().debris > 0);
+  CHECK(world.stats().bursts == 0);
+  const auto trailCount = [&world] {
+    return std::count_if(world.particles().begin(), world.particles().end(),
+                         [](const Particle& p) { return p.sourceSurface == 1; });
+  };
+  CHECK(trailCount() > 0);
+  for (const Particle& p : world.particles()) {
+    if (p.sourceSurface == 0) continue;  // ordinary snow spilling off the ends
+    CHECK(p.vx < 0.f && p.vy < 0.f);
+    CHECK(p.alpha < 0.7f);
+  }
+
+  const auto trailBeforeRelease = trailCount();
+  windows.front().dragging = false;
+  windows.front().rect = start.offset(85, 43);
+  windows.front().velocity = {};
+  world.update(5 * dt, dt, windows);
+  CHECK(world.surface(1)->rect == windows.front().rect);
+  CHECK(!world.surface(1)->dragShedSnow);
+  CHECK(trailCount() == trailBeforeRelease);
+  CHECK(world.stats().bursts == 0);
+}
+
+TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
+  for (const bool taskbar : {false, true}) {
+    World world;
+    SimSettings set = Quiet();
+    set.snowing = false;
+    world.configure(set);
+    world.setMonitors(OneMonitor());
+    auto edge = Win(1, taskbar ? RectI(0, 1040, 300, 1080) : RectI(300, 500, 600, 900), 0);
+    edge.isTaskbar = taskbar;
+    world.update(0.0, 0.f, {edge});
+    world.depositPile(1, 100.f, 180.f);
+    const PileModel& pile = world.surface(1)->pile;
+    CHECK(pile.heightAt(60.f) == 0.f && pile.heightAt(140.f) == 0.f);
+    const float before = pile.mass();
+    SnowballRollState ball;
+    ball.surface = 1;
+    ball.localX = 60.f;
+    ball.radius0 = ball.radius = 5.f;
+    ball.y = static_cast<float>(edge.rect.top) - ball.radius;
+    ball.pointerToBottom = 25.f;  // the press was well above the frame, on the drift
+    ball.rolling = true;
+    const float pointerY = edge.rect.top - ball.pointerToBottom;
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 140.f, pointerY)) == 0);
+    CHECK(ball.rolling && ball.radius > ball.radius0);
+    CHECK_NEAR(kPi * (ball.radius * ball.radius - ball.radius0 * ball.radius0), before - pile.mass(), 1e-4);
+    CHECK(ball.y == edge.rect.top - ball.radius);
+    const float radius = ball.radius;
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
+    CHECK_NEAR(ball.radius, radius, 1e-5);
+
+    edge.rect = edge.rect.offset(0, -18);
+    world.update(0.016, 0.f, {edge});
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
+    CHECK(ball.rolling && ball.y == edge.rect.top - ball.radius);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY - 30.f)) == 0);
+    CHECK(!ball.rolling && ball.y < edge.rect.top - ball.radius);
+    CHECK_NEAR(ball.radius, radius, 1e-5);
+    if (!taskbar) {
+      CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
+      world.depositPile(1, 295.f, 30.f);
+      CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right + 4.f, pointerY)) == 1);
+      CHECK(!ball.rolling && ball.radius > radius);
+      CHECK(ball.flightX == edge.rect.right + 4.f);
+    }
   }
 }
 

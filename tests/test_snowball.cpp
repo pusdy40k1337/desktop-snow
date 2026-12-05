@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "../src/core/pile.h"
+#include "../src/core/resize.h"
 #include "../src/core/snowball.h"
 
 using namespace snow;
@@ -37,24 +38,13 @@ TEST(snowball_carve_eats_the_pile_along_its_path) {
   CHECK(pile.empty());
 }
 
-TEST(snowball_radius_grows_with_collected_snow) {
-  const float r0 = 6.f;
-  CHECK(SnowballRadius(0.f, r0) == r0);
-  const float a = SnowballRadius(900.f, r0);
-  const float b = SnowballRadius(3600.f, r0);
-  CHECK(a > r0);
-  CHECK(b > a);
-  // Saturating growth: doubling mass never doubles the radius.
-  CHECK(b < 2.f * a);
-}
-
 TEST(snowball_grows_into_a_big_ball_quickly_and_stops) {
   const float r0 = 5.f;
-  CHECK_NEAR(SnowballRadius(0.f, r0), r0, 1e-4);
-  // ~1.5 s of rolling (a few hundred height-px scooped) makes a proper ball.
-  CHECK(SnowballRadius(800.f, r0) >= r0 * 2.0f);
-  CHECK(SnowballRadius(2000.f, r0) <= r0 * kSnowballMaxRadiusFactor + 1e-4f);
-  CHECK(SnowballRadius(1e6f, r0) == r0 * kSnowballMaxRadiusFactor);
+  float area = 0.f;
+  CHECK_NEAR(GrowSnowball(area, 0.f, r0), r0, 1e-4);
+  CHECK(GrowSnowball(area, 800.f, r0) >= r0 * 2.f);
+  CHECK(GrowSnowball(area, 1e6f, r0) == 34.f);
+  CHECK_NEAR(area, kPi * 34.f * 34.f, 1e-3);
 }
 
 TEST(snowball_can_be_lifted_and_only_stops_at_the_surface) {
@@ -101,31 +91,6 @@ TEST(taskbar_is_an_absolute_floor_for_the_ball) {
   CHECK(BallTaskbarClamp(900.f, 500.f, e, 2) == -1);
   // Outside the taskbar span nothing happens either.
   CHECK(BallTaskbarClamp(1070.f, 2500.f, e, 2) == -1);
-}
-
-TEST(rolling_over_snow_grows_the_ball_and_keeps_it_on_the_surface) {
-  const float surfaceTop = 1000.f;
-  const float snowTop = 970.f;  // 30 px drift
-  const float r0 = 5.f;
-  float radius = r0;
-  // Rolling right along the drift: bottom within 8 px of the snow surface.
-  float bottom = snowTop;
-  CHECK(BallIsRolling(bottom, surfaceTop, snowTop, 1.f));
-  const float grown = BallRollRadius(radius, 40.f, r0);
-  CHECK(grown > radius);
-  radius = grown;
-  // The engine puts the centre at edgeTop - radius, so the bottom stays exactly
-  // on the window edge line while the ball grows.
-  const float centre = surfaceTop - radius;
-  CHECK_NEAR(centre + radius, surfaceTop, 1e-4);
-  // Rolling over bare edge (no snow) does not grow.
-  CHECK(!BallIsRolling(900.f, surfaceTop, snowTop, 1.f));
-  // Lifted into the air: the radius is frozen.
-  const float frozen = BallRollRadius(radius, 0.f, r0);
-  CHECK_NEAR(frozen, radius, 1e-6);
-  // Growth saturates instead of exploding.
-  const float capped = BallRollRadius(radius, 100000.f, r0);
-  CHECK(capped <= std::min(34.f, r0 * 7.5f) + 1e-4f);
 }
 
 TEST(flying_ball_lands_on_the_topmost_window_edge) {
@@ -328,7 +293,7 @@ TEST(grab_hitbox_is_the_ball_plus_two_pixels) {
 TEST(snowball_surface_click_uses_only_the_clicked_column) {
   const float heights[] = {1.99f, 20.f, 2.f, 0.f};
   const auto hit = [&heights](float x, float y) {
-    return SnowballSurfaceHit(x, y, 100.f, 12.f, 3.f, heights);
+    return SnowballSurfaceHit(RectI(0, 100, 12, 150), x, y, 12.f, 3.f, heights);
   };
   CHECK(!hit(2.99f, 100.f));
   CHECK(hit(3.f, 78.f));
@@ -342,12 +307,23 @@ TEST(snowball_surface_click_uses_only_the_clicked_column) {
   CHECK(!hit(12.f, 100.f));
 }
 
-TEST(snowball_creation_touches_the_same_edge_used_for_hit_testing) {
-  constexpr float top = 100.f;
-  constexpr float column[] = {20.f};
-  CHECK(SnowballSurfaceHit(1.f, 79.f, top, 3.f, 3.f, column));
-  const float radius = SnowballRadius(70.f, 5.f);
-  CHECK_NEAR(BallFloorY(top, radius, 0.f) + radius, top, 1e-5);
+TEST(snowball_window_click_and_center_use_the_shadow_corrected_edge) {
+  const RectI raw(-108, 92, 12, 450);
+  const RectI edge = ApplyShadowInset(raw, ShadowInset{8, 8, 8, 0});
+  const float columns[] = {3.f, 20.f, 2.f};
+  CHECK(!SnowballSurfaceHit(edge, -99.f, 94.99f, 9.f, 3.f, columns));
+  CHECK(SnowballSurfaceHit(edge, -99.f, 95.f, 9.f, 3.f, columns));
+  CHECK(SnowballSurfaceHit(edge, -96.f, 78.f, 9.f, 3.f, columns));
+  CHECK(!SnowballSurfaceHit(edge, -96.f, 77.99f, 9.f, 3.f, columns));
+  CHECK(SnowballSurfaceHit(edge, -96.f, 101.f, 9.f, 3.f, columns));
+  CHECK(!SnowballSurfaceHit(edge, -96.f, 101.01f, 9.f, 3.f, columns));
+  float area = 0.f;
+  const float radius = GrowSnowball(area, 70.f, 5.f);
+  const float top = static_cast<float>(edge.top);
+  CHECK(BallSurfaceCenterY(top, radius) == top - radius);
+  const float grown = GrowSnowball(area, 70.f, 5.f);
+  const float movedTop = top + 23.f;
+  CHECK(BallSurfaceCenterY(movedTop, grown) == movedTop - grown);
 }
 
 TEST(taskbar_body_guard_preserves_system_clicks_in_virtual_coordinates) {

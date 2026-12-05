@@ -7,7 +7,6 @@
 #include <span>
 
 #include "geom.h"
-#include "pile.h"
 
 namespace snow {
 
@@ -20,12 +19,22 @@ inline bool SnowballPressBelongsToPopup(bool windowFound, bool sameProcess, bool
 }
 
 // ---- rolling growth ---------------------------------------------------------
-// The ball counts as rolling on the edge when its bottom is within 8 px of the
-// window edge or of the local snow surface (a tall drift lifts it off the edge).
-inline bool BallIsRolling(float bottomY, float surfaceTopY, float localSnowTopY, float scale = 1.f) {
-  const float tol = 8.f * scale;
-  return std::fabs(bottomY - surfaceTopY) <= tol || std::fabs(bottomY - localSnowTopY) <= tol;
-}
+float BallSurfaceCenterY(float surfaceTop, float radius);
+float GrowSnowball(float& area, float eatenMass, float minRadius);
+
+struct SnowballRollState {
+  uint64_t surface = 0;
+  float localX = 0.f;
+  float y = 0.f;
+  float flightX = 0.f;
+  float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
+  bool rolling = false;
+  float pointerToBottom = 0.f;
+};
+
+class World;
+// Returns the direction of a fall over the edge, or zero while still held.
+int MoveHeldSnowball(World& world, SnowballRollState& ball, Vec2 pointer);
 
 inline bool BallInsideWindowSpan(float centerX, float left, float right, float radius, float marginFactor = 0.35f) {
   const float margin = radius * marginFactor;
@@ -87,14 +96,6 @@ inline BallSquash BallSquashScale(float age, float duration = 0.040f) {
 // above the window/taskbar top down to 30 px below it.
 inline bool BallInRollBand(float cursorY, float edgeTop, float scale = 1.f) {
   return cursorY >= edgeTop - 45.f * scale && cursorY <= edgeTop + 30.f * scale;
-}
-
-// Radius after rolling `dx` px over snow: grows with the distance travelled and
-// saturates at the same cap the mass model uses.
-inline float BallRollRadius(float radius, float dx, float radius0, float maxFactor = 7.5f,
-                            float perPixel = 0.030f) {
-  const float maxR = std::min(34.f, radius0 * maxFactor);
-  return std::min(maxR, radius + std::fabs(dx) * perPixel);
 }
 
 // ---- flying, landing, bouncing and breaking -------------------------------
@@ -271,17 +272,6 @@ inline int BallShatterPieces(float impactSpeed, uint32_t seed, ShatterPiece* out
   return count;
 }
 
-// Ball radius from the snow it has collected (mass = height-px summed over the
-// carved columns). Starts at `radius0`, grows quickly - ~1.5-2 s of rolling
-// makes a proper big ball - then saturates so it cannot eat the whole drift.
-constexpr float kSnowballGrowth = 240.f;
-constexpr float kSnowballMaxRadiusFactor = 7.5f;
-
-inline float SnowballRadius(float mass, float radius0) {
-  const float r = radius0 * std::sqrt(1.f + std::max(0.f, mass) / kSnowballGrowth);
-  return std::min(r, radius0 * kSnowballMaxRadiusFactor);
-}
-
 // ---- lifting and dropping a ball ------------------------------------------
 // The surface is a floor, not a rail: the ball may be lifted freely and only
 // cannot sink below the edge.
@@ -387,13 +377,8 @@ inline float AvoidCraterDepositX(float x, float craterCenterX, float craterRadiu
   return craterCenterX + (d >= 0.f ? 1.f : -1.f) * craterRadius * 1.2f;
 }
 
-inline bool SnowballSurfaceHit(float localX, float clickY, float surfaceTop, float width,
-                               float columnStep, std::span<const float> heights) {
-  if (localX < 0.f || localX >= width || heights.empty()) return false;
-  const auto column = std::min(static_cast<size_t>(localX / columnStep), heights.size() - 1);
-  const float localSnowHeight = heights[column];
-  return localSnowHeight >= 2.f && clickY >= surfaceTop - localSnowHeight - 2.f && clickY <= surfaceTop + 1.f;
-}
+bool SnowballSurfaceHit(RectI edge, float clickX, float clickY, float pileWidth,
+                        float columnStep, std::span<const float> heights);
 
 inline bool SnowballTaskbarBodyHit(RectI taskbar, int x, int y) {
   return taskbar.contains(x, y) && y > taskbar.top + 1;

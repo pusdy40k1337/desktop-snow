@@ -347,6 +347,43 @@ float PileModel::scatter(float fraction, float massPerParticle, int maxDebris, s
   return removed;
 }
 
+float PileModel::blowSnow(float speed, float dt, float massPerParticle, int maxDebris,
+                         std::vector<PileDebris>& out) {
+  constexpr float threshold = 180.f;  // physical px/s
+  if (speed <= threshold || dt <= 0.f || peak() < 1.5f) return 0.f;
+  const float rate = std::min((speed - threshold) / 480.f, 4.f);
+  const float fraction = -std::expm1(-rate * dt);
+  tmp_.resize(h_.size());
+  float removed = 0.f;
+  for (int i = 0; i < columns(); ++i) {
+    const float h = h_[i];
+    const float neighborMean = 0.5f * (h_[std::max(0, i - 1)] + h_[std::min(columns() - 1, i + 1)]);
+    // Thin the whole profile and soften local peaks without cutting holes.
+    const float erosion = fraction * (h + 0.25f * std::max(0.f, h - neighborMean));
+    tmp_[i] = std::max(0.f, h - erosion);
+    removed += h - tmp_[i];
+  }
+  if (removed <= 0.f) return 0.f;
+  if (maxDebris > 0 && massPerParticle > 0.f) {
+    const int count = static_cast<int>(std::clamp(removed / massPerParticle, 1.f, static_cast<float>(maxDebris)));
+    const float mass = removed / count;
+    float cumulative = 0.f;
+    int emitted = 0;
+    for (int i = 0; i < columns() && emitted < count; ++i) {
+      cumulative += h_[i] - tmp_[i];
+      while (emitted < count && cumulative >= (emitted + 0.5f) * mass) {
+        const float left = i * p_.columnStep;
+        const float x = left + 0.5f * std::min(p_.columnStep, width_ - left);
+        out.push_back({x, h_[i], mass});
+        ++emitted;
+      }
+    }
+  }
+  h_.swap(tmp_);
+  ++version_;
+  return removed;
+}
+
 float PileModel::removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,
                              std::vector<PileDebris>& out) {
   fraction = clampf(fraction, 0.f, 1.f);

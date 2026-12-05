@@ -152,6 +152,41 @@ TEST(pile_shake_ignores_empty_and_subthreshold_snow) {
   CHECK(pile.peak() < 1.5f && !out.empty());
 }
 
+TEST(pile_wind_thins_every_column_even_with_one_particle) {
+  PileModel pile(90.f, PileParams{});
+  pile.settle(10.f, 1.f);
+  std::vector<PileDebris> debris;
+  constexpr float dt = 1.f / 60.f;
+  CHECK(pile.blowSnow(180.f, dt, 2.f, 1, debris) == 0.f);
+  CHECK(debris.empty());
+  const float before = pile.mass();
+  const float removed = pile.blowSnow(660.f, dt, 2.f, 1, debris);
+  CHECK(removed > 0.f);
+  CHECK_NEAR(removed, before - pile.mass(), 1e-4);
+  CHECK(debris.size() == 1u);
+  CHECK_NEAR(debris.front().mass, removed, 1e-5);
+  const float after = 10.f * std::exp(-dt);
+  for (float height : pile.heights()) CHECK_NEAR(height, after, 1e-5);
+  debris.clear();
+  CHECK(pile.blowSnow(660.f, dt, 2.f, 0, debris) > 0.f);
+  CHECK(debris.empty());
+  for (float height : pile.heights()) CHECK_NEAR(height, after * std::exp(-dt), 1e-5);
+}
+
+TEST(pile_wind_softens_local_peaks_and_spares_nearly_empty_piles) {
+  PileModel pile(90.f, PileParams{});
+  pile.settle(1.49f, 1.f);
+  std::vector<PileDebris> debris;
+  CHECK(pile.blowSnow(1800.f, 1.f / 60.f, 2.f, 16, debris) == 0.f);
+  CHECK(debris.empty());
+  for (float height : pile.heights()) CHECK(height == 1.49f);
+  pile.deposit(pile.columnCenter(15), 16.f);
+  const float peak = pile.height(15), flat = pile.height(5);
+  CHECK(pile.blowSnow(660.f, 1.f / 60.f, 2.f, 16, debris) > 0.f);
+  CHECK(pile.height(15) / peak < pile.height(5) / flat);
+  CHECK(pile.height(15) > pile.height(14));
+}
+
 TEST(pile_remove_range_is_local) {
   PileModel m(300, Params());
   m.settle(10, 1, nullptr);

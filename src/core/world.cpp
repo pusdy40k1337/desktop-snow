@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "snowball.h"
+
 namespace snow {
 
 namespace {
@@ -141,6 +143,32 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
     p.alpha = 0.95f;
     p.layer = 2;
     p.monitor = 0;
+    particles_.push_back(p);
+  }
+}
+
+void World::blowWindowSnow(Surface& s, float dt) {
+  debrisTmp_.clear();
+  const int budget = std::min(s_.reducedMotion ? 6 : 16, s_.maxParticles - static_cast<int>(particles_.size()));
+  const float removed = s.pile.blowSnow(s.speed, dt, 2.2f * s.scale * s.scale, budget, debrisTmp_);
+  if (removed > 0.f) s.dragShedSnow = true;
+  const Vec2 wind(-s.velocity.x * 0.35f, -s.velocity.y * 0.25f);
+  for (const auto& d : debrisTmp_) {
+    Particle p;
+    p.kind = ParticleKind::Debris;
+    p.x = static_cast<float>(s.rect.left) + d.localX;
+    p.y = BaseY(s, p.x) - d.height * rng_.range(0.65f, 1.f);
+    p.prevY = p.y;
+    p.vx = wind.x + rng_.range(-22.f, 22.f) * s.scale;
+    p.vy = wind.y + rng_.range(-15.f, 15.f) * s.scale;
+    p.size = rng_.range(1.6f, 3.6f) * s.scale;
+    p.gravity = 160.f * s.scale;
+    p.terminalVy = 150.f * s.scale;
+    p.life = p.maxLife = rng_.range(0.5f, 0.95f);
+    p.alpha = p.debrisAlpha = 0.62f;
+    p.snowMass = d.mass;
+    p.sourceSurface = s.id;
+    p.layer = 2;
     particles_.push_back(p);
   }
 }
@@ -344,11 +372,19 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     s.lastSeen = now_;
     s.velocity = w.velocity;
     s.speed = w.velocity.length();
-    if (s.speed > static_cast<float>(s_.scatter.joltMinSpeed)) s.lastFastVel = w.velocity;
 
     computeExposure(s, windows);
 
-    ScatterEvent ev = s.scatter.update(now_, dt, s.speed, w.accel);
+    ScatterEvent ev;
+    if (w.dragging && !s.isTaskbar) {
+      // Keep tracking the regrowth delay while the continuous trail handles the drag.
+      s.scatter.update(now_, dt, std::min(s.speed, static_cast<float>(s_.scatter.stillSpeed)), 0);
+      if (!s.resizing) blowWindowSnow(s, dt);
+    } else {
+      s.dragShedSnow = false;
+      if (s.speed > static_cast<float>(s_.scatter.joltMinSpeed)) s.lastFastVel = w.velocity;
+      ev = s.scatter.update(now_, dt, s.speed, w.accel);
+    }
     if (ev.fraction > 0.f) {
       debrisTmp_.clear();
       float mpp = 2.2f * s.scale * s.scale;
@@ -431,10 +467,15 @@ float World::craterPile(uint64_t surfaceId, float localX, float halfWidth, float
   return it->second.pile.crater(localX, halfWidth, depth, dir);
 }
 
-float World::carvePile(uint64_t surfaceId, float x0, float x1) {
+float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area) {
   auto it = surfaces_.find(surfaceId);
-  if (it == surfaces_.end()) return 0.f;
-  return it->second.pile.carveRange(x0, x1);
+  if (it == surfaces_.end() || !it->second.active) return radius;
+  PileModel& pile = it->second.pile;
+  const float half = radius * 0.85f;
+  const float left = std::max(0.f, std::min(from, to) - half);
+  const float right = std::min(pile.width(), std::max(from, to) + half);
+  const float eatenMass = pile.carveRange(left, right);
+  return GrowSnowball(area, eatenMass, minRadius);
 }
 
 void World::puff(Vec2 at, int count, float scale) {
@@ -692,7 +733,7 @@ void World::updateParticles(float dt) {
       if (p.settleT >= 0.f) {
         p.settleT += dt;  // 0.12 s absorb: sink 2-3 px, alpha -> 0
         p.y += 12.f * dt;
-        p.alpha = std::max(0.f, 1.f - p.settleT / 0.12f);
+        p.alpha = (p.sourceSurface ? p.debrisAlpha : 1.f) * std::max(0.f, 1.f - p.settleT / 0.12f);
         if (p.settleT >= 0.12f) p.maxLife = -1;
         continue;
       }
@@ -707,6 +748,7 @@ void World::updateParticles(float dt) {
       bool absorbed = false;
       for (auto& [sid, sf] : surfaces_) {
         if (sf.resizing || sf.pile.width() <= 0.f) continue;
+        if (p.sourceSurface == sid && p.maxLife - p.life < 0.18f) continue;
         if (p.x < static_cast<float>(sf.rect.left) || p.x >= static_cast<float>(sf.rect.right)) continue;
         const float sy = SurfaceY(sf, p.x);
         if (p.prevY <= sy && p.y >= sy) {
@@ -716,14 +758,14 @@ void World::updateParticles(float dt) {
           sf.pile.deposit(lx, mass, &sf.exposed);
           p.y = sy - 1.f;
           p.settleT = 0.f;
-          p.alpha = 0.95f;
+          p.alpha = p.debrisAlpha;
           absorbed = true;
           break;
         }
       }
       if (absorbed) continue;
       float lifeFrac = p.life / p.maxLife;
-      p.alpha = 0.95f * std::min(1.f, lifeFrac / 0.4f);
+      p.alpha = p.debrisAlpha * std::min(1.f, lifeFrac / 0.4f);
       if (p.y > bottomAll + 60.f) p.maxLife = -1;
       continue;
     }

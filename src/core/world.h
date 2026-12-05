@@ -31,7 +31,8 @@ struct WindowInput {
   float scale = 1;         // DPI scale of the monitor holding the top edge
   Vec2 velocity;           // px/s, smoothed
   float accel = 0;         // px/s^2
-  bool moveSize = false;   // inside an interactive move/resize loop
+  bool moveSize = false;   // interactive resize
+  bool dragging = false;  // interactive translation
 };
 
 enum class ParticleKind : uint8_t { Flake = 0, Debris = 1, Confetti = 2 };
@@ -44,6 +45,8 @@ struct Particle {
   float flutterAmp = 0, flutterPhase = 0, flutterFreq = 0;  // sideways sway while falling
   float settleT = -1;         // >= 0: absorbing into a drift (0.12 s)
   float snowMass = 0;        // tracked mass for debris shaken off a pile
+  uint64_t sourceSurface = 0;
+  float debrisAlpha = 0.95f;
   float size = 3;            // diameter px
   float alpha = 1;
   float life = 0, maxLife = 0;  // maxLife 0 = recycled flake (immortal)
@@ -75,6 +78,7 @@ struct Surface {
   PileModel pile;
   ScatterDetector scatter;
   uint32_t shakeRevision = 0;
+  bool dragShedSnow = false;
   std::vector<uint8_t> exposed;  // per column: pile base not covered by a higher window
   double lastSeen = 0;
   Vec2 velocity;
@@ -149,7 +153,7 @@ class World {
   void puff(Vec2 p, int count, float scale);
   // A rolling snowball scooped the snow in [x0, x1) local px of this edge.
   // Returns the collected mass (height-px); the pile keeps its own relaxation.
-  float carvePile(uint64_t surfaceId, float x0, float x1);
+  float scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area);
   // A resting snowball presses the drift under it (arc dent, snow to the rim).
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
   // Bump of snow left where a snowball shattered.
@@ -182,6 +186,7 @@ class World {
   void spawnFlake(Particle& p, uint16_t monitor, bool anywhere);
   void spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread,
                    bool gentle = false, bool carryColumnMass = false);
+  void blowWindowSnow(Surface& s, float dt);
   void updateGusts(float dt);
   void updateCursor(float dt);
   void updateParticles(float dt);

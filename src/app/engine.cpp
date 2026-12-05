@@ -130,6 +130,13 @@ struct FrameTiming {
 constexpr double kMinLead = 0.0015;
 constexpr double kFadeIn = 0.6;  // s, overlay content fading in after a pause
 
+std::optional<RectI> ReadVisibleWindowRect(HWND window, ShadowInset inset) {
+  RECT raw{};
+  if (!GetWindowRect(window, &raw)) return std::nullopt;
+  const RectI visible = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), inset);
+  return visible.empty() ? std::nullopt : std::optional<RectI>(visible);
+}
+
 }  // namespace
 
 struct Engine::Impl {
@@ -224,24 +231,17 @@ struct Engine::Impl {
 
   // Snowballs: a ball rolled out of a drift stays on the edge after the mouse
   // is released, can be picked up again and stacked into a snowman.
-  struct Ball {
+  struct Ball : SnowballRollState {
     uint32_t id = 0;
-    uint64_t surface = 0;
-    float localX = 0;   // px from the surface's left end (follows the window)
-    float y = 0;        // centre Y in screen px: the edge is a floor, not a rail
     float vy = 0;       // falling speed after release in the air
     float vx = 0;       // horizontal speed in flight / sliding after a landing
-    float flightX = 0;  // absolute screen X while flying between edges
     bool falling = false;
-    float mass = 0, radius0 = 6, radius = 6, spin = 0;
     bool held = false;
-    std::optional<POINT> creationPress;
     uint32_t atopOf = 0;  // ball id this one rests on (0 = on the edge)
     int stack = 0;        // how many balls rest on this one
     int tierIndex = 0;    // 1 = middle ball, 2 = top ball of the tower
     double hitT0 = -1;    // train knock start time, < 0 = not hit
     int hitDir = 1;
-    bool roofActive = false;  // riding a one-way window roof while held
     float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
     double squashT0 = -1;  // impact squash start; burst when it elapses
     float burstVx = 0, burstVy = 0, burstSpeed = 0;
@@ -265,6 +265,8 @@ struct Engine::Impl {
   DWORD mouseThreadId = 0;
   struct SnowballHitSnapshot {
     struct Edge {
+      HWND window = nullptr;  // taskbar hits use the published rectangle
+      ShadowInset inset;
       RectI rect;
       float width, step;
       std::vector<float> heights;
@@ -284,9 +286,12 @@ struct Engine::Impl {
   bool CanCaptureSnowballPress(POINT pt) const;
   void ForwardRejectedSnowballClick(UINT msg, POINT pt);
   HWND moveCand_ = nullptr;
+  std::optional<ShadowInset> dragInset_;
+  HWND releasedMove_ = nullptr;
+  std::optional<ShadowInset> releasedInset_;
+  double releaseSampleUntil_ = 0;
   DragMotion dragMotion_;
-  std::optional<RectI> dragBounds_;  // last late sample, reused by the next simulation step
-  bool dragResized_ = false;
+  std::optional<RectI> dragBounds_;
   bool dragSampled_ = false;
   uint64_t dragLayerId_ = 0;
   Vec2 dragOffset_;
@@ -390,7 +395,8 @@ struct Engine::Impl {
   bool SyncLatch() const;
   bool PredictOn() const;
   bool Frame(const FrameTiming& ft);  // true if anything was presented
-  void BuildInputs(const FrameTiming& ft);
+  void BuildInputs(const FrameTiming& ft, bool sculptPress);
+  ShadowInset WindowInset(const TrackedWindow& window) const;
   void UpdateDecor(double now);
   SimSettings MakeSimSettings() const;
   void ConfigureWorld();
@@ -405,7 +411,8 @@ struct Engine::Impl {
   // Snowball rolling: press on a snow drift, drag to scoop it up and grow.
   static LRESULT CALLBACK MouseHookProc(int code, WPARAM w, LPARAM l);
   bool OnSnowballMouse(UINT msg, POINT pt);  // true = swallow the click
-  void UpdateSnowball(double now, float dt);
+  void UpdateSnowball(double now, float dt, uint32_t downSeq, uint32_t upSeq);
+  void UpdateHeldSnowball(Ball& b, POINT pt);
   bool SnowballSurfaceAt(POINT pt, const Surface*& out, float& localX) const;
   void ClearWindowRect(const RectI& rect, float cornerRadius);
   IDWriteTextFormat* Format(std::unordered_map<int, ComPtr<IDWriteTextFormat>>& cache, const wchar_t* family,
@@ -1080,8 +1087,6 @@ void Engine::Impl::LogStats(bool final) {
 
 FrameTiming Engine::Impl::Pace() {
   FrameTiming ft;
-  // Swap chains ready for a new frame = DWM has latched our previous one.
-  WaitSwapChains(0.05);
   const HWND mv = WindowInMoveSize();
   double now = Now();
   double period = 1.0 / 60.0, next = 0;
@@ -1090,7 +1095,7 @@ FrameTiming Engine::Impl::Pace() {
                                fs.timeFrequency.QuadPart > 0;
   DWM_TIMING_INFO ti{};
   ti.cbSize = sizeof(ti);
-  const bool haveTiming = (mv || !haveComposition) &&
+  const bool haveTiming = (mv || moveCand_ || !haveComposition) &&
                           SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod;
   const double refresh = haveTiming ? QpcToSeconds(static_cast<int64_t>(ti.qpcRefreshPeriod)) : 0;
   if (std::isfinite(refresh) && refresh > 0 && refresh < 1.0) ft.dragPeriod = refresh;
@@ -1114,21 +1119,12 @@ FrameTiming Engine::Impl::Pace() {
   if (tracker) tracker->HotWindows(now, hot);
   // GUI_INMOVESIZE covers both moving and resizing: only a real size change is
   // economy mode; a move keeps every composition (snow stays glued to the frame).
-  if (mv != moveCand_) {
-    if (moveCand_ && tracker) tracker->RequestRescan();
-    if (mv) motion.erase(mv);
-    dragMotion_.sample(0, std::nullopt, now, period);
-    dragBounds_.reset();
-    dragResized_ = false;
-    moveCand_ = mv;
-  }
-  windowResizing_ = dragResized_;
-  if (tracker) tracker->SetResizing(mv != nullptr);
   bool moving = !hot.empty() || opts.harness || mv != nullptr;
   // The fps cap is for idle snowfall only: while a window moves every
   // composition needs a fresh pile position, or the pile lags a whole refresh
   // on every skipped one.
-  next = ChooseFrameTarget(next, lastTarget, period, EffectiveFpsCap(), moving && !c.remoteSession && !windowResizing_);
+  next = ChooseFrameTarget(next, lastTarget, period, EffectiveFpsCap(),
+                           moving && !c.remoteSession && !(mv && mv == moveCand_ && windowResizing_));
   ft.period = period;
   ft.latch = SyncLatch() && moving;
   if (ft.latch) {
@@ -1156,7 +1152,30 @@ FrameTiming Engine::Impl::Pace() {
   return ft;
 }
 
-void Engine::Impl::BuildInputs(const FrameTiming& ft) {
+void Engine::Impl::BuildInputs(const FrameTiming& ft, bool sculptPress) {
+  const HWND mv = WindowInMoveSize();
+  const HWND released = mv != moveCand_ ? moveCand_ : nullptr;
+  if (mv != moveCand_) {
+    if (released) {
+      motion.erase(released);
+      releasedMove_ = released;
+      releasedInset_ = dragInset_;
+      // DWM may still report the preceding presented position at button-up.
+      releaseSampleUntil_ = ft.sample + 2.0 * ft.dragPeriod;
+    }
+    if (mv) motion.erase(mv);
+    dragMotion_.sample(0, std::nullopt, ft.sample, ft.dragPeriod);
+    dragInset_.reset();
+    dragBounds_.reset();
+    windowResizing_ = false;
+    moveCand_ = mv;
+    if (tracker && released) tracker->RequestRescan();
+  }
+  if (ft.sample > releaseSampleUntil_) {
+    releasedMove_ = nullptr;
+    releasedInset_.reset();
+  }
+  if (tracker) tracker->SetResizing(mv != nullptr);
   inputs.clear();
   inputSrc.clear();
   if (!snap) return;
@@ -1168,40 +1187,55 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     const HotWindow* h = nullptr;
     for (const auto& hw : hot)
       if (hw.hwnd == tw.hwnd) h = &hw;
-    if (moveCand_ == tw.hwnd && dragBounds_) {
-      const RectI& bounds = *dragBounds_;
-      r = RECT{bounds.left, bounds.top, bounds.right, bounds.bottom};
+    const bool dragging = tw.hwnd == mv;
+    const bool endingDrag = !dragging && (tw.hwnd == releasedMove_ || (h && h->moveSize));
+    const bool measure = dragging || endingDrag || (sculptPress && !tw.isTaskbar);
+    if (measure) {
+      if (dragging && !dragInset_) dragInset_ = tw.inset;
+      if (const auto bounds = ReadVisibleWindowRect(tw.hwnd, WindowInset(tw)))
+        r = RECT{bounds->left, bounds->top, bounds->right, bounds->bottom};
     } else if (DwmReadAllowed(moveCand_ != nullptr) && (h || pollDue)) {
       // Outside a move/resize loop, poll DWM periodically and for hot windows.
       RECT fr;
       if (GetFrameBounds(tw.hwnd, fr)) r = fr;
     }
     MotionTracker& mt = motion[tw.hwnd];
-    // During drag, SampleDrag feeds this tracker once per measured frame.
-    if (tw.hwnd != moveCand_) {
-      mt.addSample(ft.sample, Vec2d(r.left, r.top));
-      if (h) mt.noteInputEvent(h->lastEvent, h->interval);
+    const uint64_t id = reinterpret_cast<uintptr_t>(tw.hwnd);
+    const Surface* previous = dragging ? world.surface(id) : nullptr;
+    const bool positionChanged = previous && (previous->rect.left != r.left || previous->rect.top != r.top);
+    if (previous) {
+      const bool sizeChanged = previous->rect.width() != r.right - r.left ||
+                               previous->rect.height() != r.bottom - r.top;
+      // Keep the resize cache while the pointer pauses. Resume translation if
+      // the window moves at its new size, including after crossing a DPI boundary.
+      if (sizeChanged || positionChanged) windowResizing_ = sizeChanged;
     }
+    if (endingDrag) mt.reset(ft.sample, Vec2d(r.left, r.top));
+    else mt.addSample(ft.sample, Vec2d(r.left, r.top));
+    if (h && !measure) mt.noteInputEvent(h->lastEvent, h->interval);
     long dx = 0, dy = 0;
     bool resizing = (r.right - r.left) != (tw.frame.right - tw.frame.left) ||
                     (r.bottom - r.top) != (tw.frame.bottom - tw.frame.top);
-    if (predict && h && !h->moveSize && tw.hwnd != moveCand_ && !resizing) {
+    if (predict && h && !measure && !resizing) {
       bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
       Vec2d p = stepped ? mt.predictStepped(ft.target, ft.sample) : mt.predict(ft.target, ft.sample);
       dx = std::lround(p.x - r.left);
       dy = std::lround(p.y - r.top);
     }
     WindowInput wi;
-    wi.id = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(tw.hwnd));
+    wi.id = id;
     wi.rect = RectI(r.left + dx, r.top + dy, r.right + dx, r.bottom + dy);
     wi.z = tw.z;
     wi.holdsSnow = tw.holdsSnow;
     wi.isTaskbar = tw.isTaskbar;
     wi.cornerRadius = tw.cornerRadius;
     wi.scale = tw.scale;
-    wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
-    wi.accel = static_cast<float>(mt.accelMagnitude());
-    wi.moveSize = (h && h->moveSize) || (tw.hwnd == moveCand_ && windowResizing_);
+    if (!endingDrag && (!dragging || (positionChanged && !windowResizing_))) {
+      wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
+      wi.accel = static_cast<float>(mt.accelMagnitude());
+    }
+    wi.moveSize = dragging && windowResizing_;
+    wi.dragging = dragging && !windowResizing_;
     inputs.push_back(wi);
     inputSrc.push_back(&tw);
 
@@ -1244,29 +1278,25 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   }
 }
 
+ShadowInset Engine::Impl::WindowInset(const TrackedWindow& window) const {
+  if (window.hwnd == moveCand_) return dragInset_.value_or(window.inset);
+  if (window.hwnd == releasedMove_) return releasedInset_.value_or(window.inset);
+  return window.inset;
+}
+
 void Engine::Impl::SampleDrag(double period) {
   if (!moveCand_) return;
   const uint64_t id = reinterpret_cast<uintptr_t>(moveCand_);
   const auto input = std::find_if(inputs.begin(), inputs.end(), [id](const WindowInput& w) { return w.id == id; });
-  RECT raw{};
-  dragBounds_.reset();
-  if (GetWindowRect(moveCand_, &raw)) {
-    const ShadowInset inset = input == inputs.end() ? ShadowInset{} : inputSrc[input - inputs.begin()]->inset;
-    const RectI bounds = ApplyShadowInset(RectI(raw.left, raw.top, raw.right, raw.bottom), inset);
-    if (!bounds.empty()) dragBounds_ = bounds;
-  }
-  const double sampledAt = Now();
-  const DragSample sample = dragMotion_.sample(id, dragBounds_, sampledAt, period);
-  if (dragBounds_ && !sample.resized) {
-    motion[moveCand_].addSample(sampledAt, Vec2d(dragBounds_->left, dragBounds_->top));
-  } else {
-    motion.erase(moveCand_);
-  }
-  dragResized_ = sample.resized;
-  windowResizing_ = dragResized_;
-  if (!dragBounds_ || input == inputs.end() || sample.resized) return;
+  if (input == inputs.end() || !dragInset_) return;
+  dragBounds_ = ReadVisibleWindowRect(moveCand_, *dragInset_);
+  const bool held = HookLeftButtonDown();
+  const DragSample sample = dragMotion_.sample(id, held ? dragBounds_ : std::nullopt, Now(), period);
+  if (!dragBounds_) return;
   const RectI& latest = *dragBounds_;
-  if (latest.width() != input->rect.width() || latest.height() != input->rect.height()) return;
+  windowResizing_ = windowResizing_ ||
+                    latest.width() != input->rect.width() || latest.height() != input->rect.height();
+  if (windowResizing_) return;
   dragLayerId_ = id;
   dragOffset_ = Vec2(static_cast<float>(latest.left - input->rect.left + sample.lead.x),
                      static_cast<float>(latest.top - input->rect.top + sample.lead.y));
@@ -1639,7 +1669,7 @@ bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& vi
   const bool shook = g.shakeRevision != s.shakeRevision;
   if (shook) visualH[s.id] = s.pile.heights();
   if (shook || finishResize || (!g.fill && (translating || resizing)) ||
-      (!translating && !(resizing && g.fill) &&
+      ((!translating || s.dragShedSnow) && !(resizing && g.fill) &&
        (visualMoved || s.resizeDirty || (versionChanged && Now() - g.builtAt >= 0.040)))) {
     BuildPileGeom(s, g);
     g.builtAt = Now();
@@ -1915,6 +1945,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
   if (!dragSampled_) {
+    // Both overlays on a monitor seam draw from the same post-wait sample.
     dragSampled_ = true;
     SampleDrag(ft.dragPeriod);
   }
@@ -2089,10 +2120,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       const RectI& viewport = moving ? dragViewport : ov.rect;
       const bool resizing = windowResizing_ && w.id == reinterpret_cast<uintptr_t>(moveCand_) && dragBounds_;
       const RectI& rect = resizing ? *dragBounds_ : w.rect;
-      if (!rect.intersects(viewport)) continue;
+      const bool windowIntersects = rect.intersects(viewport);
+      if (!moving && !windowIntersects) continue;
       const D2D1_MATRIX_3X2_F& layerBase = moving ? dragBase : base;
       if (moving) dc->SetTransform(layerBase);
-      if (content) ClearWindowRect(rect, w.cornerRadius);
+      if (content && windowIntersects) ClearWindowRect(rect, w.cornerRadius);
       if (!w.isTaskbar) {
         if (const Surface* s = world.surface(w.id)) {
           if (s->active && DrawPile(*s, rect, viewport, layerBase)) content = true;
@@ -2103,14 +2135,16 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     // Sparkles: small four-point glints fading in and out on pile tops.
     for (const auto& sp : world.sparkles()) {
-      if (!ov.rect.containsF(sp.x, sp.y)) continue;
+      const Vec2 offset = sp.surface == dragLayerId_ ? dragOffset_ : Vec2{};
+      const float x = sp.x + offset.x, y = sp.y + offset.y;
+      if (!ov.rect.containsF(x, y)) continue;
       float u = static_cast<float>((now - sp.t0) / sp.dur);
       if (u < 0 || u > 1) continue;
       float a = std::sin(u * kPi);
       float s = sp.size * (0.6f + 0.4f * a);
       ID2D1SolidColorBrush* br = brush(CurTheme().sparkle, 0.9f * a);
-      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sp.x, sp.y), s * 0.18f, s), br);
-      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(sp.x, sp.y), s, s * 0.18f), br);
+      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s * 0.18f, s), br);
+      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s, s * 0.18f), br);
       content = true;
     }
     if (DrawParticles(ov)) content = true;
@@ -2160,14 +2194,17 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       content = true;
     }
     for (const auto& b : balls) {
-      const bool moving = dragLayerId_ && b.surface == dragLayerId_ && !b.falling && !b.held;
+      const bool moving = dragLayerId_ && b.surface == dragLayerId_ && !b.falling && (!b.held || b.rolling);
       const Vec2 offset = moving ? dragOffset_ : Vec2{};
       Vec2 p = BallPos(b);
       if (b.hitT0 >= 0 && b.squashT0 < 0) {
         const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
         if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
       }
-      if (!ov.rect.containsF(p.x + offset.x, p.y + offset.y)) continue;
+      const float x = p.x + offset.x, y = p.y + offset.y;
+      const float extent = b.radius * 1.5f;  // include the impact squash across monitor seams
+      if (x + extent <= ov.rect.left || x - extent >= ov.rect.right ||
+          y + extent <= ov.rect.top || y - extent >= ov.rect.bottom) continue;
       if (moving) dc->SetTransform(dragBase);
       if (b.squashT0 >= 0) {
         const BallSquash sq = BallSquashScale(static_cast<float>(ft.target - b.squashT0));
@@ -2324,8 +2361,14 @@ void Engine::Impl::PublishSnowballHits() {
   auto hits = std::make_shared<SnowballHitSnapshot>();
   for (const Surface* s : world.drawOrder()) {
     if (s->isTaskbar) hits->taskbars.push_back(s->rect);
-    if (s->pile.peak() >= 2.f)
-      hits->edges.push_back({s->rect, s->pile.width(), s->pile.step(), s->pile.heights()});
+    if (s->pile.peak() < 2.f) continue;
+    const HWND window = reinterpret_cast<HWND>(static_cast<uintptr_t>(s->id));
+    const auto src = std::find_if(inputSrc.begin(), inputSrc.end(),
+                                  [window](const TrackedWindow* tw) { return tw->hwnd == window; });
+    if (src != inputSrc.end()) {
+      hits->edges.push_back({s->isTaskbar ? nullptr : window, WindowInset(**src),
+                             s->rect, s->pile.width(), s->pile.step(), s->pile.heights()});
+    }
   }
   for (auto& b : balls) {
     if (!b.held && TowerRoot(&b)) hits->towers.push_back({BallPos(b), b.radius});
@@ -2342,9 +2385,16 @@ bool Engine::Impl::CanCaptureSnowballPress(POINT pt) const {
   const float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
   for (const auto& b : hits->towers)
     if (BallHitTest(x, y, b.center.x, b.center.y, b.radius)) return !ForeignPopupAt(pt);
-  for (const auto& edge : hits->edges)
-    if (SnowballSurfaceHit(x - edge.rect.left, y, static_cast<float>(edge.rect.top),
-                          edge.width, edge.step, edge.heights)) return !ForeignPopupAt(pt);
+  for (const auto& edge : hits->edges) {
+    RectI rect = edge.rect;
+    if (edge.window) {
+      if (!IsWindowVisible(edge.window) || IsIconic(edge.window)) continue;
+      const auto visible = ReadVisibleWindowRect(edge.window, edge.inset);
+      if (!visible) continue;
+      rect = *visible;
+    }
+    if (SnowballSurfaceHit(rect, x, y, edge.width, edge.step, edge.heights)) return !ForeignPopupAt(pt);
+  }
   return false;
 }
 
@@ -2360,11 +2410,10 @@ bool Engine::Impl::SnowballSurfaceAt(POINT pt, const Surface*& out, float& local
   // The draw order runs bottom to top. The last match is the visible edge.
   out = nullptr;
   for (const Surface* s : world.drawOrder()) {
-    const float lx = static_cast<float>(pt.x) - static_cast<float>(s->rect.left);
-    if (SnowballSurfaceHit(lx, static_cast<float>(pt.y), static_cast<float>(s->rect.top),
+    if (SnowballSurfaceHit(s->rect, static_cast<float>(pt.x), static_cast<float>(pt.y),
                            s->pile.width(), s->pile.step(), s->pile.heights())) {
       out = s;
-      localX = lx;
+      localX = static_cast<float>(pt.x - s->rect.left);
     }
   }
   return out != nullptr;
@@ -2423,8 +2472,13 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
       }
       picked->atopOf = 0;
       picked->held = true;
+      picked->rolling = true;
       picked->falling = false;
       picked->vy = 0.f;
+      picked->localX = lx;
+      picked->flightX = static_cast<float>(pt.x);
+      picked->y = BallSurfaceCenterY(static_cast<float>(s->rect.top), picked->radius);
+      picked->pointerToBottom = static_cast<float>(s->rect.top - pt.y);
       sculpting = true;
       return true;
     }
@@ -2436,11 +2490,10 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
     b.localX = lx;
     b.flightX = static_cast<float>(pt.x);
     b.held = true;
-    b.creationPress = pt;
-    b.mass = world.carvePile(s->id, std::clamp(lx - b.radius0 * 0.85f, 0.f, s->pile.width()),
-                             std::clamp(lx + b.radius0 * 0.85f, 0.f, s->pile.width()));
-    b.radius = SnowballRadius(b.mass, b.radius0);
-    b.y = BallFloorY(static_cast<float>(s->rect.top), b.radius, 0.f);
+    b.rolling = true;
+    b.pointerToBottom = static_cast<float>(s->rect.top - pt.y);
+    b.radius = world.scoopSnowball(s->id, lx, lx, b.radius, b.radius0, b.area);
+    b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
     balls.push_back(b);
     sculpting = true;
     // Keep the desk tidy: drop the oldest resting ball once there are too many.
@@ -2465,11 +2518,13 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
     for (auto& b : balls)
       if (b.held) { held = &b; break; }
     if (!held) return false;
+    // Include the last stroke even when the pointer moved and released between frames.
+    if (held->squashT0 < 0) UpdateHeldSnowball(*held, pt);
+    if (!held->held) return true;  // rolled over the edge
+    const Vec2 heldPos = BallPos(*held);
     held->held = false;
-    held->creationPress.reset();
     // Put it down on top of another ball when it lands there: three balls make
     // a snowman.
-    const Vec2 heldPos = BallPos(*held);
     Ball* host = nullptr;
     for (auto& b : balls) {
       if (&b == held || b.held || b.surface != held->surface || b.atopOf || b.stack >= 2) continue;
@@ -2487,10 +2542,9 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
       }
     } else {
       const Surface* rel = world.surface(held->surface);
-      if (rel) held->flightX = static_cast<float>(rel->rect.left) + held->localX;
       const float pointerSpeed = std::sqrt(cursorVx * cursorVx + cursorVy * cursorVy);
       const bool inContact =
-          rel && BallInHoldCorridor(held->y + held->radius, static_cast<float>(rel->rect.top), rel->scale) &&
+          rel && held->rolling &&
           BallInsideWindowSpan(static_cast<float>(rel->rect.left) + held->localX,
                                static_cast<float>(rel->rect.left), static_cast<float>(rel->rect.right),
                                held->radius, 0.35f);
@@ -2499,7 +2553,8 @@ bool Engine::Impl::OnSnowballMouse(UINT msg, POINT pt) {
         held->vx = 0.f;
         held->vy = 0.f;
         held->falling = false;
-        held->y = static_cast<float>(rel->rect.top) - held->radius;
+        held->y = BallSurfaceCenterY(static_cast<float>(rel->rect.top), held->radius);
+        held->sinkOffset = 0.f;
         world.pressPile(held->surface, held->localX, held->radius);
       } else {
         // Free fall / throw with the pointer's velocity (clamped).
@@ -2768,20 +2823,27 @@ void Engine::Impl::UpdateBallDebris(double now, float dt) {
                    ballDebris.end());
 }
 
-void Engine::Impl::UpdateSnowball(double now, float dt) {
+void Engine::Impl::UpdateHeldSnowball(Ball& b, POINT pt) {
+  const int fallDirection = MoveHeldSnowball(world, b, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
+  if (fallDirection == 0) return;
+  b.held = false;
+  b.falling = true;
+  b.vx = fallDirection * 140.f;
+  b.vy = 0.f;
+  sculpting = false;
+}
+
+void Engine::Impl::UpdateSnowball(double now, float dt, uint32_t downSeq, uint32_t upSeq) {
   ballLastNow = now;
   if (dt <= 0.f) dt = 1.f / 60.f;
-  const uint32_t nextBeforeClick = nextBallId;
-  const uint32_t dseq = clickDownSeq.load();
-  if (dseq != seenDownSeq_) {
-    seenDownSeq_ = dseq;
+  if (downSeq != seenDownSeq_) {
+    seenDownSeq_ = downSeq;
     const POINT pt{clickDownX.load(), clickDownY.load()};
     rejectedClickTarget = nullptr;
     if (!OnSnowballMouse(WM_LBUTTONDOWN, pt)) ForwardRejectedSnowballClick(WM_LBUTTONDOWN, pt);
   }
-  const uint32_t useq = clickUpSeq.load();
-  if (useq != seenUpSeq_) {
-    seenUpSeq_ = useq;
+  if (upSeq != seenUpSeq_) {
+    seenUpSeq_ = upSeq;
     const POINT pt{clickUpX.load(), clickUpY.load()};
     if (rejectedClickTarget) ForwardRejectedSnowballClick(WM_LBUTTONUP, pt);
     else OnSnowballMouse(WM_LBUTTONUP, pt);
@@ -2820,63 +2882,17 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
 
   goneBalls.clear();
   for (auto& b : balls) {
-    // The creation press establishes contact before any pointer-driven movement.
-    if (b.id == nextBeforeClick && nextBallId != nextBeforeClick) continue;
-    if (b.held && b.creationPress) {
-      if (!cursorOk || (cp.x == b.creationPress->x && cp.y == b.creationPress->y)) continue;
-      b.creationPress.reset();
-    }
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
     if (b.held) {
-      // One-way roof: a window only catches the ball once its bottom has risen
-      // above the top edge, so lifting from below passes through freely.
-      POINT rp{};
-      const uint64_t prevSurface = b.surface;
-      const bool hadRoof = b.roofActive;
-      b.roofActive = false;
-      if (GetCursorPos(&rp)) {
-        const auto& order = world.drawOrder();  // bottom .. top
-        for (auto it = order.rbegin(); it != order.rend(); ++it) {
-          const Surface* ws = *it;
-          if (!ws || !ws->active || ws->isTaskbar) continue;
-          if (!BallRoofCaptures(b.y + b.radius, static_cast<float>(ws->rect.top), static_cast<float>(rp.x),
-                                static_cast<float>(ws->rect.left), static_cast<float>(ws->rect.right), b.radius)) {
-            continue;
-          }
-          b.surface = ws->id;
-          b.roofActive = true;
-          break;
+      if (cursorOk && b.squashT0 < 0) UpdateHeldSnowball(b, cp);
+      else if (b.rolling) {
+        if (const Surface* s = world.surface(b.surface)) {
+          b.pointerToBottom += static_cast<float>(s->rect.top) - (b.y + b.radius);
+          b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
+          b.flightX = static_cast<float>(s->rect.left) + b.localX;
         }
       }
-      if (hadRoof && !b.roofActive) {
-        const Surface* old = world.surface(prevSurface);
-        if (old && BallOutsideEdge(b.flightX, static_cast<float>(old->rect.left), static_cast<float>(old->rect.right))) {
-          // Rolled off the side: release the drag and fall from where it is.
-          b.held = false;
-          b.falling = true;
-          b.vx = (b.flightX < static_cast<float>(old->rect.left) ? -1.f : 1.f) * 140.f;
-          b.vy = 0.f;
-          sculpting = false;
-          continue;
-        }
-      }
-      // Dragging down over the Dock/taskbar: switch the contact surface at once.
-      POINT hp{};
-      if (GetCursorPos(&hp)) {
-        for (const Surface* ts : world.drawOrder()) {
-          if (!ts || !ts->active || !ts->isTaskbar) continue;
-          if (hp.x < ts->rect.left || hp.x > ts->rect.right) continue;
-          if (!BallInTaskbarZone(b.y + b.radius, b.y, static_cast<float>(ts->rect.top), ts->scale)) continue;
-          if (b.surface != ts->id) {
-            b.surface = ts->id;
-            b.falling = false;
-            b.vy = 0.f;
-            b.vx = 0.f;
-            b.flightX = static_cast<float>(ts->rect.left) + b.localX;
-          }
-          break;
-        }
-      }
+      if (b.squashT0 < 0) continue;
     }
     const Surface* s = world.surface(b.surface);
     if (b.squashT0 >= 0) {
@@ -2967,58 +2983,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
       continue;
     }
 
-    if (b.held) {
-      if (!s) continue;
-      const float edgeTop = static_cast<float>(s->rect.top);
-      POINT pt{};
-      if (!GetCursorPos(&pt)) continue;
-      const float lx = static_cast<float>(pt.x) - static_cast<float>(s->rect.left);
-      float wantedY = static_cast<float>(pt.y);
-      // Absolute taskbar floor, even when the ball belongs to a window above it.
-      for (const Surface* ts : world.drawOrder()) {
-        if (!ts || !ts->active || !ts->isTaskbar) continue;
-        if (pt.x < ts->rect.left || pt.x > ts->rect.right) continue;
-        wantedY = std::min(wantedY, static_cast<float>(ts->rect.top) - b.radius);
-      }
-      // Roof captured: the frame is a solid floor (never sink into the window);
-      // without a roof the ball just follows the pointer.
-      const bool inSpan =
-          BallInsideWindowSpan(static_cast<float>(pt.x), static_cast<float>(s->rect.left),
-                               static_cast<float>(s->rect.right), b.radius, 0.35f);
-      // The taskbar never has a "roof": it is a plain floor while the pointer is
-      // in the rolling corridor and there is snow under it.
-      const bool onTaskbar = s->isTaskbar && BallInHoldCorridor(wantedY + b.radius, edgeTop, s->scale);
-      const bool contact = (b.roofActive && inSpan) || onTaskbar;
-      const float from = b.localX;
-      const float dx = lx - from;
-      const bool hasSnow = s->pile.heightAt(lx) > 0.5f || s->pile.heightAt(from) > 0.5f;
-      if (contact) {
-        b.y = std::min(wantedY, edgeTop - b.radius);  // roof: no sinking into the window
-        if (hasSnow && std::fabs(dx) > 0.01f) {
-          b.radius = BallRollRadius(b.radius, dx, b.radius0);
-          const float half = std::max(3.f, b.radius * 0.85f);
-          const float step = std::max(3.f, b.radius0);
-          const int n = std::max(1, static_cast<int>(std::fabs(dx) / step) + 1);
-          float collected = 0.f;
-          for (int i = 1; i <= n; ++i) {
-            const float mid = from + dx * static_cast<float>(i) / static_cast<float>(n);
-            const float a = std::clamp(mid - half, 0.f, s->pile.width());
-            const float e = std::clamp(mid + half, 0.f, s->pile.width());
-            collected += world.carvePile(b.surface, a, e);
-          }
-          b.mass += collected;
-          b.spin += dx / std::max(4.f, b.radius);
-          world.pressPile(b.surface, lx, b.radius);
-        }
-      } else {
-        // Free follow: only the taskbar floor (already applied to wantedY).
-        b.y = wantedY;
-      }
-      b.localX = lx;
-      b.flightX = static_cast<float>(s->rect.left) + lx;
-      continue;
-    }
-
     // Lying on its edge: rolling friction, a dent under the ball, and it rides
     // the window when the window moves.
     if (s) {
@@ -3027,7 +2991,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt) {
         b.localX = std::clamp(b.localX + b.vx * dt, 0.f, std::max(0.f, s->pile.width()));
       }
       world.pressPile(b.surface, b.localX, b.radius);
-      b.y = static_cast<float>(s->rect.top) - b.radius + b.sinkOffset;
+      b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius) + b.sinkOffset;
       b.flightX = static_cast<float>(s->rect.left) + b.localX;
     }
   }
@@ -3057,19 +3021,27 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   if (frameTrace) std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
   double t0 = ft.sample;
   snap = tracker ? tracker->Snapshot() : nullptr;
-  BuildInputs(ft);
-  // Resize/move classification happens in Pace(), before the frame target is chosen.
+  // Sample the input event markers in up/down order so a captured down always
+  // gets measured bounds before the render thread consumes its paired up.
+  const uint32_t upSeq = clickUpSeq.load();
+  const uint32_t downSeq = clickDownSeq.load();
+  BuildInputs(ft, downSeq != seenDownSeq_);
   if (tracker) {
     tracker->TakeDestroyed(destroyedTmp);
     for (HWND h : destroyedTmp) {
       world.windowDestroyed(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h)));
       motion.erase(h);
       lastPrediction.erase(h);
+      if (h == releasedMove_) {
+        releasedMove_ = nullptr;
+        releasedInset_.reset();
+      }
       if (h == moveCand_) {
         moveCand_ = nullptr;
+        dragInset_.reset();
         dragMotion_.sample(0, std::nullopt, ft.sample, ft.dragPeriod);
         dragBounds_.reset();
-        dragResized_ = windowResizing_ = false;
+        windowResizing_ = false;
       }
     }
   }
@@ -3080,8 +3052,8 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
   world.update(ft.target, simDt, inputs);
   if (shared) shared->debris = world.stats().debris;
+  UpdateSnowball(ft.target, simDt, downSeq, upSeq);
   UpdateVisualHeights(simDt);
-  UpdateSnowball(ft.target, static_cast<float>(clampd(dt, 0.0, 0.1)));
   UpdateDecor(ft.target);
   PublishSnowballHits();
   ScanPopupMenus(ft.target);
@@ -3109,7 +3081,6 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
     motion.erase(moveCand_);
     dragMotion_.sample(0, std::nullopt, ft.sample, ft.period);
     dragBounds_.reset();
-    dragResized_ = false;
   }
   ++stats.frames;
   bool movingNow = !hot.empty() || opts.harness || WindowInMoveSize() != nullptr;
@@ -3223,9 +3194,11 @@ void Engine::Impl::Run() {
       if (moveCand_) motion.erase(moveCand_);
       dragMotion_.sample(0, std::nullopt, 0, 0);
       dragBounds_.reset();
-      dragResized_ = false;
+      windowResizing_ = false;
       continue;
     }
+    // Finish the previous presents on all active monitors before sampling and drawing.
+    WaitSwapChains(0.05);
     FrameTiming ft = Pace();
     if (stop) break;
     // Nothing on screen and nothing moving (e.g. "Nothing falling", no
