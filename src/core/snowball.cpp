@@ -38,11 +38,15 @@ SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& b, std::optional<
   const float desiredY = pointer ? pointer->y + b.grabOffsetY : b.y;
   if (!b.lifted && pointer && desiredY + b.radius < top - 14.f) b.lifted = true;
   if (b.lifted && pointer) {
-    // Airborne hold: the ball follows the cursor exactly, no surface snapping.
-    b.flightX = x;
-    b.y = desiredY;
-    b.localX = std::clamp(x - left, 0.f, s->pile.width());
-    return SnowballRoll::Held;
+    const bool backOnSurface = desiredY + b.radius >= top - 14.f && x >= left && x <= right;
+    if (!backOnSurface) {
+      // Airborne hold: the ball follows the cursor exactly, no surface snapping.
+      b.flightX = x;
+      b.y = desiredY;
+      b.localX = std::clamp(x - left, 0.f, s->pile.width());
+      return SnowballRoll::Held;
+    }
+    b.lifted = false;  // lowered back onto the edge: resume rolling
   }
   const float lx = std::clamp(x - left, 0.f, s->pile.width());
   const float dx = lx - b.localX;

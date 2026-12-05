@@ -67,3 +67,30 @@ TEST(train_advances_while_fully_occluded_and_finishes_its_route) {
     actors.update(frame * 0.1, 0.1f, monitors, {});
   CHECK(!actors.train().active);
 }
+
+TEST(train_2d_occlusion_keeps_parts_not_covered_by_windows) {
+  const RectI strip(0, 800, 400, 900);
+  // A window entirely above the train never clips it (old 1D logic cut the strip).
+  const TrainWindow above[] = {{{50, 500, 200, 700}, "App", true, false, false}};
+  CHECK(VisibleTrainRects(strip, above).empty());
+  // A window overlapping only the upper half hides exactly that 2D area.
+  const TrainWindow top[] = {{{50, 780, 200, 820}, "App", true, false, false}};
+  const auto topRects = VisibleTrainRects(strip, top);
+  CHECK(topRects.size() == 1);
+  CHECK(topRects[0].left == 50 && topRects[0].top == 800 && topRects[0].right == 200 &&
+        topRects[0].bottom == 820);
+  // One window covering the whole strip height hides only its x range.
+  const TrainWindow full[] = {{{100, 750, 300, 950}, "App", true, false, false}};
+  const auto fullRects = VisibleTrainRects(strip, full);
+  CHECK(fullRects.size() == 1);
+  CHECK(fullRects[0].left == 100 && fullRects[0].right == 300 && fullRects[0].top == 800 &&
+        fullRects[0].bottom == 900);
+  // Cloaked/iconic/invisible/shell windows are not occluders.
+  const TrainWindow ignored[] = {
+      {{0, 800, 400, 900}, "Cloaked", true, false, true},
+      {{0, 800, 400, 900}, "Minimized", true, true, false},
+      {{0, 800, 400, 900}, "Hidden", false, false, false},
+      {{0, 800, 400, 900}, "Shell_TrayWnd", true, false, false},
+  };
+  CHECK(VisibleTrainRects(strip, ignored).empty());
+}

@@ -17,6 +17,19 @@ bool IsTrainOccluderClass(std::string_view className) {
   return std::ranges::none_of(excluded, [&](std::string_view name) { return matches(className, name); });
 }
 
+std::vector<RectI> VisibleTrainRects(RectI strip, std::span<const TrainWindow> windows) {
+  std::vector<RectI> out;
+  if (strip.empty()) return out;
+  for (const TrainWindow& window : windows) {
+    if (!window.visible || window.iconic || window.cloaked.value_or(true) ||
+        !IsTrainOccluderClass(window.className))
+      continue;
+    const RectI overlap = strip.intersect(window.bounds);
+    if (!overlap.empty()) out.push_back(overlap);
+  }
+  return out;
+}
+
 std::vector<HorizontalInterval> VisibleTrainIntervals(RectI strip, std::span<const TrainWindow> windows) {
   if (strip.empty()) return {};
   std::vector<HorizontalInterval> covered;

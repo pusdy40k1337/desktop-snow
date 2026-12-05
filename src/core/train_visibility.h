@@ -25,5 +25,9 @@ struct TrainWindow {
 
 bool IsTrainOccluderClass(std::string_view className);
 std::vector<HorizontalInterval> VisibleTrainIntervals(RectI strip, std::span<const TrainWindow> windows);
+// Strict 2D occlusion: the exact intersection of the train strip with every
+// visible, non-cloaked, non-iconic window rectangle. A window above the strip
+// yields nothing; a window that only overlaps the top hides only that part.
+std::vector<RectI> VisibleTrainRects(RectI strip, std::span<const TrainWindow> windows);
 
 }  // namespace snow

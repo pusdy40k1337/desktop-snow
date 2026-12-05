@@ -2132,19 +2132,53 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
           return w.id == reinterpret_cast<uintptr_t>(moveCand_);
         });
         const auto windows = TrainWindowCoverage(strip, moveCand_, drag != inputs.end() ? &drag->rect : nullptr);
-        for (const auto& visible : VisibleTrainIntervals(strip, windows)) {
-          // The current transform maps screen pixels to this overlay's target.
-          dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(visible.left), static_cast<float>(strip.top),
-                                            static_cast<float>(visible.right), static_cast<float>(strip.bottom)),
-                                  D2D1_ANTIALIAS_MODE_ALIASED);
-          if (sprites.train)
-            DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
-                       0.f, 1.f);
-          else
-            decorR.DrawTrain(f, tr);
-          dc->PopAxisAlignedClip();
-          content = true;
+        // Strict 2D occlusion: draw the train through a geometric mask equal to
+        // the strip minus every visible window rectangle. Windows above the train
+        // do not clip it; a window covering only the upper part hides only there.
+        const std::vector<RectI> occluders = VisibleTrainRects(strip, windows);
+        ComPtr<ID2D1PathGeometry> mask;
+        bool masked = false;
+        if (d2dFactory && SUCCEEDED(d2dFactory->CreatePathGeometry(&mask))) {
+          ComPtr<ID2D1GeometrySink> sink;
+          if (SUCCEEDED(mask->Open(&sink))) {
+            sink->BeginFigure(D2D1::Point2F(static_cast<float>(strip.left), static_cast<float>(strip.top)),
+                              D2D1_FIGURE_BEGIN_FILLED);
+            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.right), static_cast<float>(strip.top)));
+            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.right), static_cast<float>(strip.bottom)));
+            sink->AddLine(D2D1::Point2F(static_cast<float>(strip.left), static_cast<float>(strip.bottom)));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink->Close();
+            masked = true;
+            for (const RectI& r : occluders) {
+              ComPtr<ID2D1RectangleGeometry> rg;
+              d2dFactory->CreateRectangleGeometry(
+                  D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right),
+                              static_cast<float>(r.bottom)),
+                  &rg);
+              ComPtr<ID2D1PathGeometry> next;
+              if (!rg || FAILED(d2dFactory->CreatePathGeometry(&next))) continue;
+              ComPtr<ID2D1GeometrySink> nextSink;
+              if (FAILED(next->Open(&nextSink))) continue;
+              if (FAILED(mask->CombineWithGeometry(rg.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, nextSink.Get()))) {
+                continue;
+              }
+              nextSink->Close();
+              mask.Attach(next.Detach());
+            }
+          }
         }
+        if (masked) {
+          D2D1_LAYER_PARAMETERS lp = D2D1::LayerParameters(D2D1::InfiniteRect(), mask.Get(),
+                                                           D2D1_ANTIALIAS_MODE_ALIASED);
+          dc->PushLayer(lp, nullptr);
+        }
+        if (sprites.train)
+          DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
+                     0.f, 1.f);
+        else
+          decorR.DrawTrain(f, tr);
+        if (masked) dc->PopLayer();
+        content = true;
       }
     }
     if (actors.yeti().active && actors.yeti().monitor == idx) {
@@ -2431,8 +2465,7 @@ std::vector<SnowballSphere> Engine::Impl::SnowballSpheres(bool displayed) const 
   std::vector<SnowballSphere> hits;
   hits.reserve(balls.size());
   for (const auto& b : balls) {
-    const Surface* support = world.surface(b.surface);
-    if (!support || !support->active || b.held || b.falling || b.squashT0 >= 0 || b.hitT0 >= 0) continue;
+    // Any ball can be grabbed again: resting, stacked, held or falling.
     hits.push_back({b.id, BallPos(b, displayed), b.radius, b.surface});
   }
   return hits;
@@ -2440,7 +2473,9 @@ std::vector<SnowballSphere> Engine::Impl::SnowballSpheres(bool displayed) const 
 
 bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float pointerY) {
   const Surface* support = world.surface(b.surface);
-  if (!support || !support->active || b.held || b.falling || b.squashT0 >= 0 || b.hitT0 >= 0) return false;
+  const Vec2 grabbedPos = BallPos(b);
+  const bool airborne = b.falling || b.lifted || b.atopOf != 0 || b.held || !support || !support->active ||
+                        b.squashT0 >= 0 || b.hitT0 >= 0;
   if (Ball* parent = FindBall(b.atopOf)) {
     b.localX = parent->localX;
     --parent->stack;
@@ -2450,12 +2485,19 @@ bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float po
   b.atopOf = 0;
   b.tierIndex = 0;
   b.held = true;
+  b.falling = false;
   b.vx = b.vy = b.sinkOffset = 0.f;
+  b.squashT0 = -1;
+  b.hitT0 = -1;
   b.grabOffsetX = centerX - pointerX;
-  b.flightX = static_cast<float>(support->rect.left) + b.localX;
-  b.y = BallSurfaceCenterY(static_cast<float>(support->rect.top), b.radius);
+  b.flightX = grabbedPos.x;
+  b.y = grabbedPos.y;
+  if (!airborne && support) {
+    b.flightX = static_cast<float>(support->rect.left) + b.localX;
+    b.y = BallSurfaceCenterY(static_cast<float>(support->rect.top), b.radius);
+  }
   b.grabOffsetY = b.y - pointerY;
-  b.lifted = false;
+  b.lifted = airborne;
   sculpting = true;
   return true;
 }
@@ -2536,6 +2578,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
   UpdateHeldSnowball(*held, pt);
   if (!held->held) return true;
   if (held->lifted) {
+    held->lifted = false;
     held->held = false;
     held->falling = true;
     const float dx = pointerX && previousPointerX ? *pointerX - *previousPointerX : 0.f;

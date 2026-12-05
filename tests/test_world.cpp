@@ -1065,4 +1065,10 @@ TEST(held_ball_lifts_above_the_surface_and_rolls_horizontally) {
   MoveHeldSnowball(w, b, Vec2(b.flightX + 40.f, b.y - 25.f));
   CHECK(b.lifted);
   CHECK_NEAR(b.y, grabbedY - 45.f, 0.01f);
+  // Lowered back onto the edge: rolling resumes, snapped to surfaceTop - radius.
+  const float top = 500.f;
+  const float pointerAtSurface = top - b.radius - b.grabOffsetY;
+  MoveHeldSnowball(w, b, Vec2(b.flightX + 10.f, pointerAtSurface));
+  CHECK(!b.lifted);
+  CHECK_NEAR(b.y, top - b.radius, 0.01f);
 }
