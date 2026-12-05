@@ -326,8 +326,8 @@ TEST(grab_hitbox_is_the_ball_plus_two_pixels) {
 }
 
 TEST(snowball_surface_click_uses_only_the_clicked_column) {
-  constexpr float heights[] = {1.99f, 20.f, 2.f, 0.f};
-  const auto hit = [&](float x, float y) {
+  const float heights[] = {1.99f, 20.f, 2.f, 0.f};
+  const auto hit = [&heights](float x, float y) {
     return SnowballSurfaceHit(x, y, 100.f, 12.f, 3.f, heights);
   };
   CHECK(!hit(2.99f, 100.f));
