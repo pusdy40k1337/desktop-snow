@@ -17,3 +17,6 @@ reference/macos-electron/node_modules/
 reference/macos-electron/dist/
 reference/macos-electron/release/
 reference/macos-electron/build/
+
+# local Codex configuration
+.codex/
