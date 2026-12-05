@@ -52,6 +52,28 @@ TEST(pacing_never_targets_a_composition_twice) {
   CHECK_NEAR(ChooseFrameTarget(1.0, 0.99, period, 60, true), 1.0, 1e-9);
 }
 
+TEST(pacing_late_start_spends_the_remaining_time_on_the_same_composition) {
+  const double target = 1.0, period = 0.015625;
+  const double now = target - 0.001;
+  CHECK_NEAR(UpcomingComposition(target, now, period), target, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, 0.004, 0.0015), now, 1e-9);
+  CHECK_NEAR(UpcomingComposition(target, target, period), target + period, 1e-9);
+  CHECK_NEAR(UpcomingComposition(target, target + 3.25 * period, period), target + 4 * period, 1e-9);
+}
+
+TEST(pacing_keeps_read_late_using_only_the_remaining_work) {
+  FrameCosts costs;
+  for (int i = 0; i < 31; ++i) costs.record(0.005, 0.001);
+  costs.record(0.008, 0.004);
+  const double target = 1.0, period = 0.015625, now = target - period, margin = 0.0015;
+  CHECK_NEAR(FrameWorkStart(target, now, period, costs.work(), margin), 0.9935, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, costs.render(), margin), 0.9975, 1e-9);
+  costs.record(0.009, 0.003);
+  CHECK_NEAR(costs.work(), 0.008, 1e-9);
+  CHECK_NEAR(costs.render(), 0.003, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, 0.030, margin), now, 1e-9);
+}
+
 // ---- fullscreen detection ---------------------------------------------------
 
 static FsMonitor Mon(RectI r, RectI work) { return FsMonitor{r, work}; }

@@ -45,8 +45,8 @@ class MotionTracker {
   // still window never jitters.
   Vec2d predict(double tTarget, double now) const;
   // Step-aware variant: input devices move windows in periodic steps, so only
-  // whole steps expected before tTarget are added (none if the next step is
-  // due after tTarget). Falls back to predict() without an input interval.
+  // predict a step in the unobserved interval, using a position change and
+  // its matching event as evidence for the phase.
   Vec2d predictStepped(double tTarget, double now) const;
 
  private:
@@ -57,12 +57,12 @@ class MotionTracker {
   std::array<Sample, kCap> buf_{};
   size_t head_ = 0, count_ = 0;
   Vec2d last_, vel_, acc_, prevVel_;
-  double lastT_ = 0, lastChangeT_ = 0, prevAccT_ = 0;
+  Vec2d lastDelta_, previousDelta_;
+  double lastT_ = 0, lastChangeT_ = 0;
   double stepInterval_ = 0.008;
   double externalInterval_ = 0;
   double lastEventT_ = 0;     // time of the latest input step reported by events
-  double prevSampleT_ = 0;
-  bool changedLast_ = false;  // the latest sample saw a new position
+  double changeFromT_ = 0, changeToT_ = 0;  // reads bracketing the latest observed change
 };
 
 struct ScatterParams {

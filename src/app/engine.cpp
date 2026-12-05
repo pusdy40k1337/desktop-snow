@@ -21,7 +21,6 @@
 #endif
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -124,10 +123,17 @@ struct SnowmanDraw {
 
 struct FrameTiming {
   double sample = 0, target = 0, period = 1.0 / 60;
+  double margin = 0, lateStart = 0, lateWait = 0;
   bool latch = false;
 };
 
-constexpr double kMinLead = 0.0015;
+struct WindowDrawTrace {
+  HWND hwnd;
+  double sample;
+  RectI measured, drawn;
+  Vec2d velocity;
+};
+
 constexpr double kFadeIn = 0.6;  // s, overlay content fading in after a pause
 
 std::optional<RectI> ReadWindowRect(HWND window) {
@@ -196,6 +202,9 @@ struct Engine::Impl {
   World world;
   ActorSystem actors;
   std::unordered_map<HWND, MotionTracker> motion;
+  std::unordered_map<HWND, MotionTracker> drawMotion;
+  std::unordered_map<uint64_t, Vec2> drawOffsets;
+  std::vector<WindowDrawTrace> drawTrace;
   std::unordered_map<uint64_t, PileGeom> pileGeoms;
   // Displayed heights: eased copy of each pile's target heightmap so a mouse
   // stroke is smoothed, never a per-event jump.
@@ -249,9 +258,9 @@ struct Engine::Impl {
   uint32_t nextBallId = 1;
   std::vector<SnowballSnowmanSpawn> spawns;
   Ball* FindBall(uint32_t id);
-  std::vector<SnowballSphere> SnowballSpheres() const;
+  std::vector<SnowballSphere> SnowballSpheres(bool displayed = false) const;
   bool GrabSnowball(Ball& ball, float pointerX, float centerX);
-  Vec2 BallPos(const Ball& b) const;
+  Vec2 BallPos(const Ball& b, bool displayed = false) const;
   void KnockBalls(double now, const TrainHitBox& hb);
   void SpawnSnowmanFromTower(Ball& base, double now);
   Ball* TowerRoot(Ball* ball);
@@ -327,8 +336,7 @@ struct Engine::Impl {
   HANDLE timer = nullptr;
   bool hiResTimer = false;
   double lastTarget = 0, prevSimTime = 0;
-  std::array<double, 32> costHist{};
-  size_t costIdx = 0;
+  FrameCosts frameCosts;
   double lastLead = 0;
   // debug statistics
   double fpsWindowStart = 0;
@@ -379,13 +387,15 @@ struct Engine::Impl {
   bool windowResizing_ = false;
   bool SyncLatch() const;
   bool PredictOn() const;
-  bool Frame(const FrameTiming& ft);  // true if anything was presented
+  bool Frame(FrameTiming ft);  // true if anything was presented
   void BuildInputs(const FrameTiming& ft);
+  void ReadDrawFrames(FrameTiming& ft, HWND previousDrag);
+  Vec2 DrawOffset(uint64_t surface) const;
   void UpdateDecor(double now);
   SimSettings MakeSimSettings() const;
   void ConfigureWorld();
   // drawing
-  bool RenderOverlay(Overlay& ov, const FrameTiming& ft);
+  bool RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag);
   bool DrawPile(const Surface& s, const RectI& rect, const RectI& viewport, const D2D1_MATRIX_3X2_F& base);
   void BuildPileGeom(const Surface& s, PileGeom& g);
   bool DrawParticles(const Overlay& ov);
@@ -1075,10 +1085,10 @@ FrameTiming Engine::Impl::Pace() {
   double period = 1.0 / 60.0, next = 0;
   DCOMPOSITION_FRAME_STATISTICS fs{};
   const bool haveComposition = dcomp && SUCCEEDED(dcomp->GetFrameStatistics(&fs)) &&
-                               fs.timeFrequency.QuadPart > 0;
+                               fs.timeFrequency.QuadPart > 0 && fs.nextEstimatedFrameTime.QuadPart > 0;
   DWM_TIMING_INFO ti{};
   ti.cbSize = sizeof(ti);
-  const bool haveTiming = (mv || moveCand_ || !haveComposition) &&
+  const bool haveTiming = !haveComposition &&
                           SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod;
   const double refresh = haveTiming ? QpcToSeconds(static_cast<int64_t>(ti.qpcRefreshPeriod)) : 0;
   if (haveComposition) {
@@ -1092,45 +1102,34 @@ FrameTiming Engine::Impl::Pace() {
   } else {
     next = now + period;
   }
-  now = Now();
   period = clampd(period, 1.0 / 400.0, 1.0 / 20.0);
   lastPeriod = period;
+  now = Now();
   if (next < now - 1.0 || next > now + 1.0) next = now + period;  // nonsense estimate
-  while (next <= now) next += period;
-
   if (tracker) tracker->HotWindows(now, hot);
   // GUI_INMOVESIZE covers both moving and resizing: only a real size change is
   // economy mode; a move keeps every composition (snow stays glued to the frame).
-  bool moving = !hot.empty() || opts.harness || mv != nullptr;
+  const bool moving = !hot.empty() || opts.harness || mv || moveCand_;
   // The fps cap is for idle snowfall only: while a window moves every
   // composition needs a fresh pile position, or the pile lags a whole refresh
   // on every skipped one.
-  next = ChooseFrameTarget(next, lastTarget, period, EffectiveFpsCap(),
+  now = Now();
+  next = ChooseFrameTarget(UpcomingComposition(next, now, period), lastTarget, period, EffectiveFpsCap(),
                            moving && !c.remoteSession && !(mv && mv == moveCand_ && windowResizing_));
   ft.period = period;
   ft.latch = SyncLatch() && moving;
+  ft.margin = (opts.latchMarginOverride >= 0 ? opts.latchMarginOverride : c.settings.sync.latchMarginMs) / 1000.0;
   if (ft.latch) {
-    // Late latch: sample window positions as close to the composition deadline as
-    // our measured render cost allows, so the pile and the window land in the same
-    // DWM frame. The 90th percentile cost keeps one slow frame from widening the
-    // window for the next 32 frames.
-    std::array<double, 32> sorted = costHist;
-    std::sort(sorted.begin(), sorted.end());
-    double cost = sorted[sorted.size() * 9 / 10];
-    double margin = (opts.latchMarginOverride >= 0 ? opts.latchMarginOverride : c.settings.sync.latchMarginMs) / 1000.0;
-    double lead = clampd(cost + margin, kMinLead, period - 0.001);
-    while (next - lead < now) next += period;
-    SleepUntil(next - lead, true);
-    lastLead = lead;
+    SleepUntil(FrameWorkStart(next, now, period, frameCosts.work(), ft.margin), true);
   } else {
-    // vsync: start right after the previous composition; the frame is shown at `next`.
+    // Vsync starts scene work on the preceding composition cadence.
     SleepUntil(next - period, false);
-    lastLead = next - Now();
   }
   ft.sample = Now();
-  ft.target = next;
+  ft.target = UpcomingComposition(next, ft.sample, period);
+  lastLead = ft.target - ft.sample;
   if (tracker) tracker->HotWindows(ft.sample, hot);
-  lastTarget = next;
+  lastTarget = ft.target;
   return ft;
 }
 
@@ -1147,8 +1146,6 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   inputs.clear();
   inputSrc.clear();
   if (!snap) return;
-  const bool predict = PredictOn();
-  const bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
   for (const auto& tw : snap->windows) {
     const auto it = std::find_if(hot.begin(), hot.end(), [&](const HotWindow& h) { return h.hwnd == tw.hwnd; });
     const HotWindow* h = it != hot.end() ? &*it : nullptr;
@@ -1171,13 +1168,6 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     WindowInput wi;
     wi.id = reinterpret_cast<uintptr_t>(tw.hwnd);
     wi.rect = measured;
-    // The configured predictor is for externally moving windows. A live GUI
-    // drag already has authoritative user32 coordinates, including at release.
-    if (predict && h && raw && !interactive && !endingDrag && !resized) {
-      const Vec2d p = stepped ? mt.predictStepped(ft.target, ft.sample) : mt.predict(ft.target, ft.sample);
-      wi.rect = measured.offset(static_cast<int>(std::lround(p.x - position.x)),
-                               static_cast<int>(std::lround(p.y - position.y)));
-    }
     wi.z = tw.z;
     wi.holdsSnow = tw.holdsSnow;
     wi.isTaskbar = tw.isTaskbar;
@@ -1191,25 +1181,6 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     wi.dragging = interactive && !windowResizing_;
     inputs.push_back(wi);
     inputSrc.push_back(&tw);
-
-    if (h) {
-      // Debug estimate only. SnowHarness measures the two edges in captured pixels.
-      auto pred = lastPrediction.find(tw.hwnd);
-      if (pred != lastPrediction.end() && ft.sample >= pred->second.first - 0.002) {
-        double err = std::hypot(pred->second.second.x - position.x, pred->second.second.y - position.y);
-        hotErrPx = err;
-        hotErrAvg = hotErrAvg * 0.95 + err * 0.05;
-      }
-      lastPrediction[tw.hwnd] = {ft.target, Vec2d(wi.rect.left, wi.rect.top)};
-      hotSpeed = mt.speed();
-      if (telemetry) {
-        std::fprintf(telemetry, "%llu,%.4f,%.4f,%s,%.3f,%p,%d,%d,%d,%d,%.1f,%.1f,%.3f\n",
-                     static_cast<unsigned long long>(frameNo), ft.sample * 1000.0, ft.target * 1000.0,
-                     ft.latch ? "latch" : "vsync", (ft.target - ft.sample) * 1000.0, static_cast<void*>(tw.hwnd),
-                     measured.left, measured.top, wi.rect.left, wi.rect.top, mt.velocity().x, mt.velocity().y,
-                     lastCostMs);
-      }
-    }
   }
   if (snap->seq != lastSnapSeqPruned && (frameNo % 120) == 0) {
     lastSnapSeqPruned = snap->seq;
@@ -1222,6 +1193,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
       bool alive = false;
       for (const auto& tw : snap->windows) alive = alive || tw.hwnd == it->first;
       if (!alive) {
+        drawMotion.erase(it->first);
         lastPrediction.erase(it->first);
         measuredRects.erase(it->first);
         it = motion.erase(it);
@@ -1229,6 +1201,91 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
         ++it;
       }
     }
+  }
+}
+
+Vec2 Engine::Impl::DrawOffset(uint64_t surface) const {
+  const auto it = drawOffsets.find(surface);
+  return it == drawOffsets.end() ? Vec2() : it->second;
+}
+
+void Engine::Impl::ReadDrawFrames(FrameTiming& ft, HWND previousDrag) {
+  if (ft.lateStart > 0) return;  // share one set of window positions across monitors
+  const double ready = Now();
+  // Scene preparation and the desktop layer have finished. Time the remaining
+  // draw and present work independently of the work already done this frame.
+  if (!c.remoteSession && !windowResizing_ && (opts.harness || !hot.empty() || moveCand_ || previousDrag))
+    SleepUntil(FrameWorkStart(ft.target, ready, ft.period, frameCosts.render(), ft.margin), true);
+  ft.lateStart = Now();
+  ft.lateWait = ft.lateStart - ready;
+  lastLead = ft.target - ft.lateStart;
+  const HWND mv = WindowInMoveSize();
+  if (tracker) tracker->HotWindows(ft.lateStart, hot);
+  if (hot.empty() && !mv && !moveCand_ && !previousDrag) {
+    drawMotion.clear();
+    return;
+  }
+  const bool predict = PredictOn();
+  const bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
+  for (size_t i = 0; i < inputs.size(); ++i) {
+    WindowInput& w = inputs[i];
+    const TrackedWindow& tw = *inputSrc[i];
+    const HWND hwnd = tw.hwnd;
+    const auto it = std::find_if(hot.begin(), hot.end(), [hwnd](const HotWindow& h) { return h.hwnd == hwnd; });
+    const bool manual = hwnd == mv || hwnd == moveCand_ || hwnd == previousDrag ||
+                        (it != hot.end() && it->moveSize);
+    if (w.isTaskbar || w.moveSize || (!manual && it == hot.end())) {
+      drawMotion.erase(hwnd);
+      continue;
+    }
+    const auto measured = RereadFrameTranslation(w.rect, ReadWindowRect(hwnd), tw.inset.value_or(ShadowInset{}));
+    const double sample = Now();
+    if (!measured) {
+      drawMotion.erase(hwnd);
+      continue;
+    }
+    // A failed or skipped read next frame must retain this measured position.
+    measuredRects[hwnd] = *measured;
+    RectI drawn = *measured;
+    const Vec2d position(measured->left, measured->top);
+    Vec2d velocity;
+    if (predict && !manual) {
+      MotionTracker& mt = drawMotion[hwnd];
+      mt.addSample(sample, position);
+      if (it != hot.end()) mt.noteInputEvent(it->lastEvent, it->interval);
+      velocity = mt.velocity();
+      const Vec2d p = stepped ? mt.predictStepped(ft.target, sample) : mt.predict(ft.target, sample);
+      drawn = drawn.offset(static_cast<int>(std::lround(p.x - position.x)),
+                           static_cast<int>(std::lround(p.y - position.y)));
+    } else {
+      drawMotion.erase(hwnd);
+      const auto mt = motion.find(hwnd);
+      if (mt != motion.end()) velocity = mt->second.velocity();
+    }
+    if (drawn != w.rect) {
+      drawOffsets.emplace(w.id, Vec2(static_cast<float>(drawn.left - w.rect.left),
+                                     static_cast<float>(drawn.top - w.rect.top)));
+      w.rect = drawn;
+    }
+    // These are estimates for the debug HUD. The harness compares captured pixels.
+    const auto pred = lastPrediction.find(hwnd);
+    if (pred != lastPrediction.end() && sample >= pred->second.first) {
+      hotErrPx = (pred->second.second - position).length();
+      hotErrAvg = hotErrAvg * 0.95 + hotErrPx * 0.05;
+    }
+    lastPrediction[hwnd] = {ft.target, Vec2d(drawn.left, drawn.top)};
+    hotSpeed = velocity.length();
+    if (telemetry) drawTrace.push_back({hwnd, sample, *measured, drawn, velocity});
+  }
+  if (drawOffsets.empty()) return;
+  for (auto& item : layoutLocal) {
+    const Vec2 offset = DrawOffset(item.hwnd);
+    item.baseX += offset.x;
+    item.baseY += offset.y;
+    item.left += offset.x;
+    item.right += offset.x;
+    item.top += offset.y;
+    item.bottom += offset.y;
   }
 }
 
@@ -1470,7 +1527,6 @@ void Engine::Impl::UpdateDecor(double now) {
   bool pendingUpdates;
   {
     std::lock_guard<std::mutex> lock(mu);
-    layout = layoutLocal;
     pendingUpdates = !updates.empty();
   }
   if (pendingUpdates && notify && (frameNo % 30) == 0) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
@@ -1805,7 +1861,7 @@ bool Engine::Impl::DrawDebug(const Overlay& ov, const FrameTiming& ft) {
            L"surfaces %d/%d  flakes %d  debris %d  bursts %d\n"
            L"wind %.0f  gust %.2f  battery %d  reduced %d",
            fps, 1.0 / ft.period, EffectiveFpsCap(), ft.latch ? L"late-latch" : L"vsync", PredictOn() ? L"on" : L"off",
-           lastLead * 1000.0, lastCostMs, *std::max_element(costHist.begin(), costHist.end()) * 1000.0, hot.size(),
+           lastLead * 1000.0, lastCostMs, frameCosts.maxWork() * 1000.0, hot.size(),
            hotSpeed, hotErrPx, hotErrAvg, st.activeSurfaces, st.surfaces, st.flakes, st.debris, st.bursts,
            static_cast<double>(world.wind()), static_cast<double>(world.gust()), c.batteryMode ? 1 : 0,
            c.reducedMotion ? 1 : 0);
@@ -1876,7 +1932,7 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   return true;
 }
 
-bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
+bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
   dc->BeginDraw();
@@ -1902,6 +1958,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
   }
   if (opts.harness) {
+    ReadDrawFrames(ft, previousDrag);
     content = DrawHarness(ov) || content;
   } else {
     gfx::DecorFrame f;
@@ -1962,6 +2019,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     auto drawSnowmenOn = [&](uint64_t surfaceId) {
       for (const auto& dr : snowmenDraw) {
         if (dr.surfaceId != surfaceId) continue;
+        const Vec2 pos = dr.base + DrawOffset(surfaceId);
         auto kit = knockedAt.find(dr.sm->id);
         bool flying = false;
         double kt = 0;
@@ -1969,7 +2027,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
           kt = now - kit->second.t0;
           flying = !KnockAt(kt, kit->second.dir, kit->second.seed).done;
         }
-        SnowmanBox b = SnowmanBounds(dr.base, dr.height);
+        SnowmanBox b = SnowmanBounds(pos, dr.height);
         RectI box(static_cast<int>(b.left) - 40, static_cast<int>(b.top) - 40, static_cast<int>(b.right) + 40,
                   static_cast<int>(b.bottom) + 20);
         if (!box.intersects(ov.rect)) continue;
@@ -1977,16 +2035,16 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
           // Real parts: three balls, stick arms, coal buttons, scarf, face with
           // the carrot and the hat each fly on their own pose (core/knock.h)
           // and keep their normal shapes and colours.
-          decorR.DrawSnowmanBroken(f, *dr.sm, D2D1::Point2F(dr.base.x, dr.base.y), dr.height, kt,
+          decorR.DrawSnowmanBroken(f, *dr.sm, D2D1::Point2F(pos.x, pos.y), dr.height, kt,
                                    kit->second.dir, kit->second.seed);
           content = true;
           continue;
         }
         if (sprites.snowman)
-          DrawSprite(sprites.snowman.Get(), dr.base.x, dr.base.y, dr.height * easeOutCubic(dr.build), false,
+          DrawSprite(sprites.snowman.Get(), pos.x, pos.y, dr.height * easeOutCubic(dr.build), false,
                      dr.wobble, 1.f);
         else
-          decorR.DrawSnowman(f, *dr.sm, D2D1::Point2F(dr.base.x, dr.base.y), dr.height, dr.build, dr.wobble,
+          decorR.DrawSnowman(f, *dr.sm, D2D1::Point2F(pos.x, pos.y), dr.height, dr.build, dr.wobble,
                              c.decorateMode && c.hoverId == dr.sm->id);
         content = true;
       }
@@ -2035,6 +2093,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       }
       dc->SetTransform(base);
     }
+    ReadDrawFrames(ft, previousDrag);
     // Windows from the bottom of the z-order up: each window hides what is
     // beneath it (that is how piles get clipped by windows in front).
     for (size_t k = inputs.size(); k-- > 0;) {
@@ -2042,7 +2101,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       if (content && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
       if (!w.isTaskbar) {
         if (const Surface* s = world.surface(w.id)) {
-          if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
+          if (s->active && DrawPile(*s, w.rect, ov.rect, base)) content = true;
         }
         drawSnowmenOn(w.id);
       }
@@ -2110,7 +2169,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       content = true;
     }
     for (const auto& b : balls) {
-      Vec2 p = BallPos(b);
+      Vec2 p = BallPos(b, true);
       if (b.hitT0 >= 0 && b.squashT0 < 0) {
         const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
         if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
@@ -2294,10 +2353,13 @@ void Engine::Impl::PublishSnowballHits() {
   auto hits = std::make_shared<SnowballHitSnapshot>();
   for (const Surface* s : world.drawOrder()) {
     if (s->isTaskbar) hits->taskbars.push_back(s->rect);
-    if (s->pile.peak() >= 2.f)
-      hits->edges.push_back({s->rect, s->pile.width(), s->pile.step(), s->pile.heights()});
+    if (s->pile.peak() >= 2.f) {
+      const Vec2 offset = DrawOffset(s->id);
+      const RectI drawn = s->rect.offset(static_cast<int>(offset.x), static_cast<int>(offset.y));
+      hits->edges.push_back({drawn, s->pile.width(), s->pile.step(), s->pile.heights()});
+    }
   }
-  hits->balls = SnowballSpheres();
+  hits->balls = SnowballSpheres(true);
   snowballHits.store(std::move(hits));
 }
 
@@ -2348,29 +2410,30 @@ Engine::Impl::Ball* Engine::Impl::FindBall(uint32_t id) {
   return nullptr;
 }
 
-Vec2 Engine::Impl::BallPos(const Ball& b) const {
+Vec2 Engine::Impl::BallPos(const Ball& b, bool displayed) const {
   if ((b.falling || b.held) && !b.atopOf) return Vec2(b.flightX, b.y);
   const Surface* s = world.surface(b.surface);
   if (!s) return Vec2(b.flightX, b.y);
   const float lx = std::clamp(b.localX, 0.f, s->pile.width());
   if (b.atopOf) {
     if (const Ball* p = const_cast<Impl*>(this)->FindBall(b.atopOf)) {
-      const Vec2 pp = BallPos(*p);
+      const Vec2 pp = BallPos(*p, displayed);
       return Vec2(pp.x, pp.y - p->radius * 0.92f - b.radius * 0.92f);
     }
   }
   const float y = b.squashT0 >= 0 ? static_cast<float>(s->rect.top) - b.radius * 0.45f
                                 : BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius) + b.sinkOffset;
-  return Vec2(static_cast<float>(s->rect.left) + lx, y);
+  const Vec2 pos(static_cast<float>(s->rect.left) + lx, y);
+  return displayed ? pos + DrawOffset(s->id) : pos;
 }
 
-std::vector<SnowballSphere> Engine::Impl::SnowballSpheres() const {
+std::vector<SnowballSphere> Engine::Impl::SnowballSpheres(bool displayed) const {
   std::vector<SnowballSphere> hits;
   hits.reserve(balls.size());
   for (const auto& b : balls) {
     const Surface* support = world.surface(b.surface);
     if (!support || !support->active || b.held || b.falling || b.squashT0 >= 0 || b.hitT0 >= 0) continue;
-    hits.push_back({b.id, BallPos(b), b.radius, b.surface});
+    hits.push_back({b.id, BallPos(b, displayed), b.radius, b.surface});
   }
   return hits;
 }
@@ -2906,10 +2969,11 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
   }
 }
 
-bool Engine::Impl::Frame(const FrameTiming& ft) {
+bool Engine::Impl::Frame(FrameTiming ft) {
   ++frameNo;
-  if (frameTrace) std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
-  double t0 = ft.sample;
+  drawOffsets.clear();
+  drawTrace.clear();
+  const HWND previousDrag = moveCand_;
   snap = tracker ? tracker->Snapshot() : nullptr;
   {
     std::lock_guard<std::mutex> lock(clickMutex);
@@ -2921,6 +2985,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
     for (HWND h : destroyedTmp) {
       world.windowDestroyed(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h)));
       motion.erase(h);
+      drawMotion.erase(h);
       lastPrediction.erase(h);
       measuredRects.erase(h);
       if (h == moveCand_) {
@@ -2951,7 +3016,7 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
       ++stats.stalledSkips;
       continue;
     }
-    bool did = RenderOverlay(ov, ft);
+    bool did = RenderOverlay(ov, ft, previousDrag);
     if (did) {
       ++ov.pending;
       ++stats.presents;
@@ -2959,6 +3024,25 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
     }
     presented = did || presented;
   }
+  const double submitted = Now();
+  if (presented && ft.lateStart > 0) {
+    const double cost = submitted - ft.sample - ft.lateWait;
+    frameCosts.record(cost, submitted - ft.lateStart);
+  }
+  if (!opts.harness) {
+    std::lock_guard<std::mutex> lock(mu);
+    layout = layoutLocal;
+  }
+  if (frameTrace)
+    std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
+  for (const auto& row : drawTrace) {
+    std::fprintf(telemetry, "%llu,%.4f,%.4f,%s,%.3f,%p,%d,%d,%d,%d,%.1f,%.1f,%.3f\n",
+                 static_cast<unsigned long long>(frameNo), row.sample * 1000.0, ft.target * 1000.0,
+                 ft.latch ? "latch" : "vsync", (ft.target - row.sample) * 1000.0, static_cast<void*>(row.hwnd),
+                 row.measured.left, row.measured.top, row.drawn.left, row.drawn.top, row.velocity.x, row.velocity.y,
+                 lastCostMs);
+  }
+  lastCostMs = (submitted - ft.sample - ft.lateWait) * 1000.0;
   if (presented) PublishSnowballHits();
   ++stats.frames;
   bool movingNow = !hot.empty() || opts.harness || moveCand_ != nullptr;
@@ -2970,9 +3054,6 @@ bool Engine::Impl::Frame(const FrameTiming& ft) {
   lastFrameMoving = movingNow;
   lastFrameSample = ft.sample;
   if (shared) InterlockedIncrement64(&shared->frames);
-  double cost = Now() - t0;
-  costHist[costIdx++ % costHist.size()] = cost;
-  lastCostMs = cost * 1000.0;
   ++fpsFrames;
   if (ft.sample - fpsWindowStart >= 1.0) {
     fps = fpsFrames / (ft.sample - fpsWindowStart);
@@ -3018,7 +3099,6 @@ void Engine::Impl::Run() {
       Log("engine: cannot open frame trace %ls", opts.frameTracePath.c_str());
     }
   }
-  costHist.fill(0.002);
   OpenSharedStats();
   RegisterClass();
   hookOwner = this;
@@ -3070,6 +3150,7 @@ void Engine::Impl::Run() {
       prevSimTime = 0;
       lastFrameSample = 0;
       if (moveCand_) motion.erase(moveCand_);
+      drawMotion.clear();
       windowResizing_ = false;
       continue;
     }

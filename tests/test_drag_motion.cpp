@@ -28,3 +28,16 @@ TEST(drag_frame_rejects_an_inset_measured_across_different_window_positions) {
   CHECK(!MeasuredFrameInset(raw, visible.offset(-60, 0), raw));
   CHECK(!MeasuredFrameInset(raw, RectI{}, raw));
 }
+
+TEST(drag_late_read_uses_latest_translation_and_leaves_resizes_to_simulation) {
+  const RectI simulated(108, 200, 892, 792);
+  const RectI raw(100, 200, 900, 800);
+  const auto inset = MeasuredFrameInset(raw, simulated, raw);
+  CHECK(inset.has_value());
+  const auto late = RereadFrameTranslation(simulated, raw.offset(32, -40), *inset);
+  CHECK(late == simulated.offset(32, -40));
+  CHECK(FrameRect(*late, std::nullopt, *inset) == *late);
+  CHECK(RereadFrameTranslation(simulated, raw.offset(-10, 5), *inset) == simulated.offset(-10, 5));
+  CHECK(!RereadFrameTranslation(simulated, std::nullopt, *inset));
+  CHECK(!RereadFrameTranslation(simulated, RectI(100, 200, 880, 800), *inset));
+}

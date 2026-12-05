@@ -15,9 +15,11 @@ void MotionTracker::reset(double t, Vec2d pos) {
   lastT_ = t;
   lastChangeT_ = t;
   vel_ = acc_ = prevVel_ = Vec2d();
+  lastDelta_ = previousDelta_ = Vec2d();
   stepInterval_ = 0.008;
   externalInterval_ = 0;
-  prevAccT_ = t;
+  lastEventT_ = 0;
+  changeFromT_ = changeToT_ = t;
 }
 
 void MotionTracker::noteInputEvent(double t, double interval) {
@@ -74,9 +76,11 @@ void MotionTracker::addSample(double t, Vec2d pos) {
   if (t < lastT_) t = lastT_;
   double dtS = t - lastT_;
   bool changed = std::fabs(pos.x - last_.x) > 0.01 || std::fabs(pos.y - last_.y) > 0.01;
-  prevSampleT_ = lastT_;
-  changedLast_ = changed;
   if (changed) {
+    previousDelta_ = lastDelta_;
+    lastDelta_ = pos - last_;
+    changeFromT_ = lastT_;
+    changeToT_ = t;
     double interval = t - lastChangeT_;
     if (interval > 0.0003 && interval < 0.1) stepInterval_ = stepInterval_ * 0.8 + interval * 0.2;
     if (t > lastChangeT_) lastChangeT_ = t;
@@ -112,19 +116,21 @@ Vec2d MotionTracker::predict(double tTarget, double now) const {
 }
 
 Vec2d MotionTracker::predictStepped(double tTarget, double now) const {
-  if (!moving(now)) return last_;
-  double iv = externalInterval_ > 0 ? externalInterval_ : stepInterval_;
-  // Fine-grained input (>= ~400 Hz mice): event-time jitter is comparable to the
-  // step, so the smooth linear extrapolation measured better (harness, CI VM).
-  if (iv < 0.0025) return predict(tTarget, now);
-  // Phase of the step train: the event time of the latest step when it belongs to
-  // what the sample saw; otherwise the sample time (the event is still in flight).
-  double phase = lastChangeT_;
-  if (lastEventT_ > 0 && (lastEventT_ > prevSampleT_ || !changedLast_)) phase = lastEventT_;
-  double since = std::min(tTarget, lastT_ + p_.maxPredict) - phase;
-  double steps = std::floor(since / iv);
-  if (steps < 1.0) return last_;
-  return last_ + vel_ * (steps * iv);
+  if (!moving(now) || externalInterval_ <= 0 ||
+      lastEventT_ <= changeFromT_ || lastEventT_ > changeToT_) return last_;
+  const double next = lastEventT_ + externalInterval_;
+  // A step due before the last read had its chance to appear in that read.
+  // Replaying it now causes a jump when the window is already stopped.
+  if (next <= std::max(lastT_, now) || next > std::min(tTarget, lastT_ + p_.maxPredict)) return last_;
+  // Forecast just the next step. Two real displacements must support its
+  // direction, and a velocity spike must not exceed either displacement.
+  const auto step = [](double predicted, double observed, double previous) {
+    if (predicted * observed <= 0 || predicted * previous <= 0) return 0.0;
+    return std::copysign(std::min({std::fabs(predicted), std::fabs(observed), std::fabs(previous)}), predicted);
+  };
+  const Vec2d delta = vel_ * externalInterval_;
+  return last_ + Vec2d(step(delta.x, lastDelta_.x, previousDelta_.x),
+                       step(delta.y, lastDelta_.y, previousDelta_.y));
 }
 
 ScatterEvent ScatterDetector::update(double now, double dt, double speed, double accel) {
