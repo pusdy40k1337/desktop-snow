@@ -2010,7 +2010,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
     for (const WindowInput& w : inputs)
       if (!w.isTaskbar) windowBodies.push_back(w.rect);
     // Exact 2D window bodies from DWMWA_EXTENDED_FRAME_BOUNDS (WindowInput::rect).
-    ComPtr<ID2D1PathGeometry> desktopMask = BuildExcludeMask(d2dFactory, ov.rect, windowBodies);
+    ComPtr<ID2D1PathGeometry> desktopMask = BuildExcludeMask(d2dFactory.Get(), ov.rect, windowBodies);
     auto pushDesktopMask = [&]() {
       if (!desktopMask) return false;
       dc->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), desktopMask.Get(),
