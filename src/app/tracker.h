@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -22,7 +23,7 @@ struct TrackedWindow {
   bool isTaskbar = false;
   float cornerRadius = 0;  // px
   float scale = 1;         // DPI scale of the monitor under the top edge
-  ShadowInset inset;       // GetWindowRect -> visible DWM frame correction
+  std::optional<ShadowInset> inset;       // GetWindowRect -> visible DWM frame correction
   DWORD pid = 0;
   std::string process, className, title;
 };
@@ -60,9 +61,8 @@ class WindowTracker {
  private:
   static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD);
   void ThreadMain();
-  void Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild);
+  void Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime);
   void FullRebuild();
-  void UpdateRects();
   void Publish(std::shared_ptr<TrackerSnapshot> snap);
   // Asks the app to re-check fullscreen (rate limited; a timer catches the rest).
   void PostFullscreenCheck();
@@ -81,7 +81,6 @@ class WindowTracker {
 
   // tracker-thread only
   bool dirtyStructure_ = true;
-  std::vector<HWND> dirtyRects_;
   double lastRebuild_ = 0, lastFull_ = 0;
   double lastFsPost_ = 0;
   std::atomic<bool> rescan_{false};

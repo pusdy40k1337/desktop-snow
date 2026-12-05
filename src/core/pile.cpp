@@ -7,6 +7,10 @@
 
 namespace snow {
 
+namespace {
+constexpr float kDepositKernel[] = {0.1f, 0.2f, 0.4f, 0.2f, 0.1f};
+}
+
 void PileModel::reset(float width, const PileParams& p) {
   p_ = p;
   if (p_.columnStep < 1.f) p_.columnStep = 1.f;
@@ -83,12 +87,11 @@ float PileModel::peak() const {
 
 float PileModel::deposit(float localX, float massIn, const std::vector<uint8_t>* exposed) {
   if (h_.empty() || massIn <= 0.f) return massIn;
-  static const float kKernel[5] = {0.1f, 0.2f, 0.4f, 0.2f, 0.1f};
   int c = columnAt(localX);
   int n = columns();
   float overflow = 0.f;
   for (int k = -2; k <= 2; ++k) {
-    float part = massIn * kKernel[k + 2];
+    float part = massIn * kDepositKernel[k + 2];
     int i = c + k;
     if (i < 0 || i >= n || (exposed && i < static_cast<int>(exposed->size()) && !(*exposed)[static_cast<size_t>(i)])) {
       overflow += part;
@@ -105,6 +108,31 @@ float PileModel::deposit(float localX, float massIn, const std::vector<uint8_t>*
   }
   ++version_;
   return overflow;
+}
+
+float PileModel::depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed) {
+  if (h_.empty() || mass <= 0.f) return mass;
+  const int c = columnAt(localX);
+  bool changed = false;
+  auto add = [&](int i, float amount) {
+    if (i < 0 || i >= columns() ||
+        (i < static_cast<int>(exposed.size()) && !exposed[static_cast<size_t>(i)])) return 0.f;
+    float& height = h_[i];
+    const float next = std::clamp(height + amount, height, std::max(height, capAt(i)));
+    const float placed = next - height;
+    height = next;
+    changed = changed || placed > 0.f;
+    return placed;
+  };
+  float remaining = mass;
+  for (int k = -2; k <= 2; ++k)
+    remaining = std::max(0.f, remaining - add(c + k, std::min(remaining, mass * kDepositKernel[k + 2])));
+  for (int d = 0; d < columns() && remaining > 0.f; ++d) {
+    remaining = std::max(0.f, remaining - add(c + d, remaining));
+    if (d != 0 && remaining > 0.f) remaining = std::max(0.f, remaining - add(c - d, remaining));
+  }
+  if (changed) ++version_;
+  return remaining;
 }
 
 float PileModel::settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed) {
@@ -349,34 +377,31 @@ float PileModel::scatter(float fraction, float massPerParticle, int maxDebris, s
 
 float PileModel::blowSnow(float speed, float dt, float massPerParticle, int maxDebris,
                          std::vector<PileDebris>& out) {
-  constexpr float threshold = 180.f;  // physical px/s
-  if (speed <= threshold || dt <= 0.f || peak() < 1.5f) return 0.f;
-  const float rate = std::min((speed - threshold) / 480.f, 4.f);
-  const float fraction = -std::expm1(-rate * dt);
+  if (speed <= 0.f || dt <= 0.f || maxDebris <= 0 || massPerParticle <= 0.f) return 0.f;
+  // Each additional pixel travelled exposes the same fraction of the snow.
+  constexpr float kErosionDistance = 480.f;
+  const float fraction = -std::expm1(-speed * dt / kErosionDistance);
   tmp_.resize(h_.size());
   float removed = 0.f;
   for (int i = 0; i < columns(); ++i) {
-    const float h = h_[i];
-    const float neighborMean = 0.5f * (h_[std::max(0, i - 1)] + h_[std::min(columns() - 1, i + 1)]);
-    // Thin the whole profile and soften local peaks without cutting holes.
-    const float erosion = fraction * (h + 0.25f * std::max(0.f, h - neighborMean));
-    tmp_[i] = std::max(0.f, h - erosion);
-    removed += h - tmp_[i];
+    tmp_[i] = h_[i] * (1.f - fraction);
+    removed += h_[i] - tmp_[i];
   }
   if (removed <= 0.f) return 0.f;
-  if (maxDebris > 0 && massPerParticle > 0.f) {
-    const int count = static_cast<int>(std::clamp(removed / massPerParticle, 1.f, static_cast<float>(maxDebris)));
-    const float mass = removed / count;
-    float cumulative = 0.f;
-    int emitted = 0;
-    for (int i = 0; i < columns() && emitted < count; ++i) {
-      cumulative += h_[i] - tmp_[i];
-      while (emitted < count && cumulative >= (emitted + 0.5f) * mass) {
-        const float left = i * p_.columnStep;
-        const float x = left + 0.5f * std::min(p_.columnStep, width_ - left);
-        out.push_back({x, h_[i], mass});
-        ++emitted;
-      }
+
+  const int count = static_cast<int>(std::clamp(removed / massPerParticle, 1.f, static_cast<float>(maxDebris)));
+  const float mass = removed / count;
+  float cumulative = 0.f;
+  int emitted = 0;
+  for (int i = 0; i < columns() && emitted < count; ++i) {
+    const float cut = h_[i] - tmp_[i];
+    if (cut <= 0.f) continue;
+    cumulative += cut;
+    while (emitted < count && cumulative >= (emitted + 0.5f) * mass) {
+      const float left = i * p_.columnStep;
+      const float x = left + 0.5f * std::min(p_.columnStep, width_ - left);
+      out.push_back({x, h_[i], mass});
+      ++emitted;
     }
   }
   h_.swap(tmp_);

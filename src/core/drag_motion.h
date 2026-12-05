@@ -2,27 +2,16 @@
 
 #include <optional>
 
-#include "geom.h"
+#include "resize.h"
 
 namespace snow {
 
-struct DragSample {
-  Vec2d lead;
-  bool resized = false;
-};
+// A DWM inset is usable only when both raw reads bracket the same frame.
+std::optional<ShadowInset> MeasuredFrameInset(RectI before, RectI visible, RectI after);
 
-class DragMotion {
- public:
-  // Call with no bounds on a missed sample or when the drag ends.
-  // Time and refresh period are in seconds, bounds and lead in physical pixels.
-  DragSample sample(uint64_t window, std::optional<RectI> bounds, double now, double period);
+// Keep the last measured frame if a read is skipped or temporarily fails.
+RectI FrameRect(RectI fallback, std::optional<RectI> raw, ShadowInset inset);
 
- private:
-  uint64_t window_ = 0;
-  std::optional<RectI> previous_;
-  double previousTime_ = 0;
-  Vec2d velocity_;
-  bool stationary_ = false;
-};
+bool FrameSizeChanged(RectI previous, RectI current);
 
 }  // namespace snow

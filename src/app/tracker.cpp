@@ -1,5 +1,6 @@
 #include "tracker.h"
 
+#include "../core/drag_motion.h"
 #include "../core/fullscreen.h"
 
 #include <dwmapi.h>
@@ -51,21 +52,21 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
     DWORD flags = 0;
     if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return false;
   }
-  RECT raw{};
+  RECT raw{}, after{}, r{};
   const bool haveRaw = GetWindowRect(hwnd, &raw) != FALSE;
-  RECT r;
-  if (!GetFrameBounds(hwnd, r)) return false;
+  const bool haveVisible = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r));
+  if (!haveRaw && !haveVisible) return false;
+  if (haveVisible && haveRaw && GetWindowRect(hwnd, &after)) {
+    out.inset = MeasuredFrameInset(RectI(raw.left, raw.top, raw.right, raw.bottom),
+                                   RectI(r.left, r.top, r.right, r.bottom),
+                                   RectI(after.left, after.top, after.right, after.bottom));
+  }
+  if (!out.inset && haveRaw) r = raw;
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w < 2 || h < 2) return false;
 
   out.hwnd = hwnd;
   out.frame = r;
-  if (haveRaw) {
-    out.inset = ShadowInsetFrom(RectI(raw.left, raw.top, raw.right, raw.bottom),
-                                RectI(r.left, r.top, r.right, r.bottom));
-  } else {
-    out.inset = ShadowInset{};
-  }
   out.pid = pid;
   out.className = cls;
   out.isTaskbar = taskbar;
@@ -137,8 +138,8 @@ void WindowTracker::TakeDestroyed(std::vector<HWND>& out) {
 void WindowTracker::RequestRescan() { rescan_ = true; }
 
 void CALLBACK WindowTracker::OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD,
-                                     DWORD) {
-  if (g_tracker) g_tracker->Handle(event, hwnd, idObject, idChild);
+                                     DWORD eventTime) {
+  if (g_tracker) g_tracker->Handle(event, hwnd, idObject, idChild, eventTime);
 }
 
 void WindowTracker::PostFullscreenCheck() {
@@ -148,31 +149,29 @@ void WindowTracker::PostFullscreenCheck() {
   PostMessageW(notify_, WM_APP_FS_CHECK, 0, 0);
 }
 
-void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) {
+void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime) {
   // Explorer generates dozens of LOCATIONCHANGE events for its child controls
   // while a window is resized: drop everything that is not a top-level window
   // before doing any work at all.
-  if (!WindowEventIsTopLevel(idObject == OBJID_WINDOW, idChild == CHILDID_SELF,
-                             hwnd != nullptr && GetParent(hwnd) != nullptr)) {
+  if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+  const HWND ancestor = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+  if (!WindowEventIsTopLevel(idObject == OBJID_WINDOW, idChild == CHILDID_SELF, ancestor && ancestor != hwnd))
     return;
-  }
   switch (event) {
     case EVENT_OBJECT_LOCATIONCHANGE: {
-      if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-      if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
-      double now = Now();
+      if (!hwnd || ancestor != hwnd) return;
+      const double now = Now() - static_cast<DWORD>(GetTickCount() - eventTime) / 1000.0;
       {
         std::lock_guard<std::mutex> lock(mu_);
         HotWindow& h = hot_[hwnd];
-        if (h.hwnd && now - h.lastEvent < 0.1) {
+        if (h.hwnd && now > h.lastEvent && now - h.lastEvent < 0.1) {
           double iv = now - h.lastEvent;
           h.interval = h.interval > 0 ? h.interval * 0.8 + iv * 0.2 : iv;
         }
         h.hwnd = hwnd;
-        h.lastEvent = now;
+        h.lastEvent = std::max(h.lastEvent, now);
       }
-      if (std::find(dirtyRects_.begin(), dirtyRects_.end(), hwnd) == dirtyRects_.end()) dirtyRects_.push_back(hwnd);
-      if (hwnd == GetForegroundWindow()) PostFullscreenCheck();  // F11, video player going fullscreen
+      if (!resizing_.load() && hwnd == GetForegroundWindow()) PostFullscreenCheck();
       return;
     }
     case EVENT_SYSTEM_MOVESIZESTART:
@@ -215,7 +214,7 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) 
     case EVENT_OBJECT_CLOAKED:
     case EVENT_OBJECT_UNCLOAKED: {
       if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-      bool root = GetAncestor(hwnd, GA_ROOT) == hwnd;
+      const bool root = ancestor == hwnd;
       if (!root && event != EVENT_OBJECT_HIDE) return;
       dirtyStructure_ = true;
       if (root && event != EVENT_OBJECT_CREATE) PostFullscreenCheck();
@@ -268,37 +267,17 @@ void WindowTracker::FullRebuild() {
         return TRUE;
       },
       reinterpret_cast<LPARAM>(&ctx));
-  Publish(std::move(snap));
-  dirtyStructure_ = false;
-  dirtyRects_.clear();
-  lastFull_ = lastRebuild_ = Now();
-}
-
-void WindowTracker::UpdateRects() {
-  std::shared_ptr<const TrackerSnapshot> cur = Snapshot();
-  if (!cur) {
-    FullRebuild();
-    return;
-  }
-  auto snap = std::make_shared<TrackerSnapshot>(*cur);
-  for (HWND h : dirtyRects_) {
-    for (auto& w : snap->windows) {
-      if (w.hwnd != h) continue;
-      TrackedWindow fresh;
-      if (!Describe(h, fresh, false)) {
-        dirtyStructure_ = true;  // became invisible / cloaked: needs a full pass
-        break;
-      }
-      fresh.z = w.z;
-      fresh.process = std::move(w.process);
-      fresh.title = std::move(w.title);
-      w = std::move(fresh);
-      break;
+  if (const auto previous = Snapshot()) {
+    for (auto& window : snap->windows) {
+      if (window.inset) continue;
+      const auto old = std::find_if(previous->windows.begin(), previous->windows.end(),
+                                    [&](const TrackedWindow& w) { return w.hwnd == window.hwnd && w.pid == window.pid; });
+      if (old != previous->windows.end()) window.inset = old->inset;
     }
   }
-  dirtyRects_.clear();
   Publish(std::move(snap));
-  lastRebuild_ = Now();
+  dirtyStructure_ = false;
+  lastFull_ = lastRebuild_ = Now();
 }
 
 void WindowTracker::ThreadMain() {
@@ -309,6 +288,7 @@ void WindowTracker::ThreadMain() {
       {EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND},
       {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
       {EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH},
+      {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
       {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},  // CREATE, DESTROY, SHOW, HIDE
       {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
   };
@@ -324,10 +304,10 @@ void WindowTracker::ThreadMain() {
   while (running_) {
     double now = Now();
     DWORD timeout = 1000;
-    if (!resizing_.load() && (dirtyStructure_ || !dirtyRects_.empty() || rescan_)) {
+    if (!resizing_.load() && (dirtyStructure_ || rescan_)) {
       double wait = lastRebuild_ + 0.004 - now;  // coalesce bursts, at most ~250 Hz
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
-    } else {
+    } else if (!resizing_.load()) {
       double wait = lastFull_ + 1.0 - now;  // safety net: z-order changes have no event
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
     }
@@ -349,19 +329,9 @@ void WindowTracker::ThreadMain() {
           break;
         }
     }
-    if (resizeLoop) {
-      // The engine reads the resized window's rect every frame straight from
-      // DWM; no desktop-wide pass is needed while the user drags an edge.
-      dirtyRects_.clear();
-      continue;
-    }
-    if (now - lastRebuild_ < 0.004 && (dirtyStructure_ || !dirtyRects_.empty())) continue;
-    if (resizing_.load()) {
-      // Resize in progress: no EnumWindows / no snapshot publication from this thread.
-    } else if (dirtyStructure_ || now - lastFull_ >= 1.0) {
-      FullRebuild();
-    }
-    else if (!dirtyRects_.empty()) UpdateRects();
+    // The engine samples the moving window directly during the loop.
+    if (DwmReadAllowed(resizeLoop || resizing_.load()) && now - lastRebuild_ >= 0.004 &&
+        (dirtyStructure_ || now - lastFull_ >= 1.0)) FullRebuild();
   }
   for (HWINEVENTHOOK h : hooks) UnhookWinEvent(h);
   Log("tracker: hooks removed");

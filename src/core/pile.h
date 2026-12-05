@@ -49,6 +49,8 @@ class PileModel {
 
   // Adds `mass` around localX (small kernel). Returns mass that did not fit.
   float deposit(float localX, float mass, const std::vector<uint8_t>* exposed = nullptr);
+  // Settles a landing packet, using nearby exposed columns for kernel overflow.
+  float depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed);
   // Adds `heightPerSecond * dt` to every exposed column (ambient settling).
   float settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed = nullptr);
   // Mass-conserving slope relaxation + diffusion. Open ends: mass flowing past
@@ -64,7 +66,7 @@ class PileModel {
   // carries snow from its source column. Columns without a particle keep their
   // snow when the debris budget is limited. Returns the mass actually removed.
   float scatter(float fraction, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
-  // Continuous wind erosion; the particle budget limits the trail, not the height loss.
+  // Wind erosion proportional to speed. Remove only mass carried by emitted debris.
   float blowSnow(float speed, float dt, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
   // Same, restricted to [x0, x1) local px, fraction can taper towards the range ends.
   float removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,

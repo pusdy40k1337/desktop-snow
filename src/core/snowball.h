@@ -4,6 +4,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <span>
 
 #include "geom.h"
@@ -28,47 +29,36 @@ struct SnowballRollState {
   float y = 0.f;
   float flightX = 0.f;
   float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
-  bool rolling = false;
-  float pointerToBottom = 0.f;
+  float grabOffsetX = 0.f;
 };
 
 class World;
-// Returns the direction of a fall over the edge, or zero while still held.
-int MoveHeldSnowball(World& world, SnowballRollState& ball, Vec2 pointer);
+enum class SnowballRoll { Held, FellLeft, FellRight, SupportLost };
+SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& ball, std::optional<Vec2> pointer);
 
-inline bool BallInsideWindowSpan(float centerX, float left, float right, float radius, float marginFactor = 0.35f) {
-  const float margin = radius * marginFactor;
-  return centerX >= left + margin && centerX <= right - margin;
-}
+struct SnowballSphere {
+  uint32_t id = 0;
+  Vec2 center;
+  float radius = 0.f;
+  uint64_t support = 0;
+};
+const SnowballSphere* SnowballAt(std::span<const SnowballSphere> balls, Vec2 point);
 
-// While held, the window top is a solid floor as long as the pointer is not
-// deliberately dragged deep inside the window (>70 px below the frame).
-inline bool BallHeldRidesTop(float cursorY, float edgeTop, float radius, float scale = 1.f) {
-  return cursorY >= edgeTop - radius && cursorY <= edgeTop + 70.f * scale;
-}
+// The hook and Raw Input report the same release through independent paths.
+class SnowballButton {
+ public:
+  void capture(uint32_t time);
+  bool release(uint32_t time);
 
-// Rolling corridor while the button is held: a little hand tremor must not
-// tear the ball off the frame.
-inline bool BallInHoldCorridor(float bottomY, float edgeTopY, float scale = 1.f) {
-  return bottomY >= edgeTopY - 12.f * scale && bottomY <= edgeTopY + 18.f * scale;
-}
-
-// Dragging a ball down over the Dock/taskbar hands it over to that surface.
-inline bool BallInTaskbarZone(float bottomY, float centerY, float taskTopY, float scale = 1.f) {
-  return bottomY >= taskTopY - 10.f * scale && centerY <= taskTopY + 16.f * scale;
-}
+ private:
+  uint32_t pressedAt_ = 0;
+  bool captured_ = false;
+};
 
 // A stopped pointer in contact must not fling the ball: only a deliberate
 // flick above 280 px/s becomes a throw.
 inline float BallReleaseSpeed(float pointerSpeed, bool contact, float threshold = 280.f) {
   return (contact && std::fabs(pointerSpeed) < threshold) ? 0.f : pointerSpeed;
-}
-
-// Actual contact with the edge: the bottom is within 3 px of the top line.
-// No attraction from a distance: a held ball follows the pointer until it
-// really touches the surface.
-inline bool BallTouchesEdge(float bottomY, float edgeTopY, float scale = 1.f, float tolPx = 3.f) {
-  return std::fabs(bottomY - edgeTopY) <= tolPx * scale;
 }
 
 // The ball only rests on a window edge while its centre is inside the span
@@ -92,11 +82,7 @@ inline BallSquash BallSquashScale(float age, float duration = 0.040f) {
   return s;
 }
 
-// The pointer counts as rolling along an edge while it is in this band: 45 px
-// above the window/taskbar top down to 30 px below it.
-inline bool BallInRollBand(float cursorY, float edgeTop, float scale = 1.f) {
-  return cursorY >= edgeTop - 45.f * scale && cursorY <= edgeTop + 30.f * scale;
-}
+
 
 // ---- flying, landing, bouncing and breaking -------------------------------
 inline constexpr float kBallGravity = 2400.f;
@@ -306,17 +292,11 @@ inline void BallFallStep(float& y, float& vy, float surfaceTopY, float radius, f
 
 // A released ball glues onto a host ball when it is above it and close enough
 // horizontally; the host must not be smaller (a big ball is the base).
-inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, float hostY, float hostR) {
-  return std::fabs(dropX - hostX) <= (dropR + hostR) * 0.60f && dropY <= hostY - hostR * 0.40f &&
-         dropR <= hostR * 1.30f;
+inline bool BallCanStackOnRoll(float dropX, float dropR, float hostX, float hostR) {
+  return std::fabs(dropX - hostX) <= (dropR + hostR) * 0.60f && dropR <= hostR * 1.30f;
 }
-
-// One-way window roof: while held, a window only catches the ball once the
-// ball's bottom has risen above its top edge (from below the ball passes
-// through freely). Later the same edge is a solid floor.
-inline bool BallRoofCaptures(float ballBottom, float edgeTop, float centerX, float left, float right,
-                             float radius, float marginFactor = 0.35f) {
-  return ballBottom <= edgeTop + 2.f && BallInsideWindowSpan(centerX, left, right, radius, marginFactor);
+inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, float hostY, float hostR) {
+  return BallCanStackOnRoll(dropX, dropR, hostX, hostR) && dropY <= hostY - hostR * 0.40f;
 }
 
 // A flying chunk sheds 1-2 grains every 25-35 ms: a live snow trail behind it.
@@ -384,9 +364,9 @@ inline bool SnowballTaskbarBodyHit(RectI taskbar, int x, int y) {
   return taskbar.contains(x, y) && y > taskbar.top + 1;
 }
 
-// Click grab: the visual ball plus a 2 px tolerance, nothing more.
 inline bool BallOutsideEdge(float centerX, float left, float right) { return centerX < left || centerX > right; }
 
+// Click grab: the visual ball plus a 2 px tolerance.
 inline bool BallHitTest(float mouseX, float mouseY, float ballX, float ballY, float radius) {
   const float dx = mouseX - ballX, dy = mouseY - ballY;
   const float r = radius + 2.f;

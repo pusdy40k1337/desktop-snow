@@ -601,16 +601,6 @@ struct MoveSample {
   int y = 0;
 };
 
-uint64_t PackPoint(SweepPoint p) {
-  return (static_cast<uint64_t>(static_cast<uint32_t>(p.x)) << 32) | static_cast<uint32_t>(p.y);
-}
-SweepPoint UnpackPoint(uint64_t v) {
-  SweepPoint p;
-  p.x = static_cast<int32_t>(static_cast<uint32_t>(v >> 32));
-  p.y = static_cast<int32_t>(static_cast<uint32_t>(v & 0xffffffffu));
-  return p;
-}
-
 // Owns the backdrop, the target and the framed test window, pumps their
 // messages and moves the target from its own thread, paced by a waitable timer.
 class Mover {
@@ -663,7 +653,6 @@ class Mover {
   bool highResTimer() const { return highResTimer_; }
   HWND target() const { return target_; }
   HANDLE sweepDone() const { return sweepDone_; }
-  SweepPoint Latest() const { return UnpackPoint(latest_.load()); }
 
   // Runs fn on the mover thread and waits for it.
   void Invoke(const std::function<void()>& fn) {
@@ -786,7 +775,6 @@ class Mover {
     UpdateWindow(backdrop_);
     UpdateWindow(target_);
     last_ = c;
-    latest_.store(PackPoint(c));
     startOk_ = true;
     SetEvent(started_);
 
@@ -842,21 +830,20 @@ class Mover {
                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
       last_ = p;
     }
-    latest_.store(PackPoint(p));
     if (record) {
       std::lock_guard<std::mutex> lock(movesMutex_);
       moves_.push_back({now, p.x, p.y});
     }
   }
 
-  // Repaints a 4x4 patch in the monitor's top-right corner every step so DWM
-  // composes (and Desktop Duplication delivers) a frame even when the target
-  // and the overlay are still. Far from every ROI scan line.
+  // Keep the heartbeat inside the fixed ROI, above the target's travel and
+  // outside its scan lines. GDI must see it even when the target is still.
   void FlipTicker() {
     HDC dc = GetDC(backdrop_);
     if (!dc) return;
-    const int w = monitor_.right - monitor_.left;
-    RECT r{w - 4, 0, w, 4};
+    const int x = area_.minX - monitor_.left;
+    const int y = area_.minY - monitor_.top - 8;
+    const RECT r{x, y, x + 4, y + 4};
     FillRect(dc, &r, tickerOn_ ? TickerBrush() : BlackBrush());
     ReleaseDC(backdrop_, dc);
     tickerOn_ = !tickerOn_;
@@ -873,7 +860,6 @@ class Mover {
   std::string startError_;
   std::mutex queueMutex_;
   std::deque<std::function<void()>> queue_;
-  std::atomic<uint64_t> latest_{0};
   std::mutex movesMutex_;
   std::vector<MoveSample> moves_;
 
@@ -1170,7 +1156,6 @@ std::string ExtraText(SweepKind k, const SweepSummary& s) {
 
 struct FrameRecord {
   double tMs = 0;
-  SweepPoint hint{};
   Detection det;
 };
 
@@ -1197,12 +1182,11 @@ SweepResult RunSweep(Context& ctx, ModeResult& mr, int rate, SweepKind kind) {
 
   const int64_t start = ctx.mover.BeginSweep(kind, rate, ctx.scale);
   std::vector<FrameRecord> records;
-  SweepPoint prev = p0;
+  // A captured desktop image can be older than any recent SetWindowPos.
+  // Keep the same screen pixels in the capture across the entire sweep.
+  const RECT roi = RoiFor({ctx.area.minX, ctx.area.minY}, {ctx.area.maxX, ctx.area.maxY});
   CapturedFrame frame;
   while (WaitForSingleObject(ctx.mover.sweepDone(), 0) == WAIT_TIMEOUT) {
-    const SweepPoint cur = ctx.mover.Latest();
-    const RECT roi = RoiFor(prev, cur);
-    prev = cur;
     const CaptureResult cr = ctx.cap.Next(roi, kAcquireTimeoutMs, frame);
     mr.fg.Sample();
     if (cr == CaptureResult::Error) Sleep(1);  // never spin on a persistent error
@@ -1211,9 +1195,9 @@ SweepResult RunSweep(Context& ctx, ModeResult& mr, int rate, SweepKind kind) {
     if (t < 0 || t > res.durationMs) continue;
     FrameRecord rec;
     rec.tMs = t;
-    rec.hint = cur;
+    const SweepPoint hint = SweepPosition(kind, ctx.area, t / 1000.0, ctx.scale);
     rec.det = DetectOffsets(frame.pixels.data(), frame.width, frame.height, frame.stride, frame.originX, frame.originY,
-                            cur.x, cur.y, kTargetW, kTargetH);
+                            hint.x, hint.y, kTargetW, kTargetH);
     if ((!rec.det.validX || !rec.det.validY) && ctx.dumpsLeft > 0) {
       --ctx.dumpsLeft;
       std::error_code ec;

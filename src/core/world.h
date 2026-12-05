@@ -45,7 +45,9 @@ struct Particle {
   float flutterAmp = 0, flutterPhase = 0, flutterFreq = 0;  // sideways sway while falling
   float settleT = -1;         // >= 0: absorbing into a drift (0.12 s)
   float snowMass = 0;        // tracked mass for debris shaken off a pile
-  uint64_t sourceSurface = 0;
+  uint64_t sourceSurface = 0;  // window-shed snow never lands back on this edge
+  float sourceTop = 0.f;
+  bool snowChunk = false;
   float debrisAlpha = 0.95f;
   float size = 3;            // diameter px
   float alpha = 1;
@@ -78,7 +80,6 @@ struct Surface {
   PileModel pile;
   ScatterDetector scatter;
   uint32_t shakeRevision = 0;
-  bool dragShedSnow = false;
   std::vector<uint8_t> exposed;  // per column: pile base not covered by a higher window
   double lastSeen = 0;
   Vec2 velocity;
@@ -190,6 +191,9 @@ class World {
   void updateGusts(float dt);
   void updateCursor(float dt);
   void updateParticles(float dt);
+  void updateWindowSnow(Particle& p, float dt, float desktopBottom);
+  void retainWindowSnow(float x, float y, float mass);
+  void settleRetainedWindowSnow();
   void updateSparkles();
   void updatePiles(float dt);
 
@@ -200,6 +204,12 @@ class World {
   std::vector<Surface*> active_;
   bool sweepEnabled_ = true;
   std::vector<Particle> particles_;
+  struct RetainedSnow {
+    Vec2 point;
+    float mass = 0.f;
+  };
+  // Snow that crossed the desktop without a landing, or overflowed a full edge.
+  std::unordered_map<std::string, RetainedSnow> retainedWindowSnow_;
   struct PendingDent {
     float left = 0, right = 0, depth = 0, delay = 0;
   };

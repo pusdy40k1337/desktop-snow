@@ -194,7 +194,7 @@ TEST(world_drag_sheds_continuously_at_measured_bounds_and_stops_on_release) {
     CHECK(surface.rect == windows.front().rect);
     CHECK(surface.pile.mass() < priorMass);
     CHECK(surface.pile.mass() > priorMass * 0.9f);
-    CHECK(surface.dragShedSnow && !surface.resizing);
+    CHECK(!surface.resizing);
     CHECK(surface.shakeRevision == 0);
     priorMass = surface.pile.mass();
   }
@@ -205,11 +205,14 @@ TEST(world_drag_sheds_continuously_at_measured_bounds_and_stops_on_release) {
                          [](const Particle& p) { return p.sourceSurface == 1; });
   };
   CHECK(trailCount() > 0);
+  bool rising = false, descending = false;
   for (const Particle& p : world.particles()) {
     if (p.sourceSurface == 0) continue;  // ordinary snow spilling off the ends
-    CHECK(p.vx < 0.f && p.vy < 0.f);
-    CHECK(p.alpha < 0.7f);
+    CHECK(p.vx < 0.f && p.alpha == 1.f);
+    rising = rising || p.vy < 0.f;
+    descending = descending || p.vy > 0.f;
   }
+  CHECK(rising && descending);
 
   const auto trailBeforeRelease = trailCount();
   windows.front().dragging = false;
@@ -217,9 +220,90 @@ TEST(world_drag_sheds_continuously_at_measured_bounds_and_stops_on_release) {
   windows.front().velocity = {};
   world.update(5 * dt, dt, windows);
   CHECK(world.surface(1)->rect == windows.front().rect);
-  CHECK(!world.surface(1)->dragShedSnow);
   CHECK(trailCount() == trailBeforeRelease);
   CHECK(world.stats().bursts == 0);
+}
+
+TEST(window_snow_mass_survives_budget_and_long_flight_and_lands_on_the_first_lower_edge) {
+  World world;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  set.inherit = 0.f;
+  set.maxParticles = 1;
+  world.configure(set);
+  auto monitors = OneMonitor();
+  monitors[0].rect.bottom = 3600;
+  monitors[0].work.bottom = 3560;
+  world.setMonitors(monitors);
+  std::vector<WindowInput> windows = {Win(1, RectI(100, 250, 1100, 650), 0),
+                                     Win(2, RectI(100, 2800, 1100, 3100), 2),
+                                     Win(3, RectI(0, 3560, 1920, 3600), 1)};
+  windows.back().isTaskbar = true;
+  world.update(0.0, 0.f, windows);
+  world.depositPile(1, 500.f, 24.f);
+  const float before = world.surface(1)->pile.mass();
+  windows[0].dragging = true;
+  windows[0].velocity.x = 480.f;
+  constexpr float dt = 1.f / 60.f;
+  world.update(dt, dt, windows);
+  CHECK(world.particles().size() == 1);
+  const Particle initial = world.particles().front();
+  CHECK(initial.snowMass > 0.f && initial.vy < 0.f && initial.alpha == 1.f);
+  const float leftOnSource = world.surface(1)->pile.mass();
+  CHECK_NEAR(leftOnSource + initial.snowMass, before, 1e-4);
+  world.update(2 * dt, dt, windows);  // the single particle slot is in use
+  CHECK(world.particles().size() == 1);
+  CHECK_NEAR(world.surface(1)->pile.mass(), leftOnSource, 1e-4);
+  CHECK(world.particles().front().y < initial.y);
+  CHECK_NEAR(world.particles().front().vy, initial.vy + initial.gravity * dt, 1e-4);
+
+  windows[0].velocity = {};
+  windows[0].dragging = false;
+  for (int frame = 3; frame <= 66; ++frame) world.update(frame * dt, dt, windows);
+  CHECK(world.particles().size() == 1);  // past the old timeout and still in flight
+  CHECK(world.particles().front().y > windows[0].rect.bottom);
+  CHECK(world.particles().front().alpha == 1.f);
+  CHECK_NEAR(world.surface(1)->pile.mass(), leftOnSource, 1e-3);
+  for (int frame = 67; frame <= 150; ++frame) world.update(frame * dt, dt, windows);
+  CHECK(world.particles().empty());
+  CHECK_NEAR(world.surface(2)->pile.mass(), initial.snowMass, 1e-4);
+  CHECK(world.surface(3)->pile.mass() == 0.f);
+}
+
+TEST(window_snow_past_the_desktop_edge_waits_for_room_on_the_taskbar) {
+  World world;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  set.inherit = 1.f;
+  set.taskbarMaxHeight = 0.f;
+  world.configure(set);
+  world.setMonitors(OneMonitor());
+
+  auto source = Win(1, RectI(0, 160, 300, 450), 0);
+  auto taskbar = Win(2, RectI(0, 1040, 1920, 1080), 1);
+  taskbar.isTaskbar = true;
+  world.update(0.0, 0.f, {source});
+  world.depositPile(1, 80.f, 30.f);
+  source.dragging = true;
+  source.velocity.x = 1800.f;
+  world.update(0.1, 0.1f, {source});
+  float airborne = 0.f;
+  for (const Particle& p : world.particles()) {
+    if (p.sourceSurface != 1) continue;
+    CHECK(p.x < 0.f);
+    airborne += p.snowMass;
+  }
+  CHECK(airborne > 0.f);
+  source.velocity = {};
+  source.dragging = false;
+  for (int frame = 2; frame <= 20; ++frame) world.update(frame * 0.1, 0.1f, {source});
+  CHECK(world.particles().empty());
+  world.update(2.1, 0.1f, {source, taskbar});
+  CHECK(world.surface(2)->pile.mass() == 0.f);
+  set.taskbarMaxHeight = 40.f;
+  world.configure(set);
+  world.update(2.2, 0.1f, {source, taskbar});
+  CHECK_NEAR(world.surface(2)->pile.mass(), airborne, 1e-4);
 }
 
 TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
@@ -241,31 +325,30 @@ TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
     ball.localX = 60.f;
     ball.radius0 = ball.radius = 5.f;
     ball.y = static_cast<float>(edge.rect.top) - ball.radius;
-    ball.pointerToBottom = 25.f;  // the press was well above the frame, on the drift
-    ball.rolling = true;
-    const float pointerY = edge.rect.top - ball.pointerToBottom;
-    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 140.f, pointerY)) == 0);
-    CHECK(ball.rolling && ball.radius > ball.radius0);
+    const float pointerY = edge.rect.top - 25.f;
+    float pointerX = edge.rect.left + 140.f;
+    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY)) == SnowballRoll::Held);
+    CHECK(ball.radius > ball.radius0);
     CHECK_NEAR(kPi * (ball.radius * ball.radius - ball.radius0 * ball.radius0), before - pile.mass(), 1e-4);
     CHECK(ball.y == edge.rect.top - ball.radius);
     const float radius = ball.radius;
-    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
+    pointerX = edge.rect.left + 60.f;
+    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY - 5000.f)) == SnowballRoll::Held);
     CHECK_NEAR(ball.radius, radius, 1e-5);
 
     edge.rect = edge.rect.offset(0, -18);
     world.update(0.016, 0.f, {edge});
-    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
-    CHECK(ball.rolling && ball.y == edge.rect.top - ball.radius);
-    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY - 30.f)) == 0);
-    CHECK(!ball.rolling && ball.y < edge.rect.top - ball.radius);
+    CHECK(MoveHeldSnowball(world, ball, std::nullopt) == SnowballRoll::Held);
+    CHECK(ball.y == edge.rect.top - ball.radius);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY + 5000.f)) == SnowballRoll::Held);
+    CHECK(ball.y == edge.rect.top - ball.radius && ball.surface == edge.id);
     CHECK_NEAR(ball.radius, radius, 1e-5);
-    if (!taskbar) {
-      CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.left + 60.f, pointerY)) == 0);
-      world.depositPile(1, 295.f, 30.f);
-      CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right + 4.f, pointerY)) == 1);
-      CHECK(!ball.rolling && ball.radius > radius);
-      CHECK(ball.flightX == edge.rect.right + 4.f);
-    }
+
+    world.depositPile(1, 295.f, 30.f);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right, pointerY - 60.f)) == SnowballRoll::Held);
+    CHECK(ball.radius > radius);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right + 400.f, pointerY + 20.f)) == SnowballRoll::FellRight);
+    CHECK(ball.flightX == edge.rect.right && ball.y == edge.rect.top - ball.radius);
   }
 }
 

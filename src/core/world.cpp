@@ -150,24 +150,25 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
 void World::blowWindowSnow(Surface& s, float dt) {
   debrisTmp_.clear();
   const int budget = std::min(s_.reducedMotion ? 6 : 16, s_.maxParticles - static_cast<int>(particles_.size()));
-  const float removed = s.pile.blowSnow(s.speed, dt, 2.2f * s.scale * s.scale, budget, debrisTmp_);
-  if (removed > 0.f) s.dragShedSnow = true;
-  const Vec2 wind(-s.velocity.x * 0.35f, -s.velocity.y * 0.25f);
+  const float mpp = 2.2f * s.scale * s.scale;
+  s.pile.blowSnow(s.speed, dt, mpp, budget, debrisTmp_);
+  const float wind = -s.velocity.x * s_.inherit;
   for (const auto& d : debrisTmp_) {
     Particle p;
     p.kind = ParticleKind::Debris;
     p.x = static_cast<float>(s.rect.left) + d.localX;
     p.y = BaseY(s, p.x) - d.height * rng_.range(0.65f, 1.f);
     p.prevY = p.y;
-    p.vx = wind.x + rng_.range(-22.f, 22.f) * s.scale;
-    p.vy = wind.y + rng_.range(-15.f, 15.f) * s.scale;
-    p.size = rng_.range(1.6f, 3.6f) * s.scale;
-    p.gravity = 160.f * s.scale;
-    p.terminalVy = 150.f * s.scale;
-    p.life = p.maxLife = rng_.range(0.5f, 0.95f);
-    p.alpha = p.debrisAlpha = 0.62f;
+    p.vx = wind + rng_.range(-22.f, 22.f) * s.scale;
+    p.vy = rng_.range(-105.f, -55.f) * s.scale;
+    p.snowChunk = d.mass >= mpp && rng_.chance(0.5f);
+    p.size = (p.snowChunk ? rng_.range(4.5f, 7.f) : rng_.range(2.5f, 4.f)) * s.scale;
+    p.gravity = kDebrisGravity * s.scale;
+    p.angle = rng_.range(0.f, 2.f * kPi);
+    p.spin = rng_.range(-4.f, 4.f);
     p.snowMass = d.mass;
     p.sourceSurface = s.id;
+    p.sourceTop = static_cast<float>(s.rect.top);
     p.layer = 2;
     particles_.push_back(p);
   }
@@ -381,7 +382,6 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
       s.scatter.update(now_, dt, std::min(s.speed, static_cast<float>(s_.scatter.stillSpeed)), 0);
       if (!s.resizing) blowWindowSnow(s, dt);
     } else {
-      s.dragShedSnow = false;
       if (s.speed > static_cast<float>(s_.scatter.joltMinSpeed)) s.lastFastVel = w.velocity;
       ev = s.scatter.update(now_, dt, s.speed, w.accel);
     }
@@ -432,6 +432,7 @@ void World::windowDestroyed(uint64_t id) {
 }
 
 void World::clearSnow() {
+  retainedWindowSnow_.clear();
   for (auto& [id, s] : surfaces_) {
     s.pile.clear();
     s.regrowTarget = 0;
@@ -717,12 +718,134 @@ void World::updatePiles(float dt) {
   }
 }
 
+void World::retainWindowSnow(float x, float y, float mass) {
+  if (mass <= 0.f) return;
+  const MonitorInfo* nearest = nullptr;
+  float distance = 0.f;
+  for (const auto& m : monitors_) {
+    const float dx = x - std::clamp(x, static_cast<float>(m.rect.left), static_cast<float>(m.rect.right));
+    const float dy = y - std::clamp(y, static_cast<float>(m.rect.top), static_cast<float>(m.rect.bottom));
+    const float d = dx * dx + dy * dy;
+    if (!nearest || d < distance) {
+      nearest = &m;
+      distance = d;
+    }
+  }
+  auto& pending = retainedWindowSnow_[nearest ? nearest->id : std::string{}];
+  pending.point = pending.point + (Vec2(x, y) - pending.point) * (mass / (pending.mass + mass));
+  pending.mass += mass;
+}
+
+void World::settleRetainedWindowSnow() {
+  for (auto it = retainedWindowSnow_.begin(); it != retainedWindowSnow_.end();) {
+    auto& pending = it->second;
+    Surface* nearest = nullptr;
+    float distance = 0.f;
+    for (Surface* s : active_) {
+      if (!s->isTaskbar || s->resizing) continue;
+      const float x = std::clamp(pending.point.x, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right));
+      const float dx = pending.point.x - x;
+      const float dy = pending.point.y - s->rect.top;
+      const float d = dx * dx + dy * dy;
+      if (!nearest || d < distance) {
+        nearest = s;
+        distance = d;
+      }
+    }
+    if (nearest) {
+      const auto& pile = nearest->pile;
+      // Use the nearest interior landing point when the arc missed the span.
+      const float margin = std::min(pile.width() * 0.5f, 2.5f * pile.step());
+      const float lx = std::clamp(pending.point.x - nearest->rect.left, margin, pile.width() - margin);
+      pending.mass = nearest->pile.depositAvailable(lx, pending.mass, nearest->exposed);
+    }
+    if (pending.mass <= 0.f) it = retainedWindowSnow_.erase(it);
+    else ++it;
+  }
+}
+
+void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
+  if (p.settleT >= 0.f) {
+    p.settleT += dt;
+    p.y += 12.f * dt;
+    p.alpha = std::max(0.f, 1.f - p.settleT / 0.12f);
+    if (p.settleT >= 0.12f) p.maxLife = -1.f;
+    return;
+  }
+  if (dt <= 0.f) return;
+
+  const auto xAt = [&](float t) { return p.x + p.vx * t; };
+  const auto yAt = [&](float t) { return p.y + (p.vy + 0.5f * p.gravity * t) * t; };
+  const float descent = std::max(0.f, -p.vy / p.gravity);
+  float hitAt = dt;
+  Surface* landing = nullptr;
+  for (Surface* s : active_) {
+    if (s->id == p.sourceSurface || s->rect.top <= p.sourceTop || s->resizing || descent > hitAt) continue;
+    float from = descent, to = hitAt;
+    const float left = static_cast<float>(s->rect.left);
+    const float right = static_cast<float>(s->rect.right);
+    if (p.vx == 0.f) {
+      if (p.x < left || p.x >= right) continue;
+    } else {
+      const float a = (left - p.x) / p.vx;
+      const float b = (right - p.x) / p.vx;
+      from = std::max(from, std::min(a, b));
+      to = std::min(to, std::max(a, b));
+    }
+    if (from > to || yAt(to) < s->rect.top - s->pile.params().maxHeight) continue;
+    const auto separation = [&](float t) {
+      return yAt(t) - SurfaceY(*s, std::clamp(xAt(t), left, right));
+    };
+    if (separation(from) > 0.f) continue;  // entered the window from the side
+    const auto segments = std::max(1, static_cast<int>(std::ceil(std::fabs(p.vx) * (to - from) / s->pile.step())));
+    const float step = (to - from) / segments;
+    int segment = 1;
+    while (segment <= segments && separation(from + step * segment) < 0.f) ++segment;
+    if (segment > segments) continue;
+    // Refine the first descending crossing, including at a narrow ledge.
+    to = from + step * segment;
+    from = to - step;
+    while (to - from > 0.0001f) {
+      const float mid = (from + to) * 0.5f;
+      if (separation(mid) < 0.f) from = mid;
+      else to = mid;
+    }
+    const int col = s->pile.columnAt(xAt(to) - left);
+    if (col < static_cast<int>(s->exposed.size()) && !s->exposed[col]) continue;
+    if (!landing || to < hitAt) {
+      hitAt = to;
+      landing = s;
+    }
+  }
+
+  p.prevY = p.y;
+  const float y = yAt(hitAt);
+  p.x = xAt(hitAt);
+  p.y = y;
+  p.vy += p.gravity * hitAt;
+  p.angle += p.spin * hitAt;
+  if (landing) {
+    p.y = SurfaceY(*landing, p.x) - 1.f;
+    p.settleT = 0.f;
+    const float overflow = landing->pile.depositAvailable(p.x - landing->rect.left, p.snowMass, landing->exposed);
+    retainWindowSnow(p.x, p.y, overflow);
+    p.snowMass = 0.f;
+  } else if (p.y >= desktopBottom) {
+    retainWindowSnow(p.x, p.y, p.snowMass);
+    p.maxLife = -1.f;
+  }
+}
+
 void World::updateParticles(float dt) {
   float bottomAll = -1e9f;
   for (const auto& m : monitors_) bottomAll = std::max(bottomAll, static_cast<float>(m.rect.bottom));
   const float t = static_cast<float>(now_);
   for (auto& p : particles_) {
     if (p.kind == ParticleKind::Debris) {
+      if (p.sourceSurface) {
+        updateWindowSnow(p, dt, bottomAll);
+        continue;
+      }
       p.life -= dt;
       if (p.life <= 0.f) {
         p.maxLife = -1;
@@ -733,7 +856,7 @@ void World::updateParticles(float dt) {
       if (p.settleT >= 0.f) {
         p.settleT += dt;  // 0.12 s absorb: sink 2-3 px, alpha -> 0
         p.y += 12.f * dt;
-        p.alpha = (p.sourceSurface ? p.debrisAlpha : 1.f) * std::max(0.f, 1.f - p.settleT / 0.12f);
+        p.alpha = std::max(0.f, 1.f - p.settleT / 0.12f);
         if (p.settleT >= 0.12f) p.maxLife = -1;
         continue;
       }
@@ -748,7 +871,6 @@ void World::updateParticles(float dt) {
       bool absorbed = false;
       for (auto& [sid, sf] : surfaces_) {
         if (sf.resizing || sf.pile.width() <= 0.f) continue;
-        if (p.sourceSurface == sid && p.maxLife - p.life < 0.18f) continue;
         if (p.x < static_cast<float>(sf.rect.left) || p.x >= static_cast<float>(sf.rect.right)) continue;
         const float sy = SurfaceY(sf, p.x);
         if (p.prevY <= sy && p.y >= sy) {
@@ -880,6 +1002,7 @@ void World::update(double now, float dt, const std::vector<WindowInput>& windows
   updatePiles(dt);
   ensureFlakes();
   updateParticles(dt);
+  settleRetainedWindowSnow();
   applyPendingDents(dt);
   updateSparkles();
   firstFrame_ = false;

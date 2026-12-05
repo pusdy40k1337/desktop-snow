@@ -140,19 +140,6 @@ TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
   CHECK(small > ng / 2);  // power law: mostly tiny crumbs
 }
 
-TEST(rolling_band_accepts_a_pointer_below_the_window_top) {
-  const float top = 1000.f;
-  CHECK(BallInRollBand(top - 40.f, top));
-  CHECK(BallInRollBand(top, top));
-  CHECK(BallInRollBand(top + 20.f, top));   // pointer on/slightly below the frame
-  CHECK(BallInRollBand(top + 30.f, top));
-  CHECK(!BallInRollBand(top + 35.f, top));  // far below: it detaches
-  // The horizontal support margin is separate from the vertical band.
-  CHECK(BallOnEdgeSpan(105.f, 100.f, 200.f, 10.f));
-  CHECK(!BallOnEdgeSpan(103.f, 100.f, 200.f, 10.f));
-  CHECK(!BallInRollBand(top - 50.f, top));
-}
-
 TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {
   // Centre must sit inside the span with a radius*0.4 margin.
   CHECK(BallOnEdgeSpan(500.f, 100.f, 900.f, 20.f));
@@ -170,73 +157,48 @@ TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {
   CHECK_NEAR(end.sx, 1.45, 1e-5);
 }
 
-TEST(no_magnetic_attraction_to_the_window_top) {
-  // 20 px above the frame: no contact, the held ball follows the pointer.
-  CHECK(!BallTouchesEdge(1000.f - 20.f, 1000.f));
-  // Actually touching (within 3 px): contact and rolling.
-  CHECK(BallTouchesEdge(1002.f, 1000.f));
-  CHECK(BallTouchesEdge(998.f, 1000.f));
-  // Released two pixels into the line: the tolerant landing still catches it.
-  BallEdge e[1];
-  e[0] = {1, 0.f, 800.f, 1000.f, 0, true, false};
-  CHECK(BallLandingEdge(1002.f, 1010.f, 400.f, e, 1) == -1);
-  CHECK(BallLandingEdgeTol(1002.f, 1010.f, 400.f, e, 1, 2.5f) == 0);
-  // A ball released above the frame lands through normal gravity crossing.
-  CHECK(BallLandingEdge(995.f, 1003.f, 400.f, e, 1) == 0);
+TEST(tolerant_landing_catches_a_ball_already_two_pixels_into_the_edge) {
+  const BallEdge e{1, 0.f, 800.f, 1000.f, 0, true, false};
+  CHECK(BallLandingEdge(1002.f, 1010.f, 400.f, &e, 1) == -1);
+  CHECK(BallLandingEdgeTol(1002.f, 1010.f, 400.f, &e, 1, 2.5f) == 0);
+  CHECK(BallLandingEdge(995.f, 1003.f, 400.f, &e, 1) == 0);
 }
 
-TEST(hold_corridor_and_quiet_release_keep_the_ball_on_the_frame) {
-  const float top = 1000.f;
-  // A handed tremor of +-10 px around the frame stays inside the corridor.
-  for (float d = -10.f; d <= 10.f; d += 2.f) CHECK(BallInHoldCorridor(top + d, top));
-  CHECK(BallInHoldCorridor(top - 12.f, top));
-  CHECK(BallInHoldCorridor(top + 18.f, top));
-  CHECK(!BallInHoldCorridor(top - 20.f, top));  // lifted: it detaches
-  CHECK(!BallInHoldCorridor(top + 25.f, top));  // pulled below: it drops
-  // Stopped in contact: no throw; a deliberate flick keeps its speed.
+TEST(horizontal_release_keeps_quiet_rolls_at_rest_and_preserves_a_flick) {
   CHECK(BallReleaseSpeed(120.f, true) == 0.f);
   CHECK(BallReleaseSpeed(-260.f, true) == 0.f);
   CHECK(BallReleaseSpeed(600.f, true) == 600.f);
   CHECK(BallReleaseSpeed(120.f, false) == 120.f);
+  CHECK(BallCanStackOnRoll(500.f, 10.f, 505.f, 22.f));
+  CHECK(!BallCanStackOnRoll(560.f, 10.f, 505.f, 22.f));
+  CHECK(!BallCanStackOnRoll(500.f, 30.f, 505.f, 12.f));
 }
 
-TEST(dragging_a_ball_down_hands_it_to_the_taskbar) {
-  const float taskTop = 1040.f;
-  // Bottom reached the taskbar zone with the centre still above it.
-  CHECK(BallInTaskbarZone(1035.f, 1020.f, taskTop));
-  CHECK(BallInTaskbarZone(1040.f, 1025.f, taskTop));
-  // Centre already far below the top: not the hand-over zone.
-  CHECK(!BallInTaskbarZone(1040.f, 1060.f, taskTop));
-  // Still above the zone.
-  CHECK(!BallInTaskbarZone(1020.f, 1005.f, taskTop));
+TEST(hook_and_raw_release_recover_a_missing_event_and_reject_duplicates) {
+  SnowballButton button;
+  button.capture(100);
+  CHECK(!button.release(99));   // delayed Raw Input from the preceding press
+  CHECK(button.release(110));  // hook UP (ordinary release)
+  CHECK(!button.release(110)); // its Raw Input duplicate
+  button.capture(120);
+  CHECK(button.release(130));  // only Raw Input arrives
+  CHECK(!button.release(130));
+  button.capture(0xfffffff0u);
+  CHECK(button.release(4));    // tick-count wraparound during the hold
 }
 
-TEST(window_top_is_a_solid_floor_while_held) {
-  const float top = 1000.f, radius = 12.f;
-  // Pointer above top - radius: free lift, no floor.
-  CHECK(!BallHeldRidesTop(top - radius - 1.f, top, radius));
-  // On the frame or slightly below (up to +70 px): the ball rides on top.
-  CHECK(BallHeldRidesTop(top - radius, top, radius));
-  CHECK(BallHeldRidesTop(top, top, radius));
-  CHECK(BallHeldRidesTop(top + 50.f, top, radius));
-  CHECK(BallHeldRidesTop(top + 70.f, top, radius));
-  // Deliberately dragged deep inside the window: the floor releases.
-  CHECK(!BallHeldRidesTop(top + 80.f, top, radius));
-  // Span margin radius*0.35.
-  CHECK(BallInsideWindowSpan(104.8f, 100.f, 500.f, 12.f));
-  CHECK(!BallInsideWindowSpan(103.f, 100.f, 500.f, 12.f));
-  CHECK(!BallInsideWindowSpan(497.f, 100.f, 500.f, 12.f));
-}
-
-TEST(one_way_roof_catches_only_from_above) {
-  // Ball below the frame (bottom well under the top): passes through upward.
-  CHECK(!BallRoofCaptures(1030.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
-  // Bottom has risen above the top: the roof captures it.
-  CHECK(BallRoofCaptures(995.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
-  CHECK(BallRoofCaptures(1000.f, 1000.f, 400.f, 0.f, 800.f, 12.f));
-  // Beside the window: no capture, the ball drops past the side.
-  CHECK(!BallRoofCaptures(995.f, 1000.f, 3.f, 0.f, 800.f, 12.f));
-  CHECK(!BallRoofCaptures(995.f, 1000.f, 798.f, 0.f, 800.f, 12.f));
+TEST(existing_ball_hit_works_on_bare_window_or_taskbar_outside_the_snow_band) {
+  for (const int top : {500, 1040}) {
+    const RectI support(100, top, 400, top + 40);
+    const std::vector<float> bare(100, 0.f);
+    const SnowballSphere balls[] = {{1, Vec2(200.f, top - 8.f), 8.f},
+                                    {2, Vec2(207.f, top - 15.f), 8.f}};
+    const Vec2 pt(203.f, top - 15.f);
+    CHECK(!SnowballSurfaceHit(support, pt.x, pt.y, 300.f, 3.f, bare));
+    CHECK(SnowballAt(balls, pt) == &balls[1]);  // the topmost sphere wins
+    CHECK(SnowballAt(balls, Vec2(192.f, top - 8.f)) == &balls[0]);
+    CHECK(!SnowballAt(balls, Vec2(150.f, top - 3.f)));
+  }
 }
 
 TEST(chunks_shed_a_trail_and_particles_fade_softly) {

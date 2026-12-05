@@ -21,10 +21,6 @@ namespace snow::win {
 constexpr UINT WM_APP_TRAY = WM_APP + 1;
 constexpr UINT WM_APP_FOREGROUND = WM_APP + 2;
 constexpr UINT WM_APP_DECOR_UPDATE = WM_APP + 3;
-// Low-level mouse hook thread forwards clicks here; the coordinates travel in
-// atomics owned by the engine.
-constexpr UINT WM_APP_SNOWBALL_DOWN = WM_APP + 20;
-constexpr UINT WM_APP_SNOWBALL_UP = WM_APP + 21;
 constexpr UINT WM_APP_ENGINE_STARTED = WM_APP + 4;
 constexpr UINT WM_APP_FS_CHECK = WM_APP + 5;  // re-evaluate fullscreen (foreground moved/resized)
 

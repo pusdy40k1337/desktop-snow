@@ -157,34 +157,28 @@ TEST(pile_wind_thins_every_column_even_with_one_particle) {
   pile.settle(10.f, 1.f);
   std::vector<PileDebris> debris;
   constexpr float dt = 1.f / 60.f;
-  CHECK(pile.blowSnow(180.f, dt, 2.f, 1, debris) == 0.f);
-  CHECK(debris.empty());
   const float before = pile.mass();
+  CHECK(pile.blowSnow(0.f, dt, 2.f, 1, debris) == 0.f);
+  CHECK(pile.blowSnow(660.f, dt, 2.f, 0, debris) == 0.f);
+  CHECK(debris.empty() && pile.mass() == before);
   const float removed = pile.blowSnow(660.f, dt, 2.f, 1, debris);
   CHECK(removed > 0.f);
   CHECK_NEAR(removed, before - pile.mass(), 1e-4);
   CHECK(debris.size() == 1u);
   CHECK_NEAR(debris.front().mass, removed, 1e-5);
-  const float after = 10.f * std::exp(-dt);
-  for (float height : pile.heights()) CHECK_NEAR(height, after, 1e-5);
-  debris.clear();
-  CHECK(pile.blowSnow(660.f, dt, 2.f, 0, debris) > 0.f);
-  CHECK(debris.empty());
-  for (float height : pile.heights()) CHECK_NEAR(height, after * std::exp(-dt), 1e-5);
+  for (float height : pile.heights()) CHECK_NEAR(height, 10.f * std::exp(-660.f * dt / 480.f), 1e-5);
 }
 
-TEST(pile_wind_softens_local_peaks_and_spares_nearly_empty_piles) {
-  PileModel pile(90.f, PileParams{});
-  pile.settle(1.49f, 1.f);
+TEST(pile_wind_scales_with_speed_even_on_a_thin_drift_and_across_frame_rates) {
+  PileModel slow(90.f, PileParams{}), fast(90.f, PileParams{}), stepped(90.f, PileParams{});
+  for (auto* pile : {&slow, &fast, &stepped}) pile->settle(0.75f, 1.f);
   std::vector<PileDebris> debris;
-  CHECK(pile.blowSnow(1800.f, 1.f / 60.f, 2.f, 16, debris) == 0.f);
-  CHECK(debris.empty());
-  for (float height : pile.heights()) CHECK(height == 1.49f);
-  pile.deposit(pile.columnCenter(15), 16.f);
-  const float peak = pile.height(15), flat = pile.height(5);
-  CHECK(pile.blowSnow(660.f, 1.f / 60.f, 2.f, 16, debris) > 0.f);
-  CHECK(pile.height(15) / peak < pile.height(5) / flat);
-  CHECK(pile.height(15) > pile.height(14));
+  const float lower = slow.blowSnow(30.f, 0.02f, 2.f, 16, debris);
+  const float higher = fast.blowSnow(60.f, 0.02f, 2.f, 16, debris);
+  CHECK(lower > 0.f);
+  CHECK_NEAR(higher / lower, 2.f, 0.004f);
+  for (int i = 0; i < 4; ++i) stepped.blowSnow(60.f, 0.005f, 2.f, 16, debris);
+  CHECK_NEAR(fast.mass(), stepped.mass(), 1e-5f);
 }
 
 TEST(pile_remove_range_is_local) {
