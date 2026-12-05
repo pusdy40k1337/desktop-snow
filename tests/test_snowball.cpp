@@ -19,29 +19,6 @@ PileModel MakePile(float width, float height) {
 }
 }  // namespace
 
-TEST(snowball_grab_needs_real_snow_and_scales_with_height) {
-  PileModel empty(300.f, PileParams{});
-  CHECK(!SnowballGrabAt(empty, 100.f, 0.f, 1.f));
-
-  PileModel thin = MakePile(300.f, 2.5f);  // below the 4 px threshold
-  CHECK(thin.heightAt(100.f) < 4.f);
-  CHECK(!SnowballGrabAt(thin, 100.f, -1.f, 1.f));
-  CHECK(!SnowballGrabAt(thin, 100.f, 10.f, 1.f));
-
-  PileModel tall = MakePile(300.f, 30.f);
-  CHECK(tall.heightAt(100.f) >= 4.f);
-  CHECK(SnowballGrabAt(tall, 100.f, 0.f, 1.f));
-  CHECK(SnowballGrabAt(tall, 100.f, 10.f, 1.f));
-  // A tall pile has a longer reach than a thin one.
-  CHECK(SnowballReach(30.f, 1.f) > SnowballReach(8.f, 1.f));
-  CHECK(SnowballReach(2.f, 1.f) == 0.f);  // no reach at all below the threshold
-  // Very far above the snow: no grab, so window drags still work there.
-  CHECK(!SnowballGrabAt(tall, 100.f, 200.f, 1.f));
-  // Far outside the edge span: no grab.
-  CHECK(!SnowballGrabAt(tall, -200.f, 0.f, 1.f));
-  CHECK(!SnowballGrabAt(tall, 900.f, 0.f, 1.f));
-}
-
 TEST(snowball_carve_eats_the_pile_along_its_path) {
   PileModel pile = MakePile(300.f, 20.f);
   const float before = pile.mass();
@@ -348,33 +325,35 @@ TEST(grab_hitbox_is_the_ball_plus_two_pixels) {
   CHECK(!BallOutsideEdge(250.f, 100.f, 400.f));
 }
 
-TEST(sculpting_click_band_covers_taskbar_and_window_edges) {
-  // Thin snow on a taskbar: -max(h,16)-8 .. +12 around the edge.
-  CHECK(SnowballClickInBand(100.f, 100.f, 3.f, 1.f));    // at the edge
-  CHECK(SnowballClickInBand(100.f - 20.f, 100.f, 3.f, 1.f));
-  CHECK(SnowballClickInBand(100.f + 11.f, 100.f, 3.f, 1.f));
-  CHECK(!SnowballClickInBand(100.f + 13.f, 100.f, 3.f, 1.f));
-  CHECK(!SnowballClickInBand(100.f - 25.f, 100.f, 3.f, 1.f));
-  // The same band works on a window top edge with thick snow.
-  CHECK(SnowballClickInBand(300.f, 300.f, 30.f, 1.f));
-  CHECK(SnowballClickInBand(300.f - 35.f, 300.f, 30.f, 1.f));
-  CHECK(!SnowballClickInBand(300.f - 40.f, 300.f, 30.f, 1.f));
-  // DPI scale widens the band proportionally.
-  CHECK(SnowballClickInBand(100.f - 20.f, 100.f, 3.f, 2.f));
-  CHECK(SnowballClickInBand(100.f - 45.f, 100.f, 3.f, 2.f));
-  CHECK(!SnowballClickInBand(100.f - 50.f, 100.f, 3.f, 2.f));
+TEST(snowball_surface_click_uses_only_the_clicked_column) {
+  constexpr float heights[] = {1.99f, 20.f, 2.f, 0.f};
+  const auto hit = [&](float x, float y) {
+    return SnowballSurfaceHit(x, y, 100.f, 12.f, 3.f, heights);
+  };
+  CHECK(!hit(2.99f, 100.f));
+  CHECK(hit(3.f, 78.f));
+  CHECK(!hit(3.f, 77.99f));
+  CHECK(hit(5.99f, 101.f));
+  CHECK(!hit(5.99f, 101.01f));
+  CHECK(hit(6.f, 96.f));
+  CHECK(!hit(6.f, 95.99f));
+  CHECK(!hit(9.f, 100.f));
+  CHECK(!hit(-0.01f, 100.f));
+  CHECK(!hit(12.f, 100.f));
 }
 
-TEST(taskbar_clicks_never_eat_icons_or_empty_snow) {
-  // Body of the taskbar / icons: never captured.
-  CHECK(!TaskbarSculptClickAllowed(101.5f, 100.f, 20.f));
-  CHECK(!TaskbarSculptClickAllowed(120.f, 100.f, 20.f));
-  // At the edge or on the snow above it: captured.
-  CHECK(TaskbarSculptClickAllowed(100.f, 100.f, 20.f));
-  CHECK(TaskbarSculptClickAllowed(85.f, 100.f, 20.f));
-  // No real snow: not captured at all.
-  CHECK(!TaskbarSculptClickAllowed(99.f, 100.f, 1.9f));
-  CHECK(!TaskbarSculptClickAllowed(99.f, 100.f, 0.f));
-  // Below the drift's bottom: not captured.
-  CHECK(!TaskbarSculptClickAllowed(75.f, 100.f, 20.f));
+TEST(snowball_creation_touches_the_same_edge_used_for_hit_testing) {
+  constexpr float top = 100.f;
+  constexpr float column[] = {20.f};
+  CHECK(SnowballSurfaceHit(1.f, 79.f, top, 3.f, 3.f, column));
+  const float radius = SnowballRadius(70.f, 5.f);
+  CHECK_NEAR(BallFloorY(top, radius, 0.f) + radius, top, 1e-5);
+}
+
+TEST(taskbar_body_guard_preserves_system_clicks_in_virtual_coordinates) {
+  const RectI taskbar(-100, 100, 0, 130);
+  CHECK(SnowballTaskbarBodyHit(taskbar, -55, 102));
+  CHECK(!SnowballTaskbarBodyHit(taskbar, -55, 101));
+  CHECK(!SnowballTaskbarBodyHit(taskbar, -155, 110));
+  CHECK(!SnowballTaskbarBodyHit(taskbar, -55, 130));
 }

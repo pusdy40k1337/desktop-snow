@@ -1,6 +1,8 @@
 #pragma once
 
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -13,8 +15,15 @@ struct HorizontalInterval {
   bool operator==(const HorizontalInterval&) const = default;
 };
 
+struct TrainWindow {
+  RectI bounds;
+  std::string className;
+  bool visible = true;
+  bool iconic = false;
+  std::optional<bool> cloaked;
+};
+
 bool IsTrainOccluderClass(std::string_view className);
-// Bounds are for visible, non-minimized windows, in physical screen pixels.
-std::vector<HorizontalInterval> VisibleTrainIntervals(RectI strip, std::span<const RectI> windows);
+std::vector<HorizontalInterval> VisibleTrainIntervals(RectI strip, std::span<const TrainWindow> windows);
 
 }  // namespace snow

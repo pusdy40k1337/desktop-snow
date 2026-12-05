@@ -22,6 +22,7 @@ class DragMotion {
   std::optional<RectI> previous_;
   double previousTime_ = 0;
   Vec2d velocity_;
+  bool stationary_ = false;
 };
 
 }  // namespace snow

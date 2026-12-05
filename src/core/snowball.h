@@ -1,20 +1,15 @@
-// Snowball rolling: where a press may start a ball (a grab zone that scales with
-// the pile height) and how the ball grows from the snow it has collected.
+// Snowball rolling: where a press may start a ball and how the ball grows
+// from the snow it has collected.
 // Portable and unit-tested; the Windows side feeds it piles and the cursor.
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <span>
 
+#include "geom.h"
 #include "pile.h"
 
 namespace snow {
-
-// A snow layer thinner than this is not worth scooping.
-constexpr float kSnowballMinHeight = 4.f;
-// Base slack around the pile, scaled with the pile height: a tall drift is easy
-// to catch, a thin dusting only grabs within a few pixels of the edge.
-constexpr float kSnowballReachBase = 8.f;
-constexpr float kSnowballReachPerHeight = 0.9f;
 
 // A press over a drift must reach a notification/toast/popup that floats over
 // the taskbar instead of being eaten by snowball sculpting: only foreign popup
@@ -22,27 +17,6 @@ constexpr float kSnowballReachPerHeight = 0.9f;
 inline bool SnowballPressBelongsToPopup(bool windowFound, bool sameProcess, bool shellSurface,
                                         bool popupOrTool) {
   return windowFound && !sameProcess && !shellSurface && popupOrTool;
-}
-
-// Distance from the pile surface (positive = above it) at which a press still
-// catches the snow. Grows with the local height, so a tall pile reaches further.
-inline float SnowballReach(float pileHeight, float dpiScale) {
-  if (pileHeight < kSnowballMinHeight * dpiScale) return 0.f;
-  return (kSnowballReachBase + kSnowballReachPerHeight * pileHeight) * dpiScale;
-}
-
-// `localX` is px from the left end of the edge, `above`: how far above the pile
-// surface the cursor is (negative = inside the snow). A press outside the edge
-// span is ignored even when the pile is tall.
-inline bool SnowballGrabAt(const PileModel& pile, float localX, float above, float dpiScale) {
-  if (localX < -SnowballReach(pile.heightAt(std::clamp(localX, 0.f, pile.width())), dpiScale) ||
-      localX > pile.width() + SnowballReach(pile.heightAt(std::clamp(localX, 0.f, pile.width())), dpiScale))
-    return false;
-  const float h = pile.heightAt(std::clamp(localX, 0.f, pile.width()));
-  if (h < kSnowballMinHeight * dpiScale) return false;
-  const float reach = SnowballReach(h, dpiScale);
-  // From `reach` px above the snow surface down to a few px into the edge.
-  return above <= reach && above >= -(4.f * dpiScale);
 }
 
 // ---- rolling growth ---------------------------------------------------------
@@ -413,17 +387,16 @@ inline float AvoidCraterDepositX(float x, float craterCenterX, float craterRadiu
   return craterCenterX + (d >= 0.f ? 1.f : -1.f) * craterRadius * 1.2f;
 }
 
-// Any snow surface (taskbar or a window top edge) accepts a sculpting click in
-// this band around its top edge; thin snow still starts a ball.
-inline bool SnowballClickInBand(float clickY, float surfaceTop, float snowHeight, float scale) {
-  const float bandTop = surfaceTop - std::max(snowHeight, 16.f * scale) - 8.f * scale;
-  return clickY >= bandTop && clickY <= surfaceTop + 12.f * scale;
+inline bool SnowballSurfaceHit(float localX, float clickY, float surfaceTop, float width,
+                               float columnStep, std::span<const float> heights) {
+  if (localX < 0.f || localX >= width || heights.empty()) return false;
+  const auto column = std::min(static_cast<size_t>(localX / columnStep), heights.size() - 1);
+  const float localSnowHeight = heights[column];
+  return localSnowHeight >= 2.f && clickY >= surfaceTop - localSnowHeight - 2.f && clickY <= surfaceTop + 1.f;
 }
 
-// Taskbar clicks are only captured on real snow above the bar: never on the
-// buttons/icons inside it and never on a cleaned strip.
-inline bool TaskbarSculptClickAllowed(float clickY, float taskbarTop, float snowHeight) {
-  return snowHeight >= 2.f && clickY <= taskbarTop + 1.f && clickY >= taskbarTop - snowHeight - 4.f;
+inline bool SnowballTaskbarBodyHit(RectI taskbar, int x, int y) {
+  return taskbar.contains(x, y) && y > taskbar.top + 1;
 }
 
 // Click grab: the visual ball plus a 2 px tolerance, nothing more.

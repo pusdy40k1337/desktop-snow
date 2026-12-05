@@ -60,9 +60,9 @@ class PileModel {
   float resize(float oldLeft, float oldRight, float newLeft, float newRight);
   // Uniform height scale (DPI change).
   void scaleHeights(float s);
-  // Removes `fraction` of the snow everywhere. Debris count is proportional to
-  // removed mass (one particle per `massPerParticle`, at most maxDebris; when
-  // capped, each particle carries proportionally more mass). Returns removed mass.
+  // Shake loose snow from a pile with at least a 1.5 px peak. Each particle
+  // carries snow from its source column. Columns without a particle keep their
+  // snow when the debris budget is limited. Returns the mass actually removed.
   float scatter(float fraction, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
   // Same, restricted to [x0, x1) local px, fraction can taper towards the range ends.
   float removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,

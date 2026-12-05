@@ -315,10 +315,35 @@ static float removeColumns(std::vector<float>& h, int i0, int i1, float fraction
 
 float PileModel::scatter(float fraction, float massPerParticle, int maxDebris, std::vector<PileDebris>& out) {
   fraction = clampf(fraction, 0.f, 1.f);
-  if (fraction <= 0.f || h_.empty()) return 0.f;
-  float removed = removeColumns(h_, 0, columns(), fraction, 0.f, 0.f, p_.columnStep, massPerParticle, maxDebris, out);
-  if (fraction >= 0.999f) std::fill(h_.begin(), h_.end(), 0.f);
-  ++version_;
+  if (fraction <= 0.f || peak() < 1.5f || maxDebris <= 0 || massPerParticle <= 0.f) return 0.f;
+  const double total = static_cast<double>(mass()) * fraction;
+  const int count = static_cast<int>(std::clamp(total / massPerParticle, 1.0, static_cast<double>(maxDebris)));
+  const int snowyColumns = static_cast<int>(std::count_if(h_.begin(), h_.end(), [](float h) { return h > 0.f; }));
+  // Give every snowy column a particle when possible. Use cumulative mass to
+  // distribute the remaining budget across the profile.
+  const int guaranteed = count >= snowyColumns ? 1 : 0;
+  const int distributed = count - guaranteed * snowyColumns;
+  double cumulative = 0;
+  int allocated = 0;
+  float removed = 0.f;
+  for (int i = 0; i < columns(); ++i) {
+    float& height = h_[static_cast<size_t>(i)];
+    if (height <= 0.f) continue;
+    const float after = height * (1.f - fraction);
+    const float debit = height - after;
+    cumulative += debit;
+    const int next = static_cast<int>(std::clamp(std::round(cumulative / total * distributed),
+                                                0.0, static_cast<double>(distributed)));
+    const int pieces = guaranteed + next - allocated;
+    allocated = next;
+    if (pieces == 0 || debit <= 0.f) continue;
+    const float left = i * p_.columnStep;
+    const float center = left + 0.5f * std::min(p_.columnStep, width_ - left);
+    for (int j = 0; j < pieces; ++j) out.push_back({center, height, debit / pieces});
+    height = after;
+    removed += debit;
+  }
+  if (removed > 0.f) ++version_;
   return removed;
 }
 

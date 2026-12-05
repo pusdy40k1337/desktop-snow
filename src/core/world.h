@@ -23,7 +23,7 @@ struct MonitorInfo {
 
 struct WindowInput {
   uint64_t id = 0;
-  RectI rect;              // visible frame (DWM extended frame bounds), predicted to display time
+  RectI rect;              // visible frame (DWM extended frame bounds); active drag uses measured pixels
   int z = 0;               // 0 = topmost
   bool holdsSnow = false;  // eligible for a pile (also requires room above the top edge)
   bool isTaskbar = false;
@@ -43,6 +43,7 @@ struct Particle {
   float terminalVy = 0;       // 0 = uncapped; collapse flakes settle at 160-440 px/s
   float flutterAmp = 0, flutterPhase = 0, flutterFreq = 0;  // sideways sway while falling
   float settleT = -1;         // >= 0: absorbing into a drift (0.12 s)
+  float snowMass = 0;        // tracked mass for debris shaken off a pile
   float size = 3;            // diameter px
   float alpha = 1;
   float life = 0, maxLife = 0;  // maxLife 0 = recycled flake (immortal)
@@ -73,6 +74,7 @@ struct Surface {
   float cornerRadius = 0;
   PileModel pile;
   ScatterDetector scatter;
+  uint32_t shakeRevision = 0;
   std::vector<uint8_t> exposed;  // per column: pile base not covered by a higher window
   double lastSeen = 0;
   Vec2 velocity;
@@ -179,7 +181,7 @@ class World {
   void ensureFlakes();
   void spawnFlake(Particle& p, uint16_t monitor, bool anywhere);
   void spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread,
-                   bool gentle = false);
+                   bool gentle = false, bool carryColumnMass = false);
   void updateGusts(float dt);
   void updateCursor(float dt);
   void updateParticles(float dt);

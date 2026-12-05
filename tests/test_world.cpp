@@ -107,6 +107,69 @@ TEST(world_fast_fling_scatters_and_regrows) {
   CHECK(w.surface(1)->pile.mass() > after * 3.f);
 }
 
+TEST(world_shake_uses_measured_motion_without_shifting_the_simulation_to_prediction) {
+  World world;
+  SimSettings set = Quiet();
+  set.growth = 0.f;
+  world.configure(set);
+  world.setMonitors(OneMonitor());
+
+  const RectI start(400, 500, 700, 900);
+  std::vector<WindowInput> windows = {Win(1, start, 0)};
+  world.update(0.0, 0.f, windows);
+  world.depositPile(1, 150.f, 30.f);
+  const auto heights = world.surface(1)->pile.heights();
+  const float before = world.surface(1)->pile.mass();
+  const float peak = world.surface(1)->pile.peak();
+
+  MotionTracker motion;
+  motion.addSample(0.0, Vec2d(start.left, start.top));
+  motion.addSample(0.012, Vec2d(start.left + 45, start.top));
+  motion.addSample(0.030, Vec2d(start.left + 125, start.top));
+  windows[0].rect = start.offset(125, 0);
+  windows[0].velocity = Vec2(static_cast<float>(motion.velocity().x), 0.f);
+  windows[0].accel = static_cast<float>(motion.accelMagnitude());
+  CHECK(motion.predict(0.046, 0.030).x > windows[0].rect.left);
+
+  world.update(0.046, 0.f, windows);
+  CHECK(world.surface(1)->rect == windows[0].rect);
+  CHECK(world.surface(1)->shakeRevision == 1);
+  CHECK(world.surface(1)->pile.mass() < before);
+  CHECK(world.surface(1)->pile.peak() < peak);
+  CHECK(world.stats().debris > 0);
+  const auto& pile = world.surface(1)->pile;
+  std::vector<float> airborne(heights.size());
+  for (const Particle& p : world.particles()) {
+    if (p.kind == ParticleKind::Debris)
+      airborne[pile.columnAt(p.x - windows[0].rect.left)] += p.snowMass;
+  }
+  for (int i = 0; i < pile.columns(); ++i)
+    CHECK_NEAR(heights[i] - pile.height(i), airborne[i], 1e-5);
+}
+
+TEST(world_shake_spawns_nothing_from_empty_or_thin_drifts) {
+  for (float mass : {0.f, 3.f}) {
+    World world;
+    SimSettings set = Quiet();
+    set.growth = 0.f;
+    world.configure(set);
+    world.setMonitors(OneMonitor());
+    std::vector<WindowInput> windows = {Win(1, RectI(400, 500, 700, 900), 0)};
+    world.update(0.0, 0.f, windows);
+    world.depositPile(1, 150.f, mass);
+    const auto& pile = world.surface(1)->pile;
+    const float before = pile.mass();
+    CHECK(pile.peak() < 1.5f);
+    windows[0].velocity = Vec2(2400.f, 0.f);
+    windows[0].accel = 15000.f;
+    world.update(0.016, 0.f, windows);
+    CHECK(world.stats().debris == 0);
+    CHECK(world.stats().bursts == 0);
+    CHECK(world.surface(1)->shakeRevision == 0);
+    CHECK(pile.mass() == before);
+  }
+}
+
 TEST(world_occluded_columns_do_not_accumulate) {
   World w;
   w.configure(Quiet());

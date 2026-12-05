@@ -113,14 +113,16 @@ void World::computeExposure(Surface& s, const std::vector<WindowInput>& windows)
 }
 
 void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris, Vec2 baseVel, float spread,
-                        bool gentle) {
+                        bool gentle, bool carryColumnMass) {
   float scale = s.scale;
   float mpp = 2.2f * scale * scale;
   for (const auto& d : debris) {
     if (static_cast<int>(particles_.size()) >= s_.maxParticles) break;
     Particle p;
     p.kind = ParticleKind::Debris;
-    p.x = static_cast<float>(s.rect.left) + d.localX + rng_.range(-0.5f, 0.5f) * s.pile.step();
+    p.x = static_cast<float>(s.rect.left) + d.localX;
+    if (carryColumnMass) p.snowMass = d.mass;
+    else p.x += rng_.range(-0.5f, 0.5f) * s.pile.step();
     p.y = BaseY(s, p.x) - d.height * rng_.range(0.15f, 1.0f);
     p.prevY = p.y;
     if (gentle) p.gravity = 420.f * scale;  // slow, soft waterfall from a cut edge
@@ -346,22 +348,25 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
 
     computeExposure(s, windows);
 
-    float meanBefore = s.pile.mass() / static_cast<float>(std::max(1, s.pile.columns()));
     ScatterEvent ev = s.scatter.update(now_, dt, s.speed, w.accel);
-    if (ev.fraction > 0.f && !s.pile.empty()) {
+    if (ev.fraction > 0.f) {
       debrisTmp_.clear();
       float mpp = 2.2f * s.scale * s.scale;
-      int maxD = ev.burst ? 420 : 60;
-      s.pile.scatter(ev.fraction, mpp, maxD, debrisTmp_);
-      Vec2 vel = ev.fromJolt ? s.lastFastVel : s.velocity;
-      Vec2 baseVel = vel * s_.inherit;
-      float spread = (80.f + 0.12f * vel.length()) * s.scale;
-      spawnDebris(s, debrisTmp_, baseVel, spread);
-      if (ev.burst) {
-        s.regrowTarget = std::max(s.regrowTarget, meanBefore);
-        float dir = vel.x >= 0 ? -1.f : 1.f;
-        s.wobbleVel += dir * std::min(6.f, 1.5f + vel.length() / 600.f);
-        ++bursts_;
+      int maxD = std::min(ev.burst ? 420 : 60, s_.maxParticles - static_cast<int>(particles_.size()));
+      const float removed = s.pile.scatter(ev.fraction, mpp, maxD, debrisTmp_);
+      if (removed > 0.f) {
+        ++s.shakeRevision;
+        Vec2 vel = ev.fromJolt ? s.lastFastVel : s.velocity;
+        Vec2 baseVel = vel * s_.inherit;
+        float spread = (80.f + 0.12f * vel.length()) * s.scale;
+        spawnDebris(s, debrisTmp_, baseVel, spread, false, true);
+        if (ev.burst) {
+          const float meanBefore = (s.pile.mass() + removed) / std::max(1, s.pile.columns());
+          s.regrowTarget = std::max(s.regrowTarget, meanBefore);
+          float dir = vel.x >= 0 ? -1.f : 1.f;
+          s.wobbleVel += dir * std::min(6.f, 1.5f + vel.length() / 600.f);
+          ++bursts_;
+        }
       }
     }
     active_.push_back(&s);
@@ -707,7 +712,8 @@ void World::updateParticles(float dt) {
         if (p.prevY <= sy && p.y >= sy) {
           const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
           const float dip = p.size / std::max(0.3f, sf.scale);
-          sf.pile.deposit(lx, 0.16f * dip * dip * sf.scale * s_.growth, &sf.exposed);
+          const float mass = p.snowMass > 0.f ? p.snowMass : 0.16f * dip * dip * sf.scale * s_.growth;
+          sf.pile.deposit(lx, mass, &sf.exposed);
           p.y = sy - 1.f;
           p.settleT = 0.f;
           p.alpha = 0.95f;

@@ -123,12 +123,33 @@ TEST(pile_scatter_cap_keeps_total_mass) {
   PileModel m(300, Params());
   m.settle(20, 1, nullptr);
   std::vector<PileDebris> out;
+  const float before = m.mass();
+  const auto heights = m.heights();
   float removed = m.scatter(1.0f, 1.0f, 50, out);
   CHECK(out.size() == 50);
   float sum = 0;
   for (auto& d : out) sum += d.mass;
   CHECK_NEAR(sum, removed, 0.05);
-  CHECK(m.empty());
+  CHECK_NEAR(m.mass(), before - removed, 0.05);
+  std::vector<float> emitted(heights.size());
+  for (const auto& d : out) emitted[m.columnAt(d.localX)] += d.mass;
+  for (int i = 0; i < m.columns(); ++i)
+    CHECK_NEAR(heights[i] - m.height(i), emitted[i], 1e-5);
+}
+
+TEST(pile_shake_ignores_empty_and_subthreshold_snow) {
+  PileModel pile(90, Params());
+  std::vector<PileDebris> out;
+  CHECK(pile.scatter(1.f, 2.f, 20, out) == 0.f);
+  CHECK(out.empty());
+  pile.settle(1.49f, 1.f);
+  const float before = pile.mass();
+  CHECK(pile.scatter(1.f, 2.f, 20, out) == 0.f);
+  CHECK(pile.mass() == before && out.empty());
+  pile.settle(0.01f, 1.f);
+  CHECK_NEAR(pile.peak(), 1.5f, 1e-6);
+  CHECK(pile.scatter(0.5f, 0.5f, pile.columns(), out) > 0.f);
+  CHECK(pile.peak() < 1.5f && !out.empty());
 }
 
 TEST(pile_remove_range_is_local) {
