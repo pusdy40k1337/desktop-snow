@@ -85,6 +85,9 @@ class PileModel {
   // Snowball rolling: takes ALL snow in [x0, x1) local px (a ball scoops the
   // snow it rolls over). Returns the collected mass (height-px summed).
   float carveRange(float x0, float x1);
+  // Scoops the drift with the round underside of a ball across its full width
+  // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
+  float carveBall(float centerX, float radius, float smoothPx = 5.f);
   void clear();
 
  private:

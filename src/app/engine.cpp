@@ -259,7 +259,7 @@ struct Engine::Impl {
   std::vector<SnowballSnowmanSpawn> spawns;
   Ball* FindBall(uint32_t id);
   std::vector<SnowballSphere> SnowballSpheres(bool displayed = false) const;
-  bool GrabSnowball(Ball& ball, float pointerX, float centerX);
+  bool GrabSnowball(Ball& ball, float pointerX, float centerX, float pointerY);
   Vec2 BallPos(const Ball& b, bool displayed = false) const;
   void KnockBalls(double now, const TrainHitBox& hb);
   void SpawnSnowmanFromTower(Ball& base, double now);
@@ -2438,7 +2438,7 @@ std::vector<SnowballSphere> Engine::Impl::SnowballSpheres(bool displayed) const 
   return hits;
 }
 
-bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX) {
+bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float pointerY) {
   const Surface* support = world.surface(b.surface);
   if (!support || !support->active || b.held || b.falling || b.squashT0 >= 0 || b.hitT0 >= 0) return false;
   if (Ball* parent = FindBall(b.atopOf)) {
@@ -2454,6 +2454,8 @@ bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX) {
   b.grabOffsetX = centerX - pointerX;
   b.flightX = static_cast<float>(support->rect.left) + b.localX;
   b.y = BallSurfaceCenterY(static_cast<float>(support->rect.top), b.radius);
+  b.grabOffsetY = b.y - pointerY;
+  b.lifted = false;
   sculpting = true;
   return true;
 }
@@ -2461,7 +2463,7 @@ bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX) {
 void Engine::Impl::MoveTowerPress(float pointerX) {
   if (!towerPressId || std::fabs(pointerX - pressPoint.x) < 4.f) return;
   if (Ball* picked = FindBall(std::exchange(towerPressId, 0)))
-    GrabSnowball(*picked, static_cast<float>(pressPoint.x), towerPressCenterX);
+    GrabSnowball(*picked, static_cast<float>(pressPoint.x), towerPressCenterX, static_cast<float>(pressPoint.y));
 }
 
 bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
@@ -2483,7 +2485,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
         sculpting = true;
         return true;
       }
-      return GrabSnowball(*picked, static_cast<float>(pt->x), centerX);
+      return GrabSnowball(*picked, static_cast<float>(pt->x), centerX, static_cast<float>(pt->y));
     }
 
     if (ForeignPopupAt(*pt)) return false;
@@ -2502,6 +2504,9 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
     b.held = true;
     b.radius = world.scoopSnowball(s->id, lx, lx, b.radius, b.radius0, b.area);
     b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
+    b.grabOffsetX = 0.f;
+    b.grabOffsetY = b.y - static_cast<float>(pt->y);
+    b.lifted = false;
     balls.push_back(b);
     sculpting = true;
     // Keep the desk tidy: drop the oldest resting ball once there are too many.
@@ -2530,6 +2535,16 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
   const auto pointerX = pt ? std::optional<float>(static_cast<float>(pt->x)) : std::nullopt;
   UpdateHeldSnowball(*held, pt);
   if (!held->held) return true;
+  if (held->lifted) {
+    held->held = false;
+    held->falling = true;
+    const float dx = pointerX && previousPointerX ? *pointerX - *previousPointerX : 0.f;
+    held->vx = std::clamp(dx / std::max(1e-3f, dt) * 0.9f, -kBallMaxThrow, kBallMaxThrow);
+    held->vy = 0.f;
+    held->sinkOffset = 0.f;
+    sculpting = false;
+    return true;
+  }
   held->held = false;
   const float traveledX = pointerX ? *pointerX - pressPoint.x : 0.f;
   if (std::fabs(traveledX) >= 4.f && !held->stack) {
@@ -2880,6 +2895,28 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
       b.flightX += b.vx * dt;
       b.y += b.vy * dt;
       const float currBottom = b.y + b.radius;
+      bool onBall = false;
+      if (b.vy > 0.f) {
+        for (auto& host : balls) {
+          if (&host == &b || host.held || host.falling || host.squashT0 >= 0 || host.hitT0 >= 0) continue;
+          if (host.stack >= 2) continue;
+          const Vec2 hp = BallPos(host);
+          if (std::fabs(b.flightX - hp.x) > host.radius * 0.9f) continue;
+          const float hostTop = hp.y - host.radius;
+          if (prevBottom <= hostTop && currBottom >= hostTop) {
+            b.atopOf = host.id;
+            b.localX = host.localX;
+            b.tierIndex = ++host.stack;
+            b.flightX = hp.x;
+            b.falling = false;
+            b.vx = 0.f;
+            b.vy = 0.f;
+            onBall = true;
+            break;
+          }
+        }
+      }
+      if (onBall) continue;
       const float landTol = 2.5f * (s ? s->scale : 1.f);
       int hit = BallLandingEdgeTol(prevBottom, currBottom, b.flightX, edges.data(),
                                    static_cast<int>(edges.size()), landTol);

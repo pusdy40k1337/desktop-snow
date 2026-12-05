@@ -472,10 +472,17 @@ float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radiu
   auto it = surfaces_.find(surfaceId);
   if (it == surfaces_.end() || !it->second.active) return radius;
   PileModel& pile = it->second.pile;
-  const float half = radius * 0.85f;
-  const float left = std::max(0.f, std::min(from, to) - half);
-  const float right = std::min(pile.width(), std::max(from, to) + half);
-  const float eatenMass = pile.carveRange(left, right);
+  // Carve the whole swept path, not one circle: the ball eats its full width
+  // along the way, so rolling back through cleared snow collects nothing.
+  const float smooth = 5.f * static_cast<float>(it->second.scale);
+  const float dir = to >= from ? 1.f : -1.f;
+  const float step = std::max(2.f, minRadius * 0.5f);  // stable grid across passes
+  float eatenMass = 0.f;
+  for (float x = from;; x += dir * step) {
+    const bool last = (dir > 0.f && x >= to) || (dir < 0.f && x <= to);
+    eatenMass += pile.carveBall(last ? to : x, radius, smooth);
+    if (last) break;
+  }
   return GrowSnowball(area, eatenMass, minRadius);
 }
 

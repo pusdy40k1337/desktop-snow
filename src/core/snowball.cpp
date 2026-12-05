@@ -33,17 +33,26 @@ SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& b, std::optional<
 
   const float left = static_cast<float>(s->rect.left);
   const float right = static_cast<float>(s->rect.right);
+  const float top = static_cast<float>(s->rect.top);
   const float x = pointer ? pointer->x + b.grabOffsetX : left + b.localX;
+  const float desiredY = pointer ? pointer->y + b.grabOffsetY : b.y;
+  if (!b.lifted && pointer && desiredY + b.radius < top - 14.f) b.lifted = true;
+  if (b.lifted && pointer) {
+    // Airborne hold: the ball follows the cursor exactly, no surface snapping.
+    b.flightX = x;
+    b.y = desiredY;
+    b.localX = std::clamp(x - left, 0.f, s->pile.width());
+    return SnowballRoll::Held;
+  }
   const float lx = std::clamp(x - left, 0.f, s->pile.width());
   const float dx = lx - b.localX;
   if (std::fabs(dx) > 0.01f) {
     b.radius = world.scoopSnowball(b.surface, b.localX, lx, b.radius, b.radius0, b.area);
     b.spin += dx / std::max(4.f, b.radius);
-    world.pressPile(b.surface, lx, b.radius);
   }
   b.localX = lx;
   b.flightX = std::clamp(x, left, right);
-  b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
+  b.y = BallSurfaceCenterY(top, b.radius);
   if (x < left) return SnowballRoll::FellLeft;
   if (x > right) return SnowballRoll::FellRight;
   return SnowballRoll::Held;

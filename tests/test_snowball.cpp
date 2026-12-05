@@ -295,3 +295,4 @@ TEST(taskbar_body_guard_preserves_system_clicks_in_virtual_coordinates) {
   CHECK(!SnowballTaskbarBodyHit(taskbar, -155, 110));
   CHECK(!SnowballTaskbarBodyHit(taskbar, -55, 130));
 }
+

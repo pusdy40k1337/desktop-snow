@@ -30,6 +30,8 @@ struct SnowballRollState {
   float flightX = 0.f;
   float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
   float grabOffsetX = 0.f;
+  float grabOffsetY = 0.f;
+  bool lifted = false;   // held above the surface: follows the cursor in the air
 };
 
 class World;

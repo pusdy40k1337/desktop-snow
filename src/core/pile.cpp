@@ -436,6 +436,35 @@ float PileModel::carveRange(float x0, float x1) {
   return removed;
 }
 
+float PileModel::carveBall(float centerX, float radius, float smoothPx) {
+  if (h_.empty() || radius <= 0.5f) return 0.f;
+  smoothPx = std::max(2.f, smoothPx);
+  const int c0 = columnAt(centerX - radius - smoothPx);
+  const int c1 = columnAt(centerX + radius + smoothPx);
+  float removed = 0.f;
+  for (int i = c0; i <= c1; ++i) {
+    const float dx = columnCenter(i) - centerX;
+    const float d = std::fabs(dx);
+    float want = 0.f;
+    if (d < radius) {
+      // Hemisphere profile: deepest in the centre, zero at the rim, so the
+      // drift gets a round bowl instead of vertical walls under the ball.
+      want = std::sqrt(std::max(0.f, radius * radius - dx * dx));
+    } else if (d < radius + smoothPx) {
+      // Soft shoulder 4-6 px past the rim: no vertical walls, no gaps.
+      const float u = 1.f - (d - radius) / smoothPx;
+      want = radius * 0.22f * u * u * (3.f - 2.f * u);
+    }
+    if (want <= 0.f) continue;
+    float& h = h_[static_cast<size_t>(i)];
+    const float take = std::min(h, want);
+    h -= take;
+    removed += take;
+  }
+  if (removed > 0.f) ++version_;
+  return removed;
+}
+
 float PileModel::indent(float centerX, float ballRadius) {
   if (h_.empty() || ballRadius <= 0.5f) return 0.f;
   const float half = ballRadius * 0.85f;

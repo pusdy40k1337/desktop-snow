@@ -325,7 +325,7 @@ TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
     ball.localX = 60.f;
     ball.radius0 = ball.radius = 5.f;
     ball.y = static_cast<float>(edge.rect.top) - ball.radius;
-    const float pointerY = edge.rect.top - 25.f;
+    const float pointerY = edge.rect.top - ball.radius;  // horizontal drag at the surface
     float pointerX = edge.rect.left + 140.f;
     CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY)) == SnowballRoll::Held);
     CHECK(ball.radius > ball.radius0);
@@ -333,19 +333,19 @@ TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
     CHECK(ball.y == edge.rect.top - ball.radius);
     const float radius = ball.radius;
     pointerX = edge.rect.left + 60.f;
-    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY - 5000.f)) == SnowballRoll::Held);
-    CHECK_NEAR(ball.radius, radius, 1e-5);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY - 5.f)) == SnowballRoll::Held);
+    CHECK_NEAR(ball.radius, radius, 2.0f);  // a bigger ball may nibble leftover shoulders
 
     edge.rect = edge.rect.offset(0, -18);
     world.update(0.016, 0.f, {edge});
     CHECK(MoveHeldSnowball(world, ball, std::nullopt) == SnowballRoll::Held);
     CHECK(ball.y == edge.rect.top - ball.radius);
-    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY + 5000.f)) == SnowballRoll::Held);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(pointerX, pointerY + 5.f)) == SnowballRoll::Held);
     CHECK(ball.y == edge.rect.top - ball.radius && ball.surface == edge.id);
-    CHECK_NEAR(ball.radius, radius, 1e-5);
+    CHECK_NEAR(ball.radius, radius, 2.0f);  // a bigger ball may nibble leftover shoulders
 
     world.depositPile(1, 295.f, 30.f);
-    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right, pointerY - 60.f)) == SnowballRoll::Held);
+    CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right, pointerY + 5.f)) == SnowballRoll::Held);
     CHECK(ball.radius > radius);
     CHECK(MoveHeldSnowball(world, ball, Vec2(edge.rect.right + 400.f, pointerY + 20.f)) == SnowballRoll::FellRight);
     CHECK(ball.flightX == edge.rect.right && ball.y == edge.rect.top - ball.radius);
@@ -995,4 +995,74 @@ TEST(hidden_high_window_dents_the_taskbar_and_adds_its_mass) {
   CHECK(w.surface(1) == nullptr);
   CHECK(barAfter->pile.mass() > barMass0 + 5.f);  // avalanche mass landed
   CHECK(w.stats().debris > 0);
+}
+
+TEST(carve_ball_removes_snow_across_the_full_width_with_round_shoulders) {
+  PileParams pp;
+  pp.columnStep = 3.f;
+  pp.maxHeight = 60.f;
+  PileModel pile(200.f, pp);
+  for (int pass = 0; pass < 150; ++pass)
+    for (float x = 0.f; x <= 200.f; x += 6.f) pile.deposit(x, 2.0f);
+  const float hCenter = pile.heightAt(100.f);
+  const float hEdge = pile.heightAt(100.f + 18.f);
+  const float hShoulder = pile.heightAt(100.f + 24.f);
+  const float hFar = pile.heightAt(100.f + 32.f);
+  CHECK(hCenter > 10.f);
+  const float removed = pile.carveBall(100.f, 20.f, 5.f);
+  CHECK(removed > 0.f);
+  // Full width: both rims of the ball touch the snow, not just a narrow strip.
+  CHECK(pile.heightAt(100.f + 18.f) < hEdge - 0.1f);
+  CHECK(pile.heightAt(100.f - 18.f) < hEdge - 0.1f);
+  // Rounded underside: the centre is deeper than the rim (no vertical walls).
+  CHECK(pile.heightAt(100.f) < pile.heightAt(100.f + 18.f));
+  // Soft shoulder outside the radius, untouched further away.
+  CHECK(pile.heightAt(100.f + 24.f) < hShoulder);
+  CHECK_NEAR(pile.heightAt(100.f + 32.f), hFar, 0.01f);
+}
+
+TEST(held_ball_lifts_above_the_surface_and_rolls_horizontally) {
+  World w;
+  SimSettings set;
+  set.initialDusting = 0.3f;
+  w.configure(set);
+  MonitorInfo m;
+  m.id = "M1";
+  m.rect = RectI(0, 0, 1920, 1080);
+  m.work = RectI(0, 0, 1920, 1040);
+  w.setMonitors({m});
+  WindowInput win;
+  win.id = 7;
+  win.rect = RectI(300, 500, 1200, 900);
+  win.holdsSnow = true;
+  std::vector<WindowInput> wins = {win};
+  w.update(0.016, 1 / 60.f, wins);
+  const Surface* s = w.surface(7);
+  CHECK(s != nullptr);
+
+  SnowballRollState b;
+  b.surface = 7;
+  b.localX = 400.f;
+  b.radius = 12.f;
+  b.radius0 = 6.f;
+  b.y = BallSurfaceCenterY(500.f, b.radius);
+  b.grabOffsetX = 0.f;
+  b.grabOffsetY = 0.f;
+  const float centerX = 300.f + b.localX;
+  // Horizontal drag at the surface: still rolling, never lifted.
+  const SnowballRoll r1 = MoveHeldSnowball(w, b, Vec2(centerX + 15.f, b.y));
+  CHECK(r1 == SnowballRoll::Held);
+  CHECK(!b.lifted);
+  CHECK_NEAR(b.y, 500.f - b.radius, 0.01f);
+  CHECK_NEAR(b.flightX, centerX + 15.f, 0.01f);
+  // Pull the cursor 20 px up: bottom rises more than 14 px above the edge -> lift.
+  const float grabbedY = b.y;
+  const SnowballRoll r2 = MoveHeldSnowball(w, b, Vec2(b.flightX, grabbedY - 20.f));
+  CHECK(r2 == SnowballRoll::Held);
+  CHECK(b.lifted);
+  CHECK_NEAR(b.y, grabbedY - 20.f, 0.01f);
+  // In the air it follows the cursor exactly, including sideways moves.
+  MoveHeldSnowball(w, b, Vec2(b.flightX + 40.f, b.y - 25.f));
+  CHECK(b.lifted);
+  CHECK_NEAR(b.y, grabbedY - 45.f, 0.01f);
 }
