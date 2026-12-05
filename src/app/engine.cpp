@@ -1969,8 +1969,6 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
     f.dpiScale = ov.scale;
     double now = ft.target;
     // Desktop level: trees and snowmen without a window.
-The common mask hides
-    // every background object behind open window rectangles.
     for (const auto& t : d.trees) {
       for (const auto& it : layoutLocal) {
         if (!it.tree || it.id != t.id) continue;
