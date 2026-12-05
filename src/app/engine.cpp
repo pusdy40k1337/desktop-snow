@@ -2007,8 +2007,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
     double now = ft.target;
     std::vector<RectI> windowBodies;
     windowBodies.reserve(inputs.size());
-    for (const WindowInput& w : inputs)
-      if (!w.isTaskbar) windowBodies.push_back(w.rect);
+    for (const WindowInput& w : inputs) {
+      if (w.isTaskbar) continue;
+      const RectI hole = w.rect.intersect(ov.rect);
+      if (!hole.empty()) windowBodies.push_back(hole);
+    }
     // Exact 2D window bodies from DWMWA_EXTENDED_FRAME_BOUNDS (WindowInput::rect).
     ComPtr<ID2D1PathGeometry> desktopMask = BuildExcludeMask(d2dFactory.Get(), ov.rect, windowBodies);
     auto pushDesktopMask = [&]() {
@@ -2199,13 +2202,9 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s, s * 0.18f), br);
       content = true;
     }
-    {
-      const bool masked = pushDesktopMask();
-      if (DrawParticles(ov)) content = true;
-      if (masked) dc->PopLayer();
-    }
+    const bool contentMasked = pushDesktopMask();
+    if (DrawParticles(ov)) content = true;
     int idx = static_cast<int>(&ov - overlays.data());
-    const bool guestsMasked = pushDesktopMask();
     if (actors.train().active && actors.train().monitor == idx) {
       const TrainState& tr = actors.train();
       const float spriteHeight = 90.f * tr.scale;
@@ -2247,8 +2246,6 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       content = true;
     }
-    if (guestsMasked) dc->PopLayer();
-    const bool airborneMasked = pushDesktopMask();
     for (const auto& b : balls)
       if (b.falling || b.held) drawBall(b);
     for (const auto& d : ballDebris) {
@@ -2268,7 +2265,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       content = true;
     }
-    if (airborneMasked) dc->PopLayer();
+    if (contentMasked) dc->PopLayer();
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
