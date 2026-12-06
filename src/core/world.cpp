@@ -689,6 +689,7 @@ void World::updateCursor(float dt) {
       const int ci0 = std::clamp(s->pile.columnAt(lx - radius), 0, std::max(0, s->pile.columns() - 1));
       const int ci1 = std::clamp(s->pile.columnAt(lx + radius), 0, std::max(0, s->pile.columns() - 1));
       for (int c = ci0; c <= ci1; ++c) s->swept[static_cast<size_t>(c)] = 1;
+      s->sweptAny = true;
       if (removed > 0.f && !debrisTmp_.empty() && budget > 0) {
         budget -= static_cast<int>(debrisTmp_.size());
         spawnDebris(*s, debrisTmp_, cursorVel_ * 0.35f + Vec2(0, -80.f * scale), 60.f * scale);
@@ -700,7 +701,7 @@ void World::updateCursor(float dt) {
 void World::updatePiles(float dt) {
   for (Surface* s : active_) {
     if (s->resizing) continue;  // frozen profile: zero CPU work during a drag
-    const std::vector<uint8_t>* frozen = s->swept.empty() ? nullptr : &s->swept;
+    const std::vector<uint8_t>* frozen = s->sweptAny ? &s->swept : nullptr;
     float spilled = s->pile.relax(dt, frozen);
     s->spillAcc += spilled;
     float mpp = 2.2f * s->scale * s->scale;
@@ -1047,7 +1048,14 @@ void World::update(double now, float dt, const std::vector<WindowInput>& windows
   dt = clampf(dt, 0.f, 0.1f);
   if (monitors_.empty()) return;
   syncSurfaces(windows, dt);
-  for (Surface* s : active_) s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
+  for (Surface* s : active_) {
+    if (!s->sweptAny) continue;
+    if (s->swept.size() != static_cast<size_t>(s->pile.columns()))
+      s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
+    else
+      std::fill(s->swept.begin(), s->swept.end(), 0);
+    s->sweptAny = false;
+  }
   updateGusts(dt);
   updateCursor(dt);
   updatePiles(dt);
