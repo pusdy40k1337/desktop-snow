@@ -225,8 +225,8 @@ TEST(pile_visual_heights_ease_towards_the_target) {
   std::vector<float> target = {0.f, 10.f, 4.f};
   std::vector<float> visual = {8.f, 0.f, 4.f};
   CHECK(SmoothHeights(visual, target, 0.5f));  // something moved
-  CHECK_NEAR(visual[0], 4.0, 1e-4);
-  CHECK_NEAR(visual[1], 5.0, 1e-4);
+  CHECK_NEAR(visual[0], 0.0, 1e-4);  // removal is immediate (no 1-2 s lag)
+  CHECK_NEAR(visual[1], 5.0, 1e-4);  // growth still eases
   // Converges without overshooting.
   for (int i = 0; i < 40; ++i) SmoothHeights(visual, target, 0.5f);
   CHECK_NEAR(visual[0], 0.0, 0.05);
@@ -260,4 +260,33 @@ TEST(pile_height_slider_clamps_existing_snow) {
   CHECK(m.peak() <= 8.f + 1e-3f);
   for (int i = 0; i < 100; ++i) m.deposit(200.f, 20.f, nullptr);
   CHECK(m.peak() > 8.f);
+}
+
+TEST(pile_heights_never_exceed_the_visible_cap_or_lag_removal) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 34.f;
+  PileModel pile(120.f, p);
+  for (int i = 0; i < 200; ++i) pile.deposit(60.f, 20.f);
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+  pile.relax(1.f / 60.f);
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+  pile.scaleHeights(3.f);  // DPI change must not create invisible stock
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+
+  const float before = pile.heightAt(60.f);
+  std::vector<PileDebris> debris;
+  const float removed = pile.removeRange(42.f, 78.f, 0.25f, 0.f, 0, debris);
+  CHECK(removed > 0.f);
+  CHECK(debris.empty());  // no particles, but the snow is gone now
+  CHECK(pile.heightAt(60.f) < before - 0.5f);
+
+  std::vector<float> visual = {20.f, 5.f};
+  const std::vector<float> target = {5.f, 5.f};
+  SmoothHeights(visual, target, 0.2f);
+  CHECK_NEAR(visual[0], 5.f, 0.001f);  // removal is visible on the first tick
+  std::vector<float> grow = {5.f};
+  const std::vector<float> up = {20.f};
+  SmoothHeights(grow, up, 0.2f);
+  CHECK(grow[0] > 5.f && grow[0] < 20.f);
 }

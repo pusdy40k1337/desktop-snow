@@ -178,19 +178,15 @@ void World::collapseSurface(Surface& s) {
   const float top = static_cast<float>(s.rect.top);
   const float left = static_cast<float>(s.rect.left);
   const float step = std::max(1.f, s.pile.step());
-  float peak = 0, sum = 0;
-  int cols = 0;
-  for (float lx = 0.f; lx <= s.pile.width(); lx += step) {
-    const float h = s.pile.heightAt(std::min(lx, s.pile.width()));
-    peak = std::max(peak, h);
-    sum += h;
-    ++cols;
-  }
-  const float avg = cols ? sum / static_cast<float>(cols) : 0.f;
+  float peak = 0.f;
+  for (float lx = 0.f; lx <= s.pile.width(); lx += step)
+    peak = std::max(peak, s.pile.heightAt(std::min(lx, s.pile.width())));
   if (peak < 1.0f) {
     s.pile.clear();
     return;
   }
+  const float removedMass = s.pile.mass();
+  const size_t firstParticle = particles_.size();
   int spawned = 0;
   for (float lx = 0.f; lx <= s.pile.width(); lx += step) {
     const float h = s.pile.heightAt(std::min(lx, s.pile.width()));
@@ -239,17 +235,13 @@ void World::collapseSurface(Surface& s) {
       }
     }
   }
-  if (!s.isTaskbar && (avg >= 10.f || peak >= 16.f)) {
-    for (auto& [id, t] : surfaces_) {
-      if (!t.isTaskbar) continue;
-      const float ovl = std::min(static_cast<float>(s.rect.right), static_cast<float>(t.rect.right)) -
-                        std::max(left, static_cast<float>(t.rect.left));
-      if (ovl <= 8.f) continue;
-      const float fall = std::max(0.f, static_cast<float>(t.rect.top) - top);
-      pendingDents_.push_back({std::max(left, static_cast<float>(t.rect.left)),
-                               std::min(static_cast<float>(s.rect.right), static_cast<float>(t.rect.right)),
-                               std::clamp(avg * 0.35f, 4.f, 18.f), std::max(0.12f, fall / 350.f)});
-      break;
+  const int particleCount = static_cast<int>(particles_.size() - firstParticle);
+  if (removedMass > 0.f && particleCount > 0) {
+    const float per = removedMass / static_cast<float>(particleCount);
+    for (size_t i = firstParticle; i < particles_.size(); ++i) {
+      particles_[i].snowMass = per;  // sum == removedMass, no multiplier
+      particles_[i].sourceSurface = s.id;
+      particles_[i].sourceTop = top;
     }
   }
   s.pile.clear();
@@ -347,7 +339,7 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
           const float lx = leftSame ? targetW + t * std::max(1.f, cut) : -t * std::max(1.f, cut);
           debrisTmp_.push_back({lx, 7.f, spilled / static_cast<float>(bits)});
         }
-        spawnDebris(s, debrisTmp_, Vec2(outward * 30.f * s.scale, 36.f * s.scale), 55.f * s.scale, true);
+        spawnDebris(s, debrisTmp_, Vec2(outward * 30.f * s.scale, 36.f * s.scale), 55.f * s.scale, true, true);
       }
     };
     // Trim on every changed pixel: the drift never sticks out past either edge.

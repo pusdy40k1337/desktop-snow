@@ -89,6 +89,9 @@ class PileModel {
   // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
   float carveBall(float centerX, float radius, float smoothPx = 5.f);
   void clear();
+  // Hard clamp every column to its visible cap (no invisible stock above the
+  // rendered ceiling after relax/resize/DPI scale).
+  void clampHeightsToCaps();
 
  private:
   void recap();
@@ -118,7 +121,10 @@ inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& 
       }
       continue;
     }
-    visual[i] += d * k;
+    // Removal is visible in the same frame (a cursor stroke never makes the
+    // drift hang at its old height); growth keeps the soft ease.
+    if (d < 0.f) visual[i] = target[i];
+    else visual[i] += d * k;
     changed = true;
   }
   return changed;

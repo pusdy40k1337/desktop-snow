@@ -1072,3 +1072,27 @@ TEST(held_ball_lifts_above_the_surface_and_rolls_horizontally) {
   CHECK(!b.lifted);
   CHECK_NEAR(b.y, top - b.radius, 0.01f);
 }
+
+TEST(window_shed_snow_adds_no_more_mass_than_it_carried_to_the_taskbar) {
+  World w;
+  SimSettings set = Quiet();
+  set.initialDusting = 0.f;
+  set.snowing = false;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(1, RectI(300, 300, 900, 600), 0),
+                                   Win(2, RectI(0, 700, 1000, 760), 5)};
+  wins[1].isTaskbar = true;
+  w.update(0.016, 1 / 60.f, wins);
+  CHECK(w.surface(1) != nullptr && w.surface(2) != nullptr);
+  const_cast<Surface*>(w.surface(1))->pile.deposit(300.f, 60.f);
+  const float removedMass = w.surface(1)->pile.mass();
+  CHECK(removedMass > 20.f);
+  const float before = w.surface(2)->pile.mass();
+  w.windowDestroyed(1);
+  // Let every shed flake fall all the way to the taskbar.
+  for (int i = 0; i < 400; ++i) w.update(0.1 + i / 60.0, 1 / 60.f, wins);
+  const float landed = w.surface(2)->pile.mass() - before;
+  CHECK(landed >= 0.f);
+  CHECK(landed <= removedMass + 0.01f);  // exact budget, never amplified
+}

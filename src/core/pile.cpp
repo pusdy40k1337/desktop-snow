@@ -152,6 +152,23 @@ float PileModel::settle(float heightPerSecond, float dt, const std::vector<uint8
   return added;
 }
 
+void PileModel::clampHeightsToCaps() {
+  if (h_.empty()) return;
+  bool changed = false;
+  for (int i = 0; i < columns(); ++i) {
+    float& h = h_[static_cast<size_t>(i)];
+    const float cap = capAt(i);
+    if (h > cap) {
+      h = cap;
+      changed = true;
+    }
+  }
+  if (changed) {
+    recap();
+    ++version_;
+  }
+}
+
 float PileModel::relax(float dt) {
   int n = columns();
   if (n == 0 || dt <= 0.f) return 0.f;
@@ -295,6 +312,7 @@ void PileModel::scaleHeights(float s) {
   if (s <= 0.f) return;
   for (float& h : h_) h *= s;
   recap();
+  clampHeightsToCaps();
   ++version_;
 }
 
