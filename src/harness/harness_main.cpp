@@ -2399,8 +2399,7 @@ bool RunIntegration(const Options& opt) {
       ++blueSamples;
   }
   const bool backgroundTransparent = blueSamples > 0;
-  Printf("  overlay background: {} (blue samples {}/3, pixel BGR {},{},{})
-",
+  Printf("  overlay background: {} (blue samples {}/3, pixel BGR {},{},{})\n",
          backgroundTransparent ? "transparent" : "OPAQUE/BLACK", blueSamples,
          static_cast<int>(GetBValue(probe)), static_cast<int>(GetGValue(probe)), static_cast<int>(GetRValue(probe)));
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
