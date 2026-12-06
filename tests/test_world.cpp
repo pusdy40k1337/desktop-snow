@@ -602,13 +602,15 @@ TEST(world_slow_cursor_still_erases_the_drift) {
   std::vector<WindowInput> wins = {Win(1, RectI(400, 500, 1400, 900), 0)};
   w.update(0.016, 1 / 60.f, wins);
   const float before = w.surface(1)->pile.mass();
+  const float beforeLocal = w.surface(1)->pile.heightAt(100.f);
   float x = 450.f;
   for (int f = 0; f < 60; ++f) {
     x += 2.f;  // ~120 px/s: slow, below the old 280 px/s threshold
     w.setCursor(Vec2(x, 495.f), true);
     w.update(0.033 + f / 60.0, 1 / 60.f, wins);
   }
-  CHECK(w.surface(1)->pile.mass() < before * 0.9f);
+  CHECK(w.surface(1)->pile.mass() < before);  // it really removes snow
+  CHECK(w.surface(1)->pile.heightAt(100.f) < beforeLocal - 1.f);  // local erased path
 }
 
 TEST(world_breeze_moves_flakes_not_just_their_velocity_field) {
@@ -1269,3 +1271,40 @@ TEST(sky_snow_accumulates_and_scales_linearly_with_flake_size) {
   CHECK(ratio > 2.0f);  // 16 px is noticeably faster than 3 px
   CHECK(ratio < 6.0f);  // linear, not the old quadratic explosion
 }
+
+TEST(cursor_only_sweeps_when_touching_the_drift_within_7px) {
+  World w;
+  SimSettings set = Quiet();
+  set.initialDusting = 0.f;
+  set.snowing = false;
+  set.cursorSweep = true;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(2, RectI(0, 900, 1000, 960), 1)};
+  wins[0].isTaskbar = true;
+  w.update(0.0, 0.f, wins);
+  for (float x = 0.f; x <= 1000.f; x += 4.f) w.depositPile(2, x, 10.f);  // flat drift
+  const float before = w.surface(2)->pile.heightAt(400.f);
+  CHECK(before > 5.f);
+
+  // Two moves in the air, more than 4 px above the drift: no contact.
+  w.setCursor(Vec2(400.f, 840.f), true);
+  w.update(0.016, 1 / 60.f, wins);
+  w.setCursor(Vec2(402.f, 840.f), true);
+  w.update(0.032, 1 / 60.f, wins);
+  CHECK_NEAR(w.surface(2)->pile.heightAt(400.f), before, 1e-2);
+
+  // A point 20+ px to the right is outside the 7 px tip radius.
+  w.setCursor(Vec2(460.f, 895.f), true);
+  w.update(0.048, 1 / 60.f, wins);
+  w.setCursor(Vec2(480.f, 895.f), true);
+  w.update(0.064, 1 / 60.f, wins);
+  CHECK_NEAR(w.surface(2)->pile.heightAt(400.f), before, 0.2f);
+
+  // Real tip contact: the column under the pointer drops.
+  w.setCursor(Vec2(402.f, 895.f), true);
+  w.update(0.080, 1 / 60.f, wins);
+  CHECK(w.surface(2)->pile.heightAt(400.f) < before - 0.3f);
+
+}
+

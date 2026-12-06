@@ -1623,12 +1623,13 @@ void Engine::Impl::BuildPileGeom(const Surface& s, PileGeom& g) {
 
 void Engine::Impl::UpdateVisualHeights(float dt) {
   const float k = std::min(1.f, dt * 22.f);
+  const float downAlpha = 1.f - std::exp(-dt * 32.f);
   std::unordered_set<uint64_t> alive;
   for (const WindowInput& w : inputs) {
     const Surface* s = world.surface(w.id);
     if (!s || s->pile.heights().empty()) continue;
     alive.insert(s->id);
-    if (snow::SmoothHeights(visualH[s->id], s->pile.heights(), k)) visualDirty.insert(s->id);
+    if (snow::SmoothHeights(visualH[s->id], s->pile.heights(), k, downAlpha)) visualDirty.insert(s->id);
   }
   for (auto it = visualH.begin(); it != visualH.end();) {
     if (alive.find(it->first) == alive.end()) it = visualH.erase(it);

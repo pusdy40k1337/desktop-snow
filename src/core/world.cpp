@@ -654,39 +654,45 @@ void World::updateCursor(float dt) {
   if (s_.reducedMotion) return;
 
   if (!s_.cursorSweep || !sweepEnabled_) return;
-  // Any movement clears snow: a slow stroke brushes it away smoothly, a fast
-  // flick also throws particles. Only the debris has a speed gate.
-  const float move = (cursor_ - cursorPrev_).length();
+  // Sweep the whole segment travelled this frame, not one circle at the new
+  // cursor position. A sample is active only when the 7 px pointer tip really
+  // touches that column's snow; flying above the drift does nothing.
+  const Vec2 seg = cursor_ - cursorPrev_;
+  const float move = seg.length();
   if (move < 0.5f) return;
+  const int steps = std::max(1, static_cast<int>(std::ceil(move / 3.f)));
   int budget = 12;
   for (Surface* s : active_) {
-    if (budget <= 0) break;
-    float scale = s->scale;
-    float lx = cursor_.x - static_cast<float>(s->rect.left);
-    if (lx < 0 || lx > s->pile.width()) continue;
-    float h = s->pile.heightAt(lx);
-    if (h < 1.f) continue;
-    float base = BaseY(*s, cursor_.x);
-    if (cursor_.y < base - h - 10.f * scale || cursor_.y > base + 4.f * scale) continue;
-    int col = s->pile.columnAt(lx);
-    if (col < static_cast<int>(s->exposed.size()) && !s->exposed[static_cast<size_t>(col)]) continue;
-    float r = 22.f * scale;
-    debrisTmp_.clear();
-    const bool fast = speed > 320.f * scale;
-    // Even a slow stroke (and a low cursor-breeze setting) cuts a visible
-    // groove on the first frame; the breeze amount only affects falling flakes.
-    const float frac = fast ? clampf(speed / 1250.f, 0.32f, 0.9f) : 0.30f;
-    // Slow strokes: the snow is just pressed away (no particles, no bursts).
-    const int maxDebris = fast ? std::min(8, budget) : 0;
-    const int ci0 = std::clamp(s->pile.columnAt(lx - r), 0, std::max(0, s->pile.columns() - 1));
-    const int ci1 = std::clamp(s->pile.columnAt(lx + r), 0, std::max(0, s->pile.columns() - 1));
-    if (s->swept.size() != static_cast<size_t>(s->pile.columns()))
-      s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
-    for (int i = ci0; i <= ci1; ++i) s->swept[static_cast<size_t>(i)] = 1;
-    s->pile.removeRange(lx - r, lx + r, frac, 2.2f * scale * scale, maxDebris, debrisTmp_);
-    if (fast && !debrisTmp_.empty()) {
-      budget -= static_cast<int>(debrisTmp_.size());
-      spawnDebris(*s, debrisTmp_, v * 0.35f + Vec2(0, -80.f * scale), 60.f * scale);
+    const float scale = s->scale;
+    const float radius = 7.f * scale;
+    for (int i = 1; i <= steps; ++i) {
+      const Vec2 pt = cursorPrev_ + seg * (static_cast<float>(i) / static_cast<float>(steps));
+      const float lx = pt.x - static_cast<float>(s->rect.left);
+      if (lx < 0.f || lx > s->pile.width()) continue;
+      const float h = s->pile.heightAt(lx);
+      if (h < 0.75f) continue;
+      const float base = BaseY(*s, pt.x);
+      // Pointer tip tolerance 2 px: above this band the drift is untouchable.
+      if (pt.y < base - h - 2.f * scale || pt.y > base + 2.f * scale) continue;
+      const int col = s->pile.columnAt(lx);
+      if (col < static_cast<int>(s->exposed.size()) && !s->exposed[static_cast<size_t>(col)]) continue;
+      debrisTmp_.clear();
+      const float stepLen = move / static_cast<float>(steps);
+      // Small per-sample debit proportional to the distance travelled; a fast
+      // stroke takes more samples, not one 30-90 % jump per frame.
+      const float frac = clampf(0.06f + (stepLen / (2.f * radius)) * 1.00f, 0.06f, 0.30f);
+      const int maxDebris = std::min(4, std::max(0, budget));
+      const float removed = s->pile.removeRange(lx - radius, lx + radius, frac, 2.2f * scale * scale, maxDebris,
+                                                debrisTmp_);
+      if (s->swept.size() != static_cast<size_t>(s->pile.columns()))
+        s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
+      const int ci0 = std::clamp(s->pile.columnAt(lx - radius), 0, std::max(0, s->pile.columns() - 1));
+      const int ci1 = std::clamp(s->pile.columnAt(lx + radius), 0, std::max(0, s->pile.columns() - 1));
+      for (int c = ci0; c <= ci1; ++c) s->swept[static_cast<size_t>(c)] = 1;
+      if (removed > 0.f && !debrisTmp_.empty() && budget > 0) {
+        budget -= static_cast<int>(debrisTmp_.size());
+        spawnDebris(*s, debrisTmp_, cursorVel_ * 0.35f + Vec2(0, -80.f * scale), 60.f * scale);
+      }
     }
   }
 }

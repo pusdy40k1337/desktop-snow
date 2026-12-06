@@ -224,11 +224,11 @@ TEST(pile_version_changes_only_on_shape_change) {
 TEST(pile_visual_heights_ease_towards_the_target) {
   std::vector<float> target = {0.f, 10.f, 4.f};
   std::vector<float> visual = {8.f, 0.f, 4.f};
-  CHECK(SmoothHeights(visual, target, 0.5f));  // something moved
-  CHECK_NEAR(visual[0], 0.0, 1e-4);  // removal is immediate (no 1-2 s lag)
+  CHECK(SmoothHeights(visual, target, 0.5f, 0.2f));  // something moved
+  CHECK_NEAR(visual[0], 6.4, 1e-4);  // fast ease, not a one-frame snap
   CHECK_NEAR(visual[1], 5.0, 1e-4);  // growth still eases
   // Converges without overshooting.
-  for (int i = 0; i < 40; ++i) SmoothHeights(visual, target, 0.5f);
+  for (int i = 0; i < 40; ++i) SmoothHeights(visual, target, 0.5f, 0.2f);
   CHECK_NEAR(visual[0], 0.0, 0.05);
   CHECK_NEAR(visual[1], 10.0, 0.05);
   CHECK_NEAR(visual[2], 4.0, 0.05);
@@ -283,8 +283,12 @@ TEST(pile_heights_never_exceed_the_visible_cap_or_lag_removal) {
 
   std::vector<float> visual = {20.f, 5.f};
   const std::vector<float> target = {5.f, 5.f};
-  SmoothHeights(visual, target, 0.2f);
-  CHECK_NEAR(visual[0], 5.f, 0.001f);  // removal is visible on the first tick
+  const float dt = 1.f / 60.f;
+  const float down = 1.f - std::exp(-dt * 32.f);
+  SmoothHeights(visual, target, 0.2f, down);
+  CHECK(visual[0] < 20.f && visual[0] > 5.f);  // fast, but not a hard snap
+  for (int i = 0; i < 5; ++i) SmoothHeights(visual, target, 0.2f, down);
+  CHECK(visual[0] < 6.5f);  // essentially settled within ~80 ms
   std::vector<float> grow = {5.f};
   const std::vector<float> up = {20.f};
   SmoothHeights(grow, up, 0.2f);
@@ -320,4 +324,16 @@ TEST(pile_volume_landing_stays_under_the_impact_point) {
   CHECK(pile.heightAt(60.f) == 0.f);
   CHECK(pile.heightAt(150.f) > 0.f);
   CHECK(pile.volume() - beforeLeft <= 12.f + 1e-3f);
+}
+
+TEST(visual_removal_eases_fast_but_is_not_a_one_frame_snap) {
+  std::vector<float> visual = {20.f};
+  const std::vector<float> target = {5.f};
+  const float dt = 1.f / 60.f;
+  const float alpha = 1.f - std::exp(-dt * 32.f);
+  SmoothHeights(visual, target, 0.2f, alpha);
+  CHECK(visual[0] > 5.f);       // no hard 0 ms snap
+  CHECK(visual[0] < 20.f);      // but it moves immediately
+  for (int i = 0; i < 4; ++i) SmoothHeights(visual, target, 0.2f, alpha);
+  CHECK(visual[0] < 6.5f);      // ~60-80 ms to settle, no 1-2 s lag
 }

@@ -112,7 +112,8 @@ class PileModel {
 // exact target heights (mass, snowballs, melt), while `visual` approaches them
 // with an exponential ease so a mouse stroke never makes the drift jump.
 // Returns true when anything moved (the caller then rebuilds the geometry).
-inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& target, float k) {
+inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& target, float k,
+                          float downAlpha = -1.f) {
   if (visual.size() != target.size()) {
     visual = target;
     return true;
@@ -127,9 +128,9 @@ inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& 
       }
       continue;
     }
-    // Removal is visible in the same frame (a cursor stroke never makes the
-    // drift hang at its old height); growth keeps the soft ease.
-    if (d < 0.f) visual[i] = target[i];
+    // Removal uses its own fast exponential ease (about 60-80 ms to settle):
+    // immediate enough to feel responsive, but never a one-frame hard snap.
+    if (d < 0.f) visual[i] += d * (downAlpha >= 0.f ? downAlpha : k);
     else visual[i] += d * k;
     changed = true;
   }
