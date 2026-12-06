@@ -1195,3 +1195,39 @@ TEST(high_taskbar_drift_drops_visibly_on_the_first_sweep_even_with_low_breeze) {
   CHECK(w.surface(2)->swept[static_cast<size_t>(std::clamp(w.surface(2)->pile.columnAt(400.f), 0,
                                                               w.surface(2)->pile.columns() - 1))] == 1);
 }
+
+TEST(shake_wide_thin_window_never_overfills_the_taskbar_60_frames) {
+  World w;
+  SimSettings set = Quiet();
+  set.snowing = true;
+  set.initialDusting = 0.f;
+  set.flakeMin = 16.f;
+  set.flakeMax = 16.f;
+  set.intensity = 2.f;
+  w.configure(set);
+  auto monitors = OneMonitor();
+  monitors[0].rect.bottom = 1000;
+  monitors[0].work.bottom = 960;
+  w.setMonitors(monitors);
+  auto source = Win(1, RectI(100, 300, 900, 650), 0);
+  auto taskbar = Win(2, RectI(0, 660, 1920, 760), 1);
+  taskbar.isTaskbar = true;
+  w.update(0.0, 0.f, {source, taskbar});
+  for (float x = 0.f; x <= 800.f; x += 4.f) w.depositPile(1, x, 2.f);
+  const float windowBefore = w.surface(1)->pile.volume();
+  const float taskbarBefore = w.surface(2)->pile.volume();
+  for (int f = 1; f <= 60; ++f) {
+    source.velocity.x = (f % 2 ? 1.f : -1.f) * 2400.f;
+    source.accel = 60000.f;
+    source.dragging = false;
+    w.update(f / 60.0, 1 / 60.f, {source, taskbar});
+  }
+  const float removed = windowBefore - w.surface(1)->pile.volume();
+  const float added = w.surface(2)->pile.volume() - taskbarBefore;
+  CHECK(removed > 0.f);
+  CHECK(w.stats().bursts > 0);  // the shake path really fired
+  CHECK(added > 0.01f);  // particles must reach the taskbar in 60 frames
+  CHECK(added <= removed + 0.05f);  // exact budget for the shake path
+  CHECK(w.surface(2)->pile.peak() <= 40.01f);
+}
+

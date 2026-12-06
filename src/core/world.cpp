@@ -333,7 +333,9 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
       const bool leftSame = std::fabs(static_cast<float>(w.rect.left) - oldLeft) < 0.5f;
       const float spilled = s.pile.resize(oldLeft, oldLeft + oldW, static_cast<float>(w.rect.left),
                                           static_cast<float>(w.rect.right));
-      s.spillAcc += spilled;
+      // The cut mass goes straight into carryColumnMass particles below. Do not
+      // also queue it in spillAcc: that later emitted a second set of particles
+      // from the same snow (double taskbar mass during fast resizes/shakes).
       if (spilled > 0.5f) {
         // Spread the shed snow across the whole cut span, not one narrow spot.
         const int bits = std::clamp(static_cast<int>(spilled / 2.f), 1, 24);
@@ -967,7 +969,10 @@ void World::updateParticles(float dt) {
           int col = s->pile.columnAt(p.x - static_cast<float>(s->rect.left));
           if (col < static_cast<int>(s->exposed.size()) && !s->exposed[static_cast<size_t>(col)]) continue;
           if (s->scatter.detached()) continue;  // a flying pile does not catch flakes
-          float sizeDip = p.size / scale;
+          // Visual flake size must not multiply the deposited volume: at
+          // 16 px a single flake would otherwise add ~46 height px and fill
+          // the whole taskbar. Volume stays at the nominal flake mass.
+          float sizeDip = std::min(p.size / scale, 3.f);
           s->pile.deposit(p.x - static_cast<float>(s->rect.left), 0.18f * sizeDip * sizeDip * scale * s_.growth,
                           &s->exposed);
           landed = true;

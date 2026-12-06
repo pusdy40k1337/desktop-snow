@@ -134,10 +134,8 @@ float PileModel::depositAvailable(float localX, float mass, const std::vector<ui
   float remaining = mass;
   for (int k = -2; k <= 2; ++k)
     remaining = std::max(0.f, remaining - add(c + k, std::min(remaining, mass * kDepositKernel[k + 2])));
-  for (int d = 0; d < columns() && remaining > 0.f; ++d) {
-    remaining = std::max(0.f, remaining - add(c + d, remaining));
-    if (d != 0 && remaining > 0.f) remaining = std::max(0.f, remaining - add(c - d, remaining));
-  }
+  // No global fallback: a landing packet can only fill the 1-2 columns under
+  // the impact. Overflow at their caps is returned, never smeared across the edge.
   if (changed) ++version_;
   return remaining;
 }
