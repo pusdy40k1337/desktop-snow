@@ -47,6 +47,7 @@ struct Particle {
   float snowMass = 0;        // tracked mass for debris shaken off a pile
   uint64_t sourceSurface = 0;  // window-shed snow never lands back on this edge
   float sourceTop = 0.f;
+  float sourceStep = 1.f;      // column width for volume -> height conversion
   bool snowChunk = false;
   float debrisAlpha = 0.95f;
   float size = 3;            // diameter px

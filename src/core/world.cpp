@@ -126,6 +126,7 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
     // Every debris packet carries exactly the snow volume taken from its
     // column; landing uses depositVolume, so no default flake weight is invented.
     p.snowMass = d.mass * std::max(0.01f, s.pile.step());
+    p.sourceStep = s.pile.step();
     if (!carryColumnMass) p.x += rng_.range(-0.5f, 0.5f) * s.pile.step();
     p.y = BaseY(s, p.x) - d.height * rng_.range(0.15f, 1.0f);
     p.prevY = p.y;
@@ -169,6 +170,7 @@ void World::blowWindowSnow(Surface& s, float dt) {
     p.angle = rng_.range(0.f, 2.f * kPi);
     p.spin = rng_.range(-4.f, 4.f);
     p.snowMass = d.mass * std::max(0.01f, s.pile.step());
+    p.sourceStep = s.pile.step();
     p.sourceSurface = s.id;
     p.sourceTop = static_cast<float>(s.rect.top);
     p.layer = 2;
@@ -242,6 +244,7 @@ void World::collapseSurface(Surface& s) {
     const float per = removedVolume / static_cast<float>(particleCount);
     for (size_t i = firstParticle; i < particles_.size(); ++i) {
       particles_[i].snowMass = per;  // sum == removedVolume, no multiplier
+      particles_[i].sourceStep = s.pile.step();
       particles_[i].sourceSurface = s.id;
       particles_[i].sourceTop = top;
     }
@@ -837,7 +840,9 @@ void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
     retainWindowSnow(p.x, p.y, overflowHeight);
     p.snowMass = 0.f;
   } else if (p.y >= desktopBottom) {
-    retainWindowSnow(p.x, p.y, p.snowMass);
+    // Past the desktop edge: keep the volume for a later landing, converted
+    // back to the height units used by the retained queue.
+    retainWindowSnow(p.x, p.y, p.snowMass / std::max(0.01f, p.sourceStep));
     p.maxLife = -1.f;
   }
 }

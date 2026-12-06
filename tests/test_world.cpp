@@ -292,7 +292,7 @@ TEST(window_snow_past_the_desktop_edge_waits_for_room_on_the_taskbar) {
   for (const Particle& p : world.particles()) {
     if (p.sourceSurface != 1) continue;
     CHECK(p.x < 0.f);
-    airborne += p.snowMass;
+    airborne += p.snowMass / p.sourceStep;  // volume -> height units
   }
   CHECK(airborne > 0.f);
   source.velocity = {};
