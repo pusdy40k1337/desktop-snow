@@ -788,7 +788,6 @@ void Engine::Impl::ClearAndHide(Overlay& ov) {
     dc->SetTarget(ov.bitmap.Get());
     dc->BeginDraw();
     dc->SetTransform(D2D1::Matrix3x2F::Identity());
-    dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
     dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     HRESULT hr = dc->EndDraw();
     dc->SetTarget(nullptr);
@@ -1954,7 +1953,6 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
   // Never inherit a pile translation/scale or a blend/layer state from the
   // previous frame; a leaked transform is especially visible after fullscreen.
   dc->SetTransform(D2D1::Matrix3x2F::Identity());
-  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
   dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
   D2D1_MATRIX_3X2_F base =
       D2D1::Matrix3x2F::Translation(-static_cast<float>(ov.rect.left), -static_cast<float>(ov.rect.top));
@@ -2245,7 +2243,6 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
   if (fading) dc->PopLayer();
   dc->SetTransform(D2D1::Matrix3x2F::Identity());
-  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
   HRESULT hr = dc->EndDraw();
   dc->SetTarget(nullptr);
   if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {
