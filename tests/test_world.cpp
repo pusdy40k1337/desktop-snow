@@ -184,7 +184,7 @@ TEST(world_drag_sheds_continuously_at_measured_bounds_and_stops_on_release) {
   for (float x = 1.5f; x < 300.f; x += 3.f) world.depositPile(1, x, 20.f);
 
   windows.front().dragging = true;
-  windows.front().velocity = Vec2(1200.f, 600.f);
+  windows.front().velocity = Vec2(3000.f, 600.f);
   float priorMass = world.surface(1)->pile.mass();
   constexpr float dt = 1.f / 60.f;
   for (int frame = 1; frame <= 4; ++frame) {
@@ -243,7 +243,7 @@ TEST(window_snow_mass_survives_budget_and_long_flight_and_lands_on_the_first_low
   world.depositPile(1, 500.f, 24.f);
   const float before = world.surface(1)->pile.mass();
   windows[0].dragging = true;
-  windows[0].velocity.x = 480.f;
+  windows[0].velocity.x = 3000.f;
   constexpr float dt = 1.f / 60.f;
   world.update(dt, dt, windows);
   CHECK(world.particles().size() == 1);
@@ -1308,3 +1308,52 @@ TEST(cursor_only_sweeps_when_touching_the_drift_within_7px) {
 
 }
 
+
+TEST(drag_shake_threshold_600_ignores_slow_move_and_width_jitter) {
+  World w;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  set.scatter.speedOn = 600.0;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  auto win = Win(1, RectI(100, 300, 900, 650), 0);
+  auto taskbar = Win(2, RectI(0, 700, 1920, 800), 1);
+  taskbar.isTaskbar = true;
+  w.update(0.0, 0.f, {win, taskbar});
+  for (float x = 0.f; x <= 800.f; x += 4.f) w.depositPile(1, x, 2.f);
+  const float beforeMass = w.surface(1)->pile.mass();
+  const float beforeTaskbar = w.surface(2)->pile.volume();
+  win.dragging = true;
+  win.velocity.x = 200.f;
+  for (int f = 1; f <= 60; ++f) {
+    win.rect.right = 900 + ((f % 2) ? 1 : -1);  // pointer width noise, not a resize
+    w.update(f / 60.0, 1 / 60.f, {win, taskbar});
+  }
+  CHECK_NEAR(w.surface(1)->pile.mass(), beforeMass, 0.05);
+  CHECK_NEAR(w.surface(2)->pile.volume(), beforeTaskbar, 0.01);
+  CHECK(w.stats().debris == 0);
+}
+
+TEST(drag_shake_threshold_zero_sheds_even_slowly_and_preserves_volume) {
+  World w;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  set.scatter.speedOn = 0.0;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  auto win = Win(1, RectI(100, 300, 900, 650), 0);
+  auto taskbar = Win(2, RectI(0, 700, 1920, 800), 1);
+  taskbar.isTaskbar = true;
+  w.update(0.0, 0.f, {win, taskbar});
+  for (float x = 0.f; x <= 800.f; x += 4.f) w.depositPile(1, x, 10.f);
+  const float beforeMass = w.surface(1)->pile.mass();
+  const float beforeTaskbar = w.surface(2)->pile.volume();
+  win.dragging = true;
+  win.velocity.x = 80.f;
+  for (int f = 1; f <= 60; ++f) w.update(f / 60.0, 1 / 60.f, {win, taskbar});
+  const float removed = beforeMass - w.surface(1)->pile.mass();
+  const float added = w.surface(2)->pile.volume() - beforeTaskbar;
+  CHECK(removed > 0.f);
+  CHECK(added >= 0.f);
+  CHECK(added <= removed + 0.05f);
+}

@@ -72,7 +72,7 @@ void Sanitize(Settings& s) {
   else p.cornerRadius = -1;
 
   ScatterSettings& sc = s.scatter;
-  sc.speedOn = clampNum(sc.speedOn, 150, 20000, 900);
+  sc.speedOn = clampNum(sc.speedOn, 0, 2500, 600);
   sc.hysteresis = clampNum(sc.hysteresis, 0.2f, 0.95f, 0.67f);
   sc.accelOn = clampNum(sc.accelOn, 1000, 1e6f, 22000);
   sc.regrowDelay = clampNum(sc.regrowDelay, 0, 30, 1.5f);

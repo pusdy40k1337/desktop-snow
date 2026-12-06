@@ -29,7 +29,7 @@ struct PileSettings {
 };
 
 struct ScatterSettings {
-  float speedOn = 900;       // px/s
+  float speedOn = 600;       // px/s
   float hysteresis = 0.67f;  // speedOff = speedOn * hysteresis
   float accelOn = 22000;     // px/s^2
   float regrowDelay = 1.5f;  // s

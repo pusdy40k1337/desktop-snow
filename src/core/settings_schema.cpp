@@ -76,7 +76,7 @@ std::vector<SchemaItem> BuildItems() {
   v.push_back(Make(ItemId::Piles, S::Snow, K::Toggle, UiStr::SettingPiles, UiStr::DescPiles));
   v.push_back(Slider(ItemId::PileHeight, UiStr::SettingPileHeight, kNoText, 6, 120, 1));
   v.push_back(Make(ItemId::TaskbarPile, S::Snow, K::Toggle, UiStr::SettingTaskbar, UiStr::DescTaskbar));
-  v.push_back(Slider(ItemId::ShakeOff, UiStr::SettingShakeOff, UiStr::DescShakeOff, 300, 3000, 50));
+  v.push_back(Slider(ItemId::ShakeOff, UiStr::SettingShakeOff, UiStr::DescShakeOff, 0, 2500, 25));
   v.push_back(Make(ItemId::CursorSweep, S::Snow, K::Toggle, UiStr::SettingCursorSweep));
   v.push_back(Make(ItemId::Melt, S::Snow, K::Toggle, UiStr::SettingMelt, UiStr::DescMelt));
   v.push_back(Make(ItemId::DayNight, S::Snow, K::Toggle, UiStr::SettingDayNight, UiStr::DescDayNight));

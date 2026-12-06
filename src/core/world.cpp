@@ -154,7 +154,7 @@ void World::blowWindowSnow(Surface& s, float dt) {
   debrisTmp_.clear();
   const int budget = std::min(s_.reducedMotion ? 6 : 16, s_.maxParticles - static_cast<int>(particles_.size()));
   const float mpp = 2.2f * s.scale * s.scale;
-  s.pile.blowSnow(s.speed, dt, mpp, budget, debrisTmp_);
+  s.pile.blowSnow(s.smoothedSpeed, dt, mpp, budget, debrisTmp_);
   const float wind = -s.velocity.x * s_.inherit;
   for (const auto& d : debrisTmp_) {
     Particle p;
@@ -325,7 +325,10 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     const float targetW = static_cast<float>(w.rect.width());
     const bool wasResizing = s.resizing;
     const float delta = targetW - s.pile.width();
-    const bool widthChanged = std::fabs(delta) > 0.5f;
+    // A 1-2 px width jitter while moving a window is pointer noise, not a
+    // resize; it must not cut the drift or emit spill particles.
+    const bool dragJitter = w.dragging && std::fabs(delta) <= 2.f;
+    const bool widthChanged = std::fabs(delta) > 0.5f && !dragJitter;
     auto doResize = [&]() {
       const float oldLeft = static_cast<float>(s.rect.left);
       const float oldW = s.pile.width();
@@ -359,7 +362,7 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     if (w.moveSize) {
       s.resizing = true;
     } else {
-      if (std::fabs(targetW - s.pile.width()) > 0.5f) {
+      if (!dragJitter && std::fabs(targetW - s.pile.width()) > 0.5f) {
         doResize();
         resizedNow = true;
       }
@@ -372,6 +375,10 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     s.lastSeen = now_;
     s.velocity = w.velocity;
     s.speed = w.velocity.length();
+    if (dt > 0.f) {
+      const float alpha = 1.f - std::exp(-dt / 0.06f);
+      s.smoothedSpeed += (s.speed - s.smoothedSpeed) * alpha;
+    }
 
     computeExposure(s, windows);
 
@@ -379,7 +386,9 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
     if (w.dragging && !s.isTaskbar) {
       // Keep tracking the regrowth delay while the continuous trail handles the drag.
       s.scatter.update(now_, dt, std::min(s.speed, static_cast<float>(s_.scatter.stillSpeed)), 0);
-      if (!s.resizing) blowWindowSnow(s, dt);
+      const bool anyMove = s.smoothedSpeed > 5.f;
+      const bool allowed = s_.scatter.speedOn <= 0.f ? anyMove : s.smoothedSpeed >= s_.scatter.speedOn;
+      if (!s.resizing && allowed) blowWindowSnow(s, dt);
     } else {
       if (s.speed > static_cast<float>(s_.scatter.joltMinSpeed)) s.lastFastVel = w.velocity;
       ev = s.scatter.update(now_, dt, s.speed, w.accel);

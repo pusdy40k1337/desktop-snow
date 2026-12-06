@@ -87,6 +87,7 @@ struct Surface {
   double lastSeen = 0;
   Vec2 velocity;
   float speed = 0;
+  float smoothedSpeed = 0;  // ~60 ms exponential window speed (no 1 kHz spikes)
   float wobble = 0, wobbleVel = 0;  // decoration wobble spring (snowmen)
   float regrowTarget = 0;    // mean height the pile had before it was scattered
   bool resizing = false;     // frozen while the user drags the window edge

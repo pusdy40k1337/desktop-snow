@@ -66,7 +66,7 @@ class MotionTracker {
 };
 
 struct ScatterParams {
-  double speedOn = 900.0;       // px/s: detach above this
+  double speedOn = 600.0;       // px/s: detach above this
   double speedOff = 600.0;      // px/s: re-attach below this (hysteresis)
   double accelOn = 22000.0;     // px/s^2: jolt trigger (sudden start/stop/shake)
   double joltMinSpeed = 350.0;  // px/s: jolts below this speed are ignored (noise)

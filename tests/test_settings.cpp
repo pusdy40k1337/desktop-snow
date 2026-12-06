@@ -114,7 +114,7 @@ TEST(settings_missing_file_gives_defaults) {
   CHECK(!r.fromFile && !r.fromBackup);
   CHECK(loaded.settings.enabled);
   CHECK(loaded.settings.fpsCap == 60);
-  CHECK_NEAR(loaded.settings.scatter.speedOn, 900, 1e-6);
+  CHECK_NEAR(loaded.settings.scatter.speedOn, 600, 1e-6);
 }
 
 TEST(settings_corrupt_file_falls_back_to_backup) {
@@ -164,7 +164,7 @@ TEST(settings_out_of_range_values_are_clamped) {
   CHECK(loaded.settings.language == "auto");
   CHECK(loaded.settings.snow.flakeMin == 2 && loaded.settings.snow.flakeMax == 9);
   CHECK(loaded.settings.snow.color == "#ffffff");
-  CHECK_NEAR(loaded.settings.scatter.speedOn, 900, 1e-6);  // wrong type ignored
+  CHECK_NEAR(loaded.settings.scatter.speedOn, 600, 1e-6);  // wrong type ignored
   CHECK(loaded.decor.trees.size() == 3);                    // at most 3 trees
   CHECK(loaded.decor.snowmen[0].relX == 1.f);
   CHECK(loaded.decor.snowmen[0].hat == 3);
@@ -197,7 +197,7 @@ TEST(settings_imports_legacy_electron_file) {
   CHECK(loaded.settings.snow.density == 70);
   CHECK_NEAR(loaded.settings.snow.windSpeed, -20, 1e-6);
   CHECK(loaded.settings.snow.color == "#ccddff");
-  CHECK_NEAR(loaded.settings.scatter.speedOn, 900, 1e-6);  // legacy default replaced
+  CHECK_NEAR(loaded.settings.scatter.speedOn, 600, 1e-6);  // legacy default replaced
   CHECK(loaded.settings.fpsCap == 60);                       // legacy default replaced
   CHECK_NEAR(loaded.settings.piles.taskbarMaxHeight, 30, 1e-6);
 }
