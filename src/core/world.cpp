@@ -969,11 +969,11 @@ void World::updateParticles(float dt) {
           int col = s->pile.columnAt(p.x - static_cast<float>(s->rect.left));
           if (col < static_cast<int>(s->exposed.size()) && !s->exposed[static_cast<size_t>(col)]) continue;
           if (s->scatter.detached()) continue;  // a flying pile does not catch flakes
-          // Sky flakes use a linear size law: 3 px -> 1.5 height px, 16 px ->
-          // ~6 px (4x), instead of the old exploding sizeDip^2 (46 px at 16).
+          // Sky flakes use a linear size law: 3 px -> 3.3 height px, 16 px ->
+          // 10.45 px (3.16x), instead of the old exploding sizeDip^2 (46 px at 16).
           // Shed debris keeps its exact p.snowMass path above and never uses this.
           const float sizeDip = p.size / scale;
-          const float flakeMass = (0.35f * sizeDip + 0.45f) * scale * s_.growth;
+          const float flakeMass = (0.55f * sizeDip + 1.65f) * scale * s_.growth;
           s->pile.deposit(p.x - static_cast<float>(s->rect.left), flakeMass, &s->exposed);
           landed = true;
           break;
