@@ -4,6 +4,7 @@
 
 #include "../core/knock.h"
 #include "../core/snowball.h"
+#include "../core/spring.h"
 
 #include <d3d11.h>
 #include <dcomp.h>
@@ -204,6 +205,12 @@ struct Engine::Impl {
   std::unordered_map<HWND, MotionTracker> motion;
   std::unordered_map<HWND, MotionTracker> drawMotion;
   std::unordered_map<uint64_t, Vec2> drawOffsets;
+  // Damped spring per window: the snow cap lags a moving window and springs
+  // back to its anchor without hard 1:1 coupling to the DWM composition frame.
+  std::unordered_map<uint64_t, SpringOffset> springOffsets;
+  std::unordered_map<uint64_t, RectI> springRects;
+  bool springApplied = false;
+  void ApplySpringOffsets();
   std::vector<WindowDrawTrace> drawTrace;
   std::unordered_map<uint64_t, PileGeom> pileGeoms;
   // Displayed heights: eased copy of each pile's target heightmap so a mouse
@@ -1216,6 +1223,19 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   }
 }
 
+void Engine::Impl::ApplySpringOffsets() {
+  for (WindowInput& w : inputs) {
+    if (w.isTaskbar) continue;
+    const auto it = springOffsets.find(w.id);
+    if (it == springOffsets.end()) continue;
+    const int sx = static_cast<int>(std::lround(it->second.offsetX));
+    const int sy = static_cast<int>(std::lround(it->second.offsetY));
+    if (!sx && !sy) continue;
+    w.rect = w.rect.offset(sx, sy);
+    drawOffsets[w.id] += Vec2(it->second.offsetX, it->second.offsetY);
+  }
+}
+
 Vec2 Engine::Impl::DrawOffset(uint64_t surface) const {
   const auto it = drawOffsets.find(surface);
   return it == drawOffsets.end() ? Vec2() : it->second;
@@ -2137,6 +2157,10 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       dc->SetTransform(base);
     }
     ReadDrawFrames(ft, previousDrag);
+    if (!springApplied) {
+      ApplySpringOffsets();
+      springApplied = true;
+    }
     // Windows from the bottom of the z-order up: each window hides what is
     // beneath it (that is how piles get clipped by windows in front).
     for (size_t k = inputs.size(); k-- > 0;) {
@@ -3052,6 +3076,7 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
 bool Engine::Impl::Frame(FrameTiming ft) {
   ++frameNo;
   drawOffsets.clear();
+  springApplied = false;
   drawTrace.clear();
   const HWND previousDrag = moveCand_;
   snap = tracker ? tracker->Snapshot() : nullptr;
@@ -3079,6 +3104,28 @@ bool Engine::Impl::Frame(FrameTiming ft) {
   world.setCursor(cursorOk ? Vec2(static_cast<float>(cp.x), static_cast<float>(cp.y)) : Vec2(), cursorOk);
   double dt = prevSimTime > 0 ? ft.target - prevSimTime : 1.0 / 60;
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
+  for (const WindowInput& w : inputs) {
+    if (w.isTaskbar) continue;
+    SpringOffset& spring = springOffsets[w.id];
+    auto it = springRects.find(w.id);
+    if (it != springRects.end()) {
+      const float dx = static_cast<float>(w.rect.left - it->second.left);
+      const float dy = static_cast<float>(w.rect.top - it->second.top);
+      if (dx != 0.f || dy != 0.f) spring.impulse(dx, dy);
+    }
+    springRects[w.id] = w.rect;
+    spring.step(simDt);
+  }
+  for (auto it = springRects.begin(); it != springRects.end();) {
+    bool alive = false;
+    for (const WindowInput& w : inputs) alive = alive || (!w.isTaskbar && w.id == it->first);
+    if (!alive) {
+      springOffsets.erase(it->first);
+      it = springRects.erase(it);
+    } else {
+      ++it;
+    }
+  }
   world.setSweepEnabled(!sculpting && std::none_of(frameClicks.begin(), frameClicks.end(),
                                                [](const SnowballClick& click) { return click.msg == WM_LBUTTONDOWN; }));
   if (!c.paused) {
