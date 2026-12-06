@@ -787,7 +787,9 @@ void Engine::Impl::ClearAndHide(Overlay& ov) {
   if (ov.bitmap && dc && !deviceLost) {
     dc->SetTarget(ov.bitmap.Get());
     dc->BeginDraw();
-    dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
     HRESULT hr = dc->EndDraw();
     dc->SetTarget(nullptr);
     if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) deviceLost = true;
@@ -1158,7 +1160,15 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     auto& measured = measuredRects.try_emplace(tw.hwnd, f.left, f.top, f.right, f.bottom).first->second;
     const RectI previous = measured;
     const auto raw = !mv || interactive || endingDrag ? ReadWindowRect(tw.hwnd) : std::nullopt;
-    measured = FrameRect(previous, raw, tw.inset.value_or(ShadowInset{}));
+    if (raw) {
+      measured = FrameRect(previous, raw, tw.inset.value_or(ShadowInset{}));
+    } else {
+      // No direct read this frame: use the tracker's fresh visible frame. Keeping
+      // the old `previous` here left a restored window's full-screen rectangle in
+      // the occlusion pass after leaving fullscreen/maximize.
+      const RectI fresh(f.left, f.top, f.right, f.bottom);
+      if (!(fresh == measured)) measured = fresh.empty() ? previous : fresh;
+    }
     const bool resized = FrameSizeChanged(previous, measured);
     if (interactive && !(previous == measured)) windowResizing_ = resized;
 
@@ -1549,10 +1559,11 @@ void Engine::Impl::ClearWindowRect(const RectI& rect, float cornerRadius) {
   D2D1_RECT_F r = D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
                               static_cast<float>(rect.right), static_cast<float>(rect.bottom));
   if (cornerRadius > 0.5f) {
-    dc->FillRoundedRectangle(D2D1::RoundedRect(r, cornerRadius, cornerRadius), brush(D2D1::ColorF(0, 0, 0, 0)));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(r, cornerRadius, cornerRadius),
+                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)));
   } else {
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-    dc->FillRectangle(r, brush(D2D1::ColorF(0, 0, 0, 0)));
+    dc->FillRectangle(r, brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)));
     dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
   }
   dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
@@ -1940,7 +1951,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
   dc->BeginDraw();
-  dc->Clear(D2D1::ColorF(0, 0, 0, 0));
+  // Never inherit a pile translation/scale or a blend/layer state from the
+  // previous frame; a leaked transform is especially visible after fullscreen.
+  dc->SetTransform(D2D1::Matrix3x2F::Identity());
+  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+  dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
   D2D1_MATRIX_3X2_F base =
       D2D1::Matrix3x2F::Translation(-static_cast<float>(ov.rect.left), -static_cast<float>(ov.rect.top));
   dc->SetTransform(base);
@@ -2230,6 +2245,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
   if (fading) dc->PopLayer();
   dc->SetTransform(D2D1::Matrix3x2F::Identity());
+  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
   HRESULT hr = dc->EndDraw();
   dc->SetTarget(nullptr);
   if (hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET)) {

@@ -534,6 +534,21 @@ LRESULT PaintSolid(HWND hwnd, UINT msg, WPARAM wp, HBRUSH brush) {
   return 0;
 }
 
+COLORREF ReadScreenPixel(int x, int y) {
+  HDC screen = GetDC(nullptr);
+  if (!screen) return CLR_INVALID;
+  HDC mem = CreateCompatibleDC(screen);
+  HBITMAP bmp = CreateCompatibleBitmap(screen, 1, 1);
+  HGDIOBJ old = SelectObject(mem, bmp);
+  COLORREF c = CLR_INVALID;
+  if (BitBlt(mem, 0, 0, 1, 1, screen, x, y, SRCCOPY | CAPTUREBLT)) c = GetPixel(mem, 0, 0);
+  SelectObject(mem, old);
+  DeleteObject(bmp);
+  DeleteDC(mem);
+  ReleaseDC(nullptr, screen);
+  return c;
+}
+
 LRESULT CALLBACK TargetProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
     case WM_ERASEBKGND:
@@ -2301,7 +2316,7 @@ bool RunIntegration(const Options& opt) {
     // Tool-window style: a real top-level window with real WS_CHILD controls, but
     // no snow pile of its own. The resize/move gate measures the overlay itself;
     // the drift invariant is exercised separately with the real window rectangles.
-    wnd = CreateWindowExW(0, kCanvasClass, L"SnowHarness integration window (Explorer-like child storm)",
+    wnd = CreateWindowExW(0, kTargetClass, L"SnowHarness integration window (Explorer-like child storm)",
                           WS_POPUP | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
@@ -2371,6 +2386,23 @@ bool RunIntegration(const Options& opt) {
   }
   r.statsAvailable = true;
   SleepMs(9000);  // let the snow build on the new window
+  // Transparency regression check: the integration window is painted blue.
+  // With a transparent overlay its interior must stay blue on screen; an opaque
+  // black overlay (the fullscreen-exit regression) turns it black.
+  const int px0 = base.left + (base.right - base.left) / 2;
+  const int py0 = base.bottom - 40;
+  int blueSamples = 0;
+  COLORREF probe = CLR_INVALID;
+  for (int dx : {-120, 0, 120}) {
+    probe = ReadScreenPixel(px0 + dx, py0);
+    if (probe != CLR_INVALID && GetBValue(probe) > 150 && GetRValue(probe) < 110 && GetGValue(probe) < 110)
+      ++blueSamples;
+  }
+  const bool backgroundTransparent = blueSamples > 0;
+  Printf("  overlay background: {} (blue samples {}/3, pixel BGR {},{},{})
+",
+         backgroundTransparent ? "transparent" : "OPAQUE/BLACK", blueSamples,
+         static_cast<int>(GetBValue(probe)), static_cast<int>(GetGValue(probe)), static_cast<int>(GetRValue(probe)));
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
@@ -2443,7 +2475,7 @@ bool RunIntegration(const Options& opt) {
                         r.resizeFps >= r.idleFps * 0.75;
   const bool p95Ok = r.p95Ms <= 36.0;
   const bool shedOk = maxDebris > idleDebris;
-  const bool ok = fpsOk && resizeOk && p95Ok && r.driftInside && shedOk;
+  const bool ok = fpsOk && resizeOk && p95Ok && r.driftInside && shedOk && backgroundTransparent;
   Printf("  idle FPS:          {:.1f} (need >= 42 on WARP)\n", r.idleFps);
   Printf("  resize FPS:        {:.1f} (need >= 38 and >= 75% of idle, {} real size changes)\n", r.resizeFps,
          r.steps);
