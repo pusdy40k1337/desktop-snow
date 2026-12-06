@@ -668,12 +668,19 @@ void World::updateCursor(float dt) {
     if (cursor_.y < base - h - 10.f * scale || cursor_.y > base + 4.f * scale) continue;
     int col = s->pile.columnAt(lx);
     if (col < static_cast<int>(s->exposed.size()) && !s->exposed[static_cast<size_t>(col)]) continue;
-    float r = 18.f * scale;
+    float r = 22.f * scale;
     debrisTmp_.clear();
     const bool fast = speed > 320.f * scale;
-    const float frac = fast ? clampf(speed / 1500.f, 0.20f, 0.8f) : 0.18f;
+    // Even a slow stroke (and a low cursor-breeze setting) cuts a visible
+    // groove on the first frame; the breeze amount only affects falling flakes.
+    const float frac = fast ? clampf(speed / 1250.f, 0.32f, 0.9f) : 0.30f;
     // Slow strokes: the snow is just pressed away (no particles, no bursts).
     const int maxDebris = fast ? std::min(8, budget) : 0;
+    const int ci0 = std::clamp(s->pile.columnAt(lx - r), 0, std::max(0, s->pile.columns() - 1));
+    const int ci1 = std::clamp(s->pile.columnAt(lx + r), 0, std::max(0, s->pile.columns() - 1));
+    if (s->swept.size() != static_cast<size_t>(s->pile.columns()))
+      s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
+    for (int i = ci0; i <= ci1; ++i) s->swept[static_cast<size_t>(i)] = 1;
     s->pile.removeRange(lx - r, lx + r, frac, 2.2f * scale * scale, maxDebris, debrisTmp_);
     if (fast && !debrisTmp_.empty()) {
       budget -= static_cast<int>(debrisTmp_.size());
@@ -685,7 +692,8 @@ void World::updateCursor(float dt) {
 void World::updatePiles(float dt) {
   for (Surface* s : active_) {
     if (s->resizing) continue;  // frozen profile: zero CPU work during a drag
-    float spilled = s->pile.relax(dt);
+    const std::vector<uint8_t>* frozen = s->swept.empty() ? nullptr : &s->swept;
+    float spilled = s->pile.relax(dt, frozen);
     s->spillAcc += spilled;
     float mpp = 2.2f * s->scale * s->scale;
     if (s->spillAcc >= mpp) {
@@ -712,7 +720,7 @@ void World::updatePiles(float dt) {
         if (mean < target) boost = 1.f + 6.f * (1.f - mean / target);
         else s->regrowTarget = 0.f;
       }
-      s->pile.settle(rate * boost, dt, &s->exposed);
+      s->pile.settle(rate * boost, dt, &s->exposed, frozen);
     }
     if (s_.melt) s->pile.melt(0.02f * s->scale, dt);
 
@@ -779,6 +787,17 @@ void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
     return;
   }
   if (dt <= 0.f) return;
+  // A flake blown past the left/right edge of every monitor disappears; it is
+  // never teleported back into a taskbar pile.
+  float minLeft = 1e9f, maxRight = -1e9f;
+  for (const auto& m : monitors_) {
+    minLeft = std::min(minLeft, static_cast<float>(m.rect.left));
+    maxRight = std::max(maxRight, static_cast<float>(m.rect.right));
+  }
+  if (p.x < minLeft - 2.f || p.x > maxRight + 2.f) {
+    p.maxLife = -1.f;
+    return;
+  }
 
   const auto xAt = [&](float t) { return p.x + p.vx * t; };
   const auto yAt = [&](float t) { return p.y + (p.vy + 0.5f * p.gravity * t) * t; };
@@ -834,10 +853,9 @@ void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
     p.y = SurfaceY(*landing, p.x) - 1.f;
     p.settleT = 0.f;
     // p.snowMass is volume (height * columnStep); convert before the height map.
-    const float step = std::max(0.01f, landing->pile.step());
-    const float overflowHeight =
-        landing->pile.depositAvailable(p.x - landing->rect.left, p.snowMass / step, landing->exposed);
-    retainWindowSnow(p.x, p.y, overflowHeight);
+    // Strictly local landing: the volume goes into the 1-2 columns under the
+    // impact point. Overflow at the cap is dropped, never smeared across the edge.
+    landing->pile.depositVolume(p.x - landing->rect.left, p.snowMass, &landing->exposed);
     p.snowMass = 0.f;
   } else if (p.y >= desktopBottom) {
     // Past the desktop edge: keep the volume for a later landing, converted
@@ -861,6 +879,17 @@ void World::updateParticles(float dt) {
       if (p.life <= 0.f) {
         p.maxLife = -1;
         continue;
+      }
+      {
+        float minLeft = 1e9f, maxRight = -1e9f;
+        for (const auto& m : monitors_) {
+          minLeft = std::min(minLeft, static_cast<float>(m.rect.left));
+          maxRight = std::max(maxRight, static_cast<float>(m.rect.right));
+        }
+        if (p.x < minLeft - 2.f || p.x > maxRight + 2.f) {
+          p.maxLife = -1;
+          continue;
+        }
       }
       int mi = MonitorIndexAt(monitors_, p.x, p.y);
       float scale = mi >= 0 ? monitors_[static_cast<size_t>(mi)].scale : 1.f;
@@ -887,10 +916,7 @@ void World::updateParticles(float dt) {
         if (p.prevY <= sy && p.y >= sy) {
           const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
           // Only tracked snow volume is deposited; untracked debris adds nothing.
-          if (p.snowMass > 0.f) {
-            const float overflowVol = sf.pile.depositVolume(lx, p.snowMass, &sf.exposed);
-            if (overflowVol > 0.f) retainWindowSnow(p.x, sy, overflowVol / std::max(0.01f, sf.pile.step()));
-          }
+          if (p.snowMass > 0.f) sf.pile.depositVolume(lx, p.snowMass, &sf.exposed);
           p.y = sy - 1.f;
           p.settleT = 0.f;
           p.alpha = p.debrisAlpha;
@@ -1010,6 +1036,7 @@ void World::update(double now, float dt, const std::vector<WindowInput>& windows
   dt = clampf(dt, 0.f, 0.1f);
   if (monitors_.empty()) return;
   syncSurfaces(windows, dt);
+  for (Surface* s : active_) s->swept.assign(static_cast<size_t>(s->pile.columns()), 0);
   updateGusts(dt);
   updateCursor(dt);
   updatePiles(dt);

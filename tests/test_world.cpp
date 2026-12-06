@@ -271,7 +271,7 @@ TEST(window_snow_mass_survives_budget_and_long_flight_and_lands_on_the_first_low
   CHECK(world.surface(3)->pile.mass() == 0.f);
 }
 
-TEST(window_snow_past_the_desktop_edge_waits_for_room_on_the_taskbar) {
+TEST(window_snow_past_the_desktop_edge_disappears_without_taskbar_return) {
   World world;
   SimSettings set = Quiet();
   set.snowing = false;
@@ -300,11 +300,11 @@ TEST(window_snow_past_the_desktop_edge_waits_for_room_on_the_taskbar) {
   for (int frame = 2; frame <= 20; ++frame) world.update(frame * 0.1, 0.1f, {source});
   CHECK(world.particles().empty());
   world.update(2.1, 0.1f, {source, taskbar});
-  CHECK(world.surface(2)->pile.mass() == 0.f);
+  CHECK(world.surface(2)->pile.mass() == 0.f);  // past the edge: gone, not re-dropped
   set.taskbarMaxHeight = 40.f;
   world.configure(set);
   world.update(2.2, 0.1f, {source, taskbar});
-  CHECK_NEAR(world.surface(2)->pile.mass(), airborne, 1e-4);
+  CHECK(world.surface(2)->pile.mass() == 0.f);  // still no refill from off-screen snow
 }
 
 TEST(world_snowball_grows_by_mass_between_dry_endpoints_on_both_surfaces) {
@@ -1134,4 +1134,64 @@ TEST(fast_drag_thin_snow_never_creates_a_larger_taskbar_drift) {
   const float landed = w.surface(2)->pile.volume() - beforeTaskbar;
   CHECK(landed >= 0.f);
   CHECK(landed <= removedVolume + 0.02f);
+}
+
+TEST(taskbar_gain_from_a_shed_window_ignores_flake_size) {
+  auto run = [](float flakeSize) {
+    World w;
+    SimSettings set = Quiet();
+    set.initialDusting = 0.f;
+    set.snowing = false;
+    set.flakeMin = flakeSize;
+    set.flakeMax = flakeSize;
+    w.configure(set);
+    auto monitors = OneMonitor();
+    monitors[0].rect.bottom = 3000;
+    monitors[0].work.bottom = 2960;
+    w.setMonitors(monitors);
+    auto source = Win(1, RectI(300, 300, 900, 600), 0);
+    auto taskbar = Win(2, RectI(0, 2900, 1920, 3000), 1);
+    taskbar.isTaskbar = true;
+    w.update(0.0, 0.f, {source, taskbar});
+    w.depositPile(1, 300.f, 40.f);
+    const float removed = w.surface(1)->pile.volume();
+    w.windowMinimised(1);
+    for (int i = 1; i <= 500; ++i) w.update(i / 60.0, 1 / 60.f, {source, taskbar});
+    return std::pair<float, float>(removed, w.surface(2)->pile.volume());
+  };
+  const auto small = run(3.f);
+  const auto big = run(16.f);
+  CHECK_NEAR(small.first, big.first, 1e-3);
+  CHECK_NEAR(small.second, big.second, 1e-3);  // size never multiplies the mass
+  CHECK(big.second <= big.first + 1e-3f);     // local, exact budget
+}
+
+TEST(high_taskbar_drift_drops_visibly_on_the_first_sweep_even_with_low_breeze) {
+  World w;
+  SimSettings set = Quiet();
+  set.initialDusting = 0.f;
+  set.snowing = true;
+  set.intensity = 2.f;
+  set.cursorSweep = true;
+  set.cursorBreeze = 0.15f;
+  w.configure(set);
+  w.setMonitors(OneMonitor());
+  std::vector<WindowInput> wins = {Win(2, RectI(0, 900, 1000, 960), 1)};
+  wins[0].isTaskbar = true;
+  wins[0].holdsSnow = true;
+  w.update(0.0, 0.f, wins);
+  w.depositPile(2, 400.f, 120.f);  // high drift (capped at taskbar max)
+  const float before = w.surface(2)->pile.heightAt(400.f);
+  w.setCursor(Vec2(400.f, 870.f), true);
+  w.update(0.016, 1 / 60.f, wins);
+  w.setCursor(Vec2(402.f, 870.f), true);
+  const int debrisBefore = w.stats().debris;
+  w.update(0.032, 1 / 60.f, wins);
+  const float after = w.surface(2)->pile.heightAt(400.f);
+  CHECK(before > 10.f);
+  CHECK(after < before - 1.f);  // visible groove on the very first pass
+  CHECK(w.stats().debris >= debrisBefore);  // particles never exceed the cut
+  // The cut column is guarded from instant relax refill in the same frame.
+  CHECK(w.surface(2)->swept[static_cast<size_t>(std::clamp(w.surface(2)->pile.columnAt(400.f), 0,
+                                                              w.surface(2)->pile.columns() - 1))] == 1);
 }

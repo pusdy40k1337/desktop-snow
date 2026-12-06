@@ -57,10 +57,11 @@ class PileModel {
   // Settles a landing packet, using nearby exposed columns for kernel overflow.
   float depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed);
   // Adds `heightPerSecond * dt` to every exposed column (ambient settling).
-  float settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed = nullptr);
+  float settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed = nullptr,
+               const std::vector<uint8_t>* frozen = nullptr);
   // Mass-conserving slope relaxation + diffusion. Open ends: mass flowing past
   // either end leaves the pile and is returned (caller spawns falling particles).
-  float relax(float dt);
+  float relax(float dt, const std::vector<uint8_t>* frozen = nullptr);
   // Re-maps the profile for a new edge span [newLeft,newRight] (absolute px).
   // Left edge unchanged -> anchored left; right unchanged -> anchored right;
   // otherwise proportional resample. Returns the mass that no longer fits.

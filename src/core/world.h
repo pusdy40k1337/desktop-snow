@@ -82,6 +82,7 @@ struct Surface {
   ScatterDetector scatter;
   uint32_t shakeRevision = 0;
   std::vector<uint8_t> exposed;  // per column: pile base not covered by a higher window
+  std::vector<uint8_t> swept;    // columns cut by the cursor this frame: no relax refill
   double lastSeen = 0;
   Vec2 velocity;
   float speed = 0;

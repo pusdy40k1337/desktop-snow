@@ -43,6 +43,15 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
   // under the taskbar and swallow its clicks.
   if (!taskbar && (cls == "Progman" || cls == "WorkerW")) return false;
   if (!taskbar && IsShellPopupClass(cls)) return false;
+  // Tray flyouts and context/popup surfaces never host snow: otherwise the
+  // drift sits on them and dumps onto the taskbar when they close.
+  if (!taskbar && (cls == "NotifyIconOverflowWindow" || cls == "#32768" ||
+                   cls == "Windows.UI.Core.CoreWindow" || cls == "Xaml_WindowedPopupClass" ||
+                   cls == "TopLevelWindowForOverflowXamlIsland"))
+    return false;
+  if (!taskbar && (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION &&
+      (style & WS_THICKFRAME) == 0)
+    return false;
   // Floating tool windows without a title (shell previews, helper popups) must
   // never host snow: hovering taskbar icons used to tear the taskbar drift.
   if (!taskbar && (ex & WS_EX_TOOLWINDOW) && (style & WS_CAPTION) != WS_CAPTION) return false;

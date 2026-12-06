@@ -308,3 +308,16 @@ TEST(pile_volume_deposit_never_exceeds_the_carried_volume) {
   const float capOverflow = pile.depositVolume(60.f, 10.f);
   CHECK(capOverflow >= 0.f);
 }
+
+TEST(pile_volume_landing_stays_under_the_impact_point) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 80.f;
+  PileModel pile(300.f, p);
+  const float beforeLeft = pile.volume();
+  pile.depositVolume(150.f, 12.f);
+  CHECK(pile.heightAt(0.f) == 0.f);
+  CHECK(pile.heightAt(60.f) == 0.f);
+  CHECK(pile.heightAt(150.f) > 0.f);
+  CHECK(pile.volume() - beforeLeft <= 12.f + 1e-3f);
+}

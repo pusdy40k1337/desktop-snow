@@ -142,12 +142,14 @@ float PileModel::depositAvailable(float localX, float mass, const std::vector<ui
   return remaining;
 }
 
-float PileModel::settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed) {
+float PileModel::settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed,
+                        const std::vector<uint8_t>* frozen) {
   if (h_.empty() || heightPerSecond <= 0.f || dt <= 0.f) return 0.f;
   float add = heightPerSecond * dt, added = 0.f;
   int n = columns();
   for (int i = 0; i < n; ++i) {
     if (exposed && i < static_cast<int>(exposed->size()) && !(*exposed)[static_cast<size_t>(i)]) continue;
+    if (frozen && i < static_cast<int>(frozen->size()) && (*frozen)[static_cast<size_t>(i)]) continue;
     float cap = capAt(i);
     float& h = h_[static_cast<size_t>(i)];
     if (h >= cap) continue;
@@ -176,7 +178,7 @@ void PileModel::clampHeightsToCaps() {
   }
 }
 
-float PileModel::relax(float dt) {
+float PileModel::relax(float dt, const std::vector<uint8_t>* frozen) {
   int n = columns();
   if (n == 0 || dt <= 0.f) return 0.f;
   const float k = std::min(1.f, p_.relaxRate * dt);
@@ -187,6 +189,9 @@ float PileModel::relax(float dt) {
   for (int pass = 0; pass < 2; ++pass) {
     if (pass == 0) {
       for (int i = 0; i + 1 < n; ++i) {
+        if (frozen && i + 1 < static_cast<int>(frozen->size()) &&
+            ((*frozen)[static_cast<size_t>(i)] || (*frozen)[static_cast<size_t>(i + 1)]))
+          continue;
         float& a = h_[static_cast<size_t>(i)];
         float& b = h_[static_cast<size_t>(i + 1)];
         float d = a - b;
@@ -202,6 +207,9 @@ float PileModel::relax(float dt) {
       }
     } else {
       for (int i = n - 2; i >= 0; --i) {
+        if (frozen && i + 1 < static_cast<int>(frozen->size()) &&
+            ((*frozen)[static_cast<size_t>(i)] || (*frozen)[static_cast<size_t>(i + 1)]))
+          continue;
         float& a = h_[static_cast<size_t>(i)];
         float& b = h_[static_cast<size_t>(i + 1)];
         float d = a - b;
@@ -218,13 +226,14 @@ float PileModel::relax(float dt) {
     }
     // Open ends: virtual empty neighbours, so snow slides off the edges.
     float& first = h_.front();
-    if (first > maxDiff) {
+    if (first > maxDiff && !(frozen && !frozen->empty() && (*frozen)[0])) {
       float t = (first - maxDiff) * k * 0.5f;
       first -= t;
       spilled += t;
     }
     float& last = h_.back();
-    if (last > maxDiff) {
+    if (last > maxDiff && !(frozen && n > 0 && n - 1 < static_cast<int>(frozen->size()) &&
+                            (*frozen)[static_cast<size_t>(n - 1)])) {
       float t = (last - maxDiff) * k * 0.5f;
       last -= t;
       spilled += t;
@@ -236,6 +245,7 @@ float PileModel::relax(float dt) {
     float alpha = std::clamp(p_.diffusion * dt / (p_.columnStep * p_.columnStep), 0.f, 0.2f);
     std::vector<float> src = h_;
     for (int i = 0; i < n; ++i) {
+      if (frozen && i < static_cast<int>(frozen->size()) && (*frozen)[static_cast<size_t>(i)]) continue;
       float c = src[static_cast<size_t>(i)];
       float l = i > 0 ? src[static_cast<size_t>(i - 1)] : c;
       float r = i + 1 < n ? src[static_cast<size_t>(i + 1)] : c;
