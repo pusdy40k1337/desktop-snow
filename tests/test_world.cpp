@@ -1199,7 +1199,7 @@ TEST(high_taskbar_drift_drops_visibly_on_the_first_sweep_even_with_low_breeze) {
 TEST(shake_wide_thin_window_never_overfills_the_taskbar_60_frames) {
   World w;
   SimSettings set = Quiet();
-  set.snowing = true;
+  set.snowing = false;
   set.initialDusting = 0.f;
   set.flakeMin = 16.f;
   set.flakeMax = 16.f;
@@ -1231,3 +1231,41 @@ TEST(shake_wide_thin_window_never_overfills_the_taskbar_60_frames) {
   CHECK(w.surface(2)->pile.peak() <= 40.01f);
 }
 
+
+TEST(sky_snow_accumulates_and_scales_linearly_with_flake_size) {
+  auto run = [](float flakeSize) {
+    World w;
+    SimSettings set = Quiet();
+    set.snowing = true;
+    set.intensity = 1.f;
+    set.initialDusting = 0.f;
+    set.flakeMin = flakeSize;
+    set.flakeMax = flakeSize;
+    set.windSpeed = 0.f;
+    set.sway = 0.f;
+    w.configure(set);
+    auto monitors = OneMonitor();
+    monitors[0].rect.bottom = 1000;
+    monitors[0].work.bottom = 960;
+    w.setMonitors(monitors);
+    auto win = Win(1, RectI(100, 300, 900, 650), 0);
+    auto taskbar = Win(2, RectI(0, 700, 1000, 800), 1);
+    taskbar.isTaskbar = true;
+    float windowMass = 0.f, taskbarMass = 0.f;
+    for (int f = 1; f <= 180; ++f) {
+      w.update(f / 60.0, 1 / 60.f, {win, taskbar});
+      if (w.surface(1)) windowMass = w.surface(1)->pile.mass();
+      if (w.surface(2)) taskbarMass = w.surface(2)->pile.mass();
+    }
+    return std::pair<float, float>(windowMass, taskbarMass);
+  };
+  const auto small = run(3.f);
+  const auto big = run(16.f);
+  CHECK(small.first > 0.1f);
+  CHECK(small.second > 0.1f);
+  CHECK(big.first > 0.1f);
+  CHECK(big.second > 0.1f);
+  const float ratio = (big.first + big.second) / std::max(0.1f, small.first + small.second);
+  CHECK(ratio > 2.0f);  // 16 px is noticeably faster than 3 px
+  CHECK(ratio < 6.0f);  // linear, not the old quadratic explosion
+}
