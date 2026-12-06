@@ -143,7 +143,7 @@ TEST(world_shake_uses_measured_motion_without_shifting_the_simulation_to_predict
   std::vector<float> airborne(heights.size());
   for (const Particle& p : world.particles()) {
     if (p.kind == ParticleKind::Debris)
-      airborne[pile.columnAt(p.x - windows[0].rect.left)] += p.snowMass;
+      airborne[pile.columnAt(p.x - windows[0].rect.left)] += p.snowMass / pile.step();
   }
   for (int i = 0; i < pile.columns(); ++i)
     CHECK_NEAR(heights[i] - pile.height(i), airborne[i], 1e-5);
@@ -250,7 +250,8 @@ TEST(window_snow_mass_survives_budget_and_long_flight_and_lands_on_the_first_low
   const Particle initial = world.particles().front();
   CHECK(initial.snowMass > 0.f && initial.vy < 0.f && initial.alpha == 1.f);
   const float leftOnSource = world.surface(1)->pile.mass();
-  CHECK_NEAR(leftOnSource + initial.snowMass, before, 1e-4);
+  // Particle.snowMass is volume; the heightmap is in height units.
+  CHECK_NEAR(leftOnSource + initial.snowMass / world.surface(1)->pile.step(), before, 1e-4);
   world.update(2 * dt, dt, windows);  // the single particle slot is in use
   CHECK(world.particles().size() == 1);
   CHECK_NEAR(world.surface(1)->pile.mass(), leftOnSource, 1e-4);
@@ -266,7 +267,7 @@ TEST(window_snow_mass_survives_budget_and_long_flight_and_lands_on_the_first_low
   CHECK_NEAR(world.surface(1)->pile.mass(), leftOnSource, 1e-3);
   for (int frame = 67; frame <= 150; ++frame) world.update(frame * dt, dt, windows);
   CHECK(world.particles().empty());
-  CHECK_NEAR(world.surface(2)->pile.mass(), initial.snowMass, 1e-4);
+  CHECK_NEAR(world.surface(2)->pile.mass(), initial.snowMass / world.surface(2)->pile.step(), 1e-4);
   CHECK(world.surface(3)->pile.mass() == 0.f);
 }
 
@@ -1086,13 +1087,51 @@ TEST(window_shed_snow_adds_no_more_mass_than_it_carried_to_the_taskbar) {
   w.update(0.016, 1 / 60.f, wins);
   CHECK(w.surface(1) != nullptr && w.surface(2) != nullptr);
   const_cast<Surface*>(w.surface(1))->pile.deposit(300.f, 60.f);
-  const float removedMass = w.surface(1)->pile.mass();
-  CHECK(removedMass > 20.f);
-  const float before = w.surface(2)->pile.mass();
-  w.windowDestroyed(1);
+  const float removedVolume = w.surface(1)->pile.volume();
+  CHECK(removedVolume > 20.f);
+  const float before = w.surface(2)->pile.volume();
+  w.windowMinimised(1);  // last valid top edge, immediate shed
+  int shedCount = 0;
+  for (const auto& p : w.particles()) {
+    if (p.kind != ParticleKind::Debris || p.snowMass <= 0.f) continue;
+    ++shedCount;
+    CHECK(p.x >= 300.f && p.x <= 900.f);  // last valid visible span
+    CHECK(p.y <= 600.f + 1.f);
+  }
+  CHECK(shedCount > 0);
   // Let every shed flake fall all the way to the taskbar.
   for (int i = 0; i < 400; ++i) w.update(0.1 + i / 60.0, 1 / 60.f, wins);
-  const float landed = w.surface(2)->pile.mass() - before;
+  const float landed = w.surface(2)->pile.volume() - before;
+  CHECK_NEAR(landed, removedVolume, 0.01);  // exact budget, never amplified
+}
+
+TEST(fast_drag_thin_snow_never_creates_a_larger_taskbar_drift) {
+  World w;
+  SimSettings set = Quiet();
+  set.snowing = false;
+  set.initialDusting = 0.f;
+  set.inherit = 0.f;
+  w.configure(set);
+  auto monitors = OneMonitor();
+  monitors[0].rect.bottom = 3000;
+  monitors[0].work.bottom = 2960;
+  w.setMonitors(monitors);
+  auto source = Win(1, RectI(200, 200, 900, 500), 0);
+  auto taskbar = Win(2, RectI(0, 2900, 1920, 3000), 1);
+  taskbar.isTaskbar = true;
+  w.update(0.0, 0.f, {source, taskbar});
+  w.depositPile(1, 400.f, 5.f);  // a thin layer, not a tower
+  const float beforeMass = w.surface(1)->pile.mass();
+  const float beforeTaskbar = w.surface(2)->pile.volume();
+  source.dragging = true;
+  source.velocity.x = 2200.f;
+  for (int i = 1; i <= 30; ++i) w.update(i * 0.016, 0.016f, {source, taskbar});
+  source.dragging = false;
+  source.velocity = {};
+  const float removedVolume = (beforeMass - w.surface(1)->pile.mass()) * w.surface(1)->pile.step();
+  CHECK(removedVolume > 0.f);
+  for (int i = 31; i <= 500; ++i) w.update(i * 0.016, 0.016f, {source, taskbar});
+  const float landed = w.surface(2)->pile.volume() - beforeTaskbar;
   CHECK(landed >= 0.f);
-  CHECK(landed <= removedMass + 0.01f);  // exact budget, never amplified
+  CHECK(landed <= removedVolume + 0.02f);
 }

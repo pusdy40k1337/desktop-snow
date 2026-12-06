@@ -144,6 +144,8 @@ class World {
   void update(double now, float dt, const std::vector<WindowInput>& windows);
   // The window is gone for good: its snow falls off.
   void windowDestroyed(uint64_t id);
+  // Minimised / hidden / cloaked: shed the drift using the last valid rect.
+  void windowMinimised(uint64_t id);
   // Turns the whole drift of one window into a dense stream of flakes/clusters.
   void collapseSurface(Surface& s);
   void clearSnow();

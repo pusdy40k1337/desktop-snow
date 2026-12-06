@@ -79,6 +79,8 @@ float PileModel::mass() const {
   return m;
 }
 
+float PileModel::volume() const { return mass() * p_.columnStep; }
+
 float PileModel::peak() const {
   float m = 0;
   for (float v : h_) m = std::max(m, v);
@@ -108,6 +110,11 @@ float PileModel::deposit(float localX, float massIn, const std::vector<uint8_t>*
   }
   ++version_;
   return overflow;
+}
+
+float PileModel::depositVolume(float localX, float volume, const std::vector<uint8_t>* exposed) {
+  if (p_.columnStep <= 0.f) return volume;
+  return deposit(localX, volume / p_.columnStep, exposed) * p_.columnStep;
 }
 
 float PileModel::depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed) {

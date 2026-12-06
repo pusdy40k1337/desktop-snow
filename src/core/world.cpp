@@ -123,8 +123,10 @@ void World::spawnDebris(const Surface& s, const std::vector<PileDebris>& debris,
     Particle p;
     p.kind = ParticleKind::Debris;
     p.x = static_cast<float>(s.rect.left) + d.localX;
-    if (carryColumnMass) p.snowMass = d.mass;
-    else p.x += rng_.range(-0.5f, 0.5f) * s.pile.step();
+    // Every debris packet carries exactly the snow volume taken from its
+    // column; landing uses depositVolume, so no default flake weight is invented.
+    p.snowMass = d.mass * std::max(0.01f, s.pile.step());
+    if (!carryColumnMass) p.x += rng_.range(-0.5f, 0.5f) * s.pile.step();
     p.y = BaseY(s, p.x) - d.height * rng_.range(0.15f, 1.0f);
     p.prevY = p.y;
     if (gentle) p.gravity = 420.f * scale;  // slow, soft waterfall from a cut edge
@@ -166,7 +168,7 @@ void World::blowWindowSnow(Surface& s, float dt) {
     p.gravity = kDebrisGravity * s.scale;
     p.angle = rng_.range(0.f, 2.f * kPi);
     p.spin = rng_.range(-4.f, 4.f);
-    p.snowMass = d.mass;
+    p.snowMass = d.mass * std::max(0.01f, s.pile.step());
     p.sourceSurface = s.id;
     p.sourceTop = static_cast<float>(s.rect.top);
     p.layer = 2;
@@ -185,7 +187,7 @@ void World::collapseSurface(Surface& s) {
     s.pile.clear();
     return;
   }
-  const float removedMass = s.pile.mass();
+  const float removedVolume = s.pile.volume();
   const size_t firstParticle = particles_.size();
   int spawned = 0;
   for (float lx = 0.f; lx <= s.pile.width(); lx += step) {
@@ -236,10 +238,10 @@ void World::collapseSurface(Surface& s) {
     }
   }
   const int particleCount = static_cast<int>(particles_.size() - firstParticle);
-  if (removedMass > 0.f && particleCount > 0) {
-    const float per = removedMass / static_cast<float>(particleCount);
+  if (removedVolume > 0.f && particleCount > 0) {
+    const float per = removedVolume / static_cast<float>(particleCount);
     for (size_t i = firstParticle; i < particles_.size(); ++i) {
-      particles_[i].snowMass = per;  // sum == removedMass, no multiplier
+      particles_[i].snowMass = per;  // sum == removedVolume, no multiplier
       particles_[i].sourceSurface = s.id;
       particles_[i].sourceTop = top;
     }
@@ -416,12 +418,14 @@ void World::syncSurfaces(const std::vector<WindowInput>& windows, float dt) {
   std::sort(drawOrder_.begin(), drawOrder_.end(), [](const Surface* a, const Surface* b) { return a->z > b->z; });
 }
 
-void World::windowDestroyed(uint64_t id) {
+void World::windowMinimised(uint64_t id) {
   auto it = surfaces_.find(id);
   if (it == surfaces_.end()) return;
-  collapseSurface(it->second);
+  collapseSurface(it->second);  // s.rect is the last valid visible frame
   surfaces_.erase(it);
 }
+
+void World::windowDestroyed(uint64_t id) { windowMinimised(id); }
 
 void World::clearSnow() {
   retainedWindowSnow_.clear();
@@ -826,8 +830,11 @@ void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
   if (landing) {
     p.y = SurfaceY(*landing, p.x) - 1.f;
     p.settleT = 0.f;
-    const float overflow = landing->pile.depositAvailable(p.x - landing->rect.left, p.snowMass, landing->exposed);
-    retainWindowSnow(p.x, p.y, overflow);
+    // p.snowMass is volume (height * columnStep); convert before the height map.
+    const float step = std::max(0.01f, landing->pile.step());
+    const float overflowHeight =
+        landing->pile.depositAvailable(p.x - landing->rect.left, p.snowMass / step, landing->exposed);
+    retainWindowSnow(p.x, p.y, overflowHeight);
     p.snowMass = 0.f;
   } else if (p.y >= desktopBottom) {
     retainWindowSnow(p.x, p.y, p.snowMass);
@@ -874,9 +881,11 @@ void World::updateParticles(float dt) {
         const float sy = SurfaceY(sf, p.x);
         if (p.prevY <= sy && p.y >= sy) {
           const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
-          const float dip = p.size / std::max(0.3f, sf.scale);
-          const float mass = p.snowMass > 0.f ? p.snowMass : 0.16f * dip * dip * sf.scale * s_.growth;
-          sf.pile.deposit(lx, mass, &sf.exposed);
+          // Only tracked snow volume is deposited; untracked debris adds nothing.
+          if (p.snowMass > 0.f) {
+            const float overflowVol = sf.pile.depositVolume(lx, p.snowMass, &sf.exposed);
+            if (overflowVol > 0.f) retainWindowSnow(p.x, sy, overflowVol / std::max(0.01f, sf.pile.step()));
+          }
           p.y = sy - 1.f;
           p.settleT = 0.f;
           p.alpha = p.debrisAlpha;

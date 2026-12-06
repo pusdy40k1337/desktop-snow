@@ -290,3 +290,21 @@ TEST(pile_heights_never_exceed_the_visible_cap_or_lag_removal) {
   SmoothHeights(grow, up, 0.2f);
   CHECK(grow[0] > 5.f && grow[0] < 20.f);
 }
+
+TEST(pile_volume_deposit_never_exceeds_the_carried_volume) {
+  PileParams p;
+  p.columnStep = 4.f;
+  p.maxHeight = 100.f;
+  PileModel pile(120.f, p);
+  const float before = pile.volume();
+  const float overflow = pile.depositVolume(60.f, 23.5f);
+  CHECK_NEAR(overflow, 0.0, 1e-4);
+  const float delta = pile.volume() - before;
+  CHECK(delta <= 23.5f + 1e-3f);
+  CHECK_NEAR(delta, 23.5, 1e-3);
+  // Cap overflow is reported in volume units, not silently stored.
+  for (int i = 0; i < 100; ++i) pile.depositVolume(60.f, 100.f);
+  CHECK(pile.peak() <= p.maxHeight + 1e-3f);
+  const float capOverflow = pile.depositVolume(60.f, 10.f);
+  CHECK(capOverflow >= 0.f);
+}

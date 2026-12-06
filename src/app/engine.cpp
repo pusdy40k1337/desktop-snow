@@ -225,6 +225,9 @@ struct Engine::Impl {
   std::vector<HotWindow> hot;
   std::vector<WindowInput> inputs;
   std::vector<const TrackedWindow*> inputSrc;
+  // Last frame's tracked windows: detects minimise/hide/close even before the
+  // tracker drops them from its snapshot, so the drift collapses immediately.
+  std::unordered_map<HWND, bool> knownWindowState;
   std::vector<SnowmanDraw> snowmenDraw;
   std::vector<DecorLayoutItem> layoutLocal;
   // Train hit: snowman id -> (time of the hit, train direction). The tumble math
@@ -3064,6 +3067,19 @@ bool Engine::Impl::Frame(FrameTiming ft) {
   const float simDt = static_cast<float>(clampd(dt, 0.0, 0.1));
   world.setSweepEnabled(!sculpting && std::none_of(frameClicks.begin(), frameClicks.end(),
                                                [](const SnowballClick& click) { return click.msg == WM_LBUTTONDOWN; }));
+  if (!c.paused) {
+    for (const auto& [hwnd, isTaskbar] : knownWindowState) {
+      if (isTaskbar) continue;
+      const bool alive = IsWindow(hwnd) != FALSE;
+      if (!alive || IsIconic(hwnd) || !IsWindowVisible(hwnd) || IsCloaked(hwnd)) {
+        world.windowMinimised(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hwnd)));
+        if (alive && tracker) tracker->RequestRescan();
+      }
+    }
+  }
+  knownWindowState.clear();
+  for (const WindowInput& w : inputs)
+    knownWindowState[reinterpret_cast<HWND>(static_cast<uintptr_t>(w.id))] = w.isTaskbar;
   world.update(ft.target, simDt, inputs);
   if (shared) shared->debris = world.stats().debris;
   UpdateSnowball(ft.target, simDt, cursorOk ? std::optional<POINT>(cp) : std::nullopt);

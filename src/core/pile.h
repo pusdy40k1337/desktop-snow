@@ -41,7 +41,8 @@ class PileModel {
   int columnAt(float localX) const;          // clamped index
   float heightAt(float localX) const;        // linear interpolation, 0 outside
   float capAt(int i) const;                  // max height allowed at column i
-  float mass() const;
+  float mass() const;   // sum of column heights (height units)
+  float volume() const;  // physical snow volume: sum(height * columnStep)
   size_t capacity() const { return h_.capacity(); }  // reusable buffer, no per-resize alloc
   float peak() const;
   bool empty() const { return peak() < 0.25f; }
@@ -49,6 +50,10 @@ class PileModel {
 
   // Adds `mass` around localX (small kernel). Returns mass that did not fit.
   float deposit(float localX, float mass, const std::vector<uint8_t>* exposed = nullptr);
+  // Volume-aware deposit for falling debris: `volume` is spread with the same
+  // normalised kernel and converted to height per column width, so
+  // sum(deltaHeight * columnStep) <= volume. Returns overflow volume.
+  float depositVolume(float localX, float volume, const std::vector<uint8_t>* exposed = nullptr);
   // Settles a landing packet, using nearby exposed columns for kernel overflow.
   float depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed);
   // Adds `heightPerSecond * dt` to every exposed column (ambient settling).
