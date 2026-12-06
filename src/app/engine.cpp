@@ -1232,7 +1232,7 @@ void Engine::Impl::ApplySpringOffsets() {
     const int sy = static_cast<int>(std::lround(it->second.offsetY));
     if (!sx && !sy) continue;
     w.rect = w.rect.offset(sx, sy);
-    drawOffsets[w.id] += Vec2(it->second.offsetX, it->second.offsetY);
+    drawOffsets[w.id] = drawOffsets[w.id] + Vec2(it->second.offsetX, it->second.offsetY);
   }
 }
 
