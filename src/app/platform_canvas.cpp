@@ -3,8 +3,6 @@
 #include <wingdi.h>
 #include <winuser.h>
 
-#include "../core/window_canvas.h"
-
 namespace snow::win {
 namespace {
 
@@ -25,6 +23,16 @@ LRESULT CALLBACK CanvasProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 
 bool Topmost(HWND hwnd) {
   return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+}
+
+CanvasHostSample ReadHostSample(HWND host) {
+  RECT raw{};
+  if (!GetWindowRect(host, &raw)) return {};
+  const auto dpi = GetDpiForWindow(host);
+  const auto monitor = MonitorFromRect(&raw, MONITOR_DEFAULTTONEAREST);
+  if (!dpi || !monitor) return {};
+  return {{raw.left, raw.top, raw.right, raw.bottom}, static_cast<uint32_t>(GetWindowLongW(host, GWL_STYLE)),
+          static_cast<uint32_t>(GetWindowLongW(host, GWL_EXSTYLE)), dpi, reinterpret_cast<uintptr_t>(monitor)};
 }
 
 }  // namespace
@@ -192,6 +200,17 @@ void CanvasWindows::UpdatePosition(NativeCanvas& canvas, RectI frame, RectI loca
   UpdateClip(canvas);
 }
 
+std::optional<RectI> CanvasWindows::ReadHostFrame(HWND host, NativeCanvas& canvas, bool refresh) {
+  const auto sample = ReadHostSample(host);
+  const double now = Now();
+  const auto cached = canvas.frameCache.Observe(sample, now);
+  if (sample.raw.empty() || (cached && !(refresh && canvas.frameCache.Stable(now)))) return cached;
+
+  const auto visible = ReadExtendedFrame(host);
+  const auto after = ReadHostSample(host);
+  return canvas.frameCache.Measure(sample, visible, after, Now());
+}
+
 void CanvasWindows::Sync() {
   std::unordered_map<HWND, RequestState> requests;
   {
@@ -248,7 +267,7 @@ void CanvasWindows::Sync() {
       UpdateClip(canvas);
       continue;
     }
-    const auto frame = ReadExtendedFrame(host);
+    const auto frame = ReadHostFrame(host, canvas, false);
     if (frame) {
       UpdatePosition(canvas, *frame, req.localBounds);
       canvas.layoutPending = canvas.localBounds != req.localBounds;
@@ -264,7 +283,11 @@ void CanvasWindows::LocationChanged(HWND host) {
     HostHidden(host);
     return;
   }
-  if (const auto visibleFrame = ReadExtendedFrame(host)) {
+  TrackFrame(host, canvas, false);
+}
+
+void CanvasWindows::TrackFrame(HWND host, NativeCanvas& canvas, bool refresh) {
+  if (const auto visibleFrame = ReadHostFrame(host, canvas, refresh)) {
     UpdatePosition(canvas, *visibleFrame, canvas.localBounds);
     if (canvas.layoutPending) {
       std::lock_guard lock(mutex_);
@@ -293,9 +316,9 @@ void CanvasWindows::RepairOrder() {
 void CanvasWindows::Refresh() {
   for (auto it = native_.begin(); it != native_.end();) {
     const HWND host = it->first;
-    const auto& canvas = (it++)->second;
+    auto& canvas = (it++)->second;
     if (!HostAlive(host, canvas.pid)) HostHidden(host);
-    else LocationChanged(host);
+    else TrackFrame(host, canvas, true);
   }
 }
 

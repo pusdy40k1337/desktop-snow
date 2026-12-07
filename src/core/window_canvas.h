@@ -1,11 +1,36 @@
 #pragma once
 
 #include "geom.h"
+#include "resize.h"
 
+#include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace snow {
+
+struct CanvasHostSample {
+  RectI raw;
+  uint32_t style = 0, exStyle = 0, dpi = 0;
+  uintptr_t monitor = 0;
+  bool operator==(const CanvasHostSample&) const;
+};
+
+class CanvasFrameCache {
+ public:
+  std::optional<RectI> Observe(const CanvasHostSample& sample, double now);
+  bool Stable(double now) const;
+  std::optional<RectI> Measure(const CanvasHostSample& before, std::optional<RectI> visible,
+                               const CanvasHostSample& after, double now);
+
+ private:
+  CanvasHostSample sample_;
+  double changedAt_ = 0;
+  std::optional<ShadowInset> inset_;
+  std::optional<RectI> candidate_;
+  double candidateAt_ = 0;
+};
 
 // Canvas coordinates are relative to the measured visible frame's top-left.
 RectI CanvasLocalBounds(RectI frame, RectI screenBounds);

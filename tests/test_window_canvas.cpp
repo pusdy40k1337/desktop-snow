@@ -3,6 +3,78 @@
 
 using namespace snow;
 
+TEST(canvas_frame_cache_uses_measured_insets_for_translation) {
+  const CanvasHostSample initial{{100, 200, 900, 800}, 1, 2, 96, 1};
+  const RectI visible(108, 201, 893, 791);
+  CanvasFrameCache cache;
+  CHECK(!cache.Observe(initial, 0));
+  CHECK(cache.Measure(initial, visible, initial, 0) == visible);
+  CHECK(!cache.Observe(initial, 0.01));
+  CHECK(cache.Measure(initial, visible, initial, 0.10) == visible);
+
+  auto moved = initial;
+  moved.raw = initial.raw.offset(33, -21);
+  CHECK(cache.Observe(moved, 0.11) == visible.offset(33, -21));
+  CHECK(cache.Measure(initial, visible, moved, 0.12) == visible.offset(33, -21));
+  moved.raw = initial.raw.offset(-2, 5);
+  CHECK(cache.Observe(moved, 0.13) == visible.offset(-2, 5));
+  CHECK(cache.Observe(initial, 0.14) == visible);
+}
+
+TEST(canvas_frame_cache_invalidates_for_frame_changes) {
+  const CanvasHostSample initial{{100, 200, 900, 800}, 1, 2, 96, 1};
+  const RectI visible(108, 201, 893, 791);
+  auto resized = initial;
+  resized.raw.right -= 60;
+  auto restyled = initial;
+  ++restyled.style;
+  auto extendedStyle = initial;
+  ++extendedStyle.exStyle;
+  auto differentDpi = initial;
+  differentDpi.dpi = 144;
+  auto differentMonitor = initial;
+  ++differentMonitor.monitor;
+  for (const auto& changed : {resized, restyled, extendedStyle, differentDpi, differentMonitor, CanvasHostSample{}}) {
+    CanvasFrameCache cache;
+    cache.Observe(initial, 0);
+    CHECK(cache.Measure(initial, visible, initial, 0) == visible);
+    CHECK(cache.Measure(initial, visible, initial, 0.10) == visible);
+    CHECK(!cache.Observe(changed, 0.11));
+    CHECK(!cache.Measure(initial, visible, changed, 0.12));
+    CHECK(!cache.Observe(initial, 0.13));
+    const RectI newFrame(112, 203, 890, 789);
+    CHECK(cache.Measure(initial, newFrame, initial, 0.20) == newFrame);
+    CHECK(!cache.Observe(initial, 0.21));
+    CHECK(cache.Measure(initial, newFrame, initial, 0.30) == newFrame);
+    auto moved = initial;
+    moved.raw = initial.raw.offset(15, 30);
+    CHECK(cache.Observe(moved, 0.31) == newFrame.offset(15, 30));
+  }
+}
+
+TEST(canvas_frame_cache_confirms_idle_dwm_corrections_before_using_them) {
+  const CanvasHostSample initial{{100, 200, 900, 800}, 1, 2, 96, 1};
+  const RectI visible(108, 201, 893, 791);
+  CanvasFrameCache cache;
+  cache.Observe(initial, 0);
+  CHECK(cache.Measure(initial, visible, initial, 0) == visible);
+  CHECK(cache.Measure(initial, visible, initial, 0.10) == visible);
+
+  auto moved = initial;
+  moved.raw = initial.raw.offset(2, 0);
+  const RectI translated = visible.offset(2, 0);
+  CHECK(cache.Observe(moved, 0.11) == translated);
+  CHECK(cache.Measure(moved, visible, moved, 0.20) == translated);
+  CHECK(cache.Measure(moved, visible, moved, 0.21) == translated);
+  CHECK(cache.Measure(moved, std::nullopt, moved, 0.25) == translated);
+  CHECK(cache.Measure(moved, translated, moved, 0.26) == translated);
+
+  const RectI newFrame(111, 202, 891, 790);
+  CHECK(cache.Measure(moved, newFrame, moved, 0.30) == translated);
+  CHECK(cache.Measure(moved, newFrame, moved, 0.40) == newFrame);
+  CHECK(cache.Observe(initial, 0.41) == newFrame.offset(-2, 0));
+}
+
 TEST(canvas_uses_the_visible_frame_delta_on_every_move_and_stop) {
   const RectI layout(-12, -39, 412, 6);
   RectI frame(-1900, 100, -1500, 550);

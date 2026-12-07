@@ -2,6 +2,8 @@
 
 #include "platform.h"
 
+#include "../core/window_canvas.h"
+
 #include <mutex>
 #include <optional>
 #include <unordered_map>
@@ -41,6 +43,7 @@ class CanvasWindows {
     HWND hwnd = nullptr;
     DWORD pid = 0;
     RectI frame, bounds, localBounds;
+    CanvasFrameCache frameCache;
     int pileFrameWidth = 0;
     bool layoutPending = false;
     bool shown = false;
@@ -48,6 +51,8 @@ class CanvasWindows {
   };
   void WakeLocked();
   void Place(HWND host, NativeCanvas& canvas);
+  void TrackFrame(HWND host, NativeCanvas& canvas, bool refresh);
+  std::optional<RectI> ReadHostFrame(HWND host, NativeCanvas& canvas, bool refresh);
   void UpdateClip(NativeCanvas& canvas);
   void UpdatePosition(NativeCanvas& canvas, RectI frame, RectI localBounds);
   bool HostAlive(HWND host, DWORD pid) const;

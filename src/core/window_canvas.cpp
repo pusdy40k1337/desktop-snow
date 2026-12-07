@@ -1,8 +1,64 @@
 #include "window_canvas.h"
 
+#include "drag_motion.h"
+
 #include <utility>
 
 namespace snow {
+namespace {
+
+constexpr double kFrameSettleSeconds = 0.05;
+
+}  // namespace
+
+bool CanvasHostSample::operator==(const CanvasHostSample&) const = default;
+
+std::optional<RectI> CanvasFrameCache::Observe(const CanvasHostSample& sample, double now) {
+  if (sample != sample_) {
+    if (sample.raw.empty() || FrameSizeChanged(sample_.raw, sample.raw) ||
+        sample.style != sample_.style || sample.exStyle != sample_.exStyle ||
+        sample.dpi != sample_.dpi || sample.monitor != sample_.monitor) {
+      inset_.reset();
+    }
+    sample_ = sample;
+    changedAt_ = now;
+    candidate_.reset();
+  }
+  if (!inset_) return std::nullopt;
+  return ApplyShadowInset(sample.raw, *inset_);
+}
+
+bool CanvasFrameCache::Stable(double now) const {
+  return !sample_.raw.empty() && now - changedAt_ >= kFrameSettleSeconds;
+}
+
+std::optional<RectI> CanvasFrameCache::Measure(const CanvasHostSample& before, std::optional<RectI> visible,
+                                               const CanvasHostSample& after, double now) {
+  const auto current = Observe(after, now);
+  const auto measured = visible && before == after ? MeasuredFrameInset(before.raw, *visible, after.raw)
+                                                   : std::nullopt;
+  if (!measured) {
+    candidate_.reset();
+    return current;
+  }
+  // A lagging DWM frame can still fit inside the invisible borders. Require
+  // a repeated measurement at a stationary host before caching its insets.
+  if (current == visible) {
+    candidate_.reset();
+    return current;
+  }
+  if (candidate_ != visible) {
+    candidate_ = visible;
+    candidateAt_ = now;
+  }
+  if (Stable(now) && now - candidateAt_ >= kFrameSettleSeconds) {
+    inset_ = measured;
+    candidate_.reset();
+    return visible;
+  }
+  // A cache miss can still use the bracketed DWM frame for live resize.
+  return current ? current : visible;
+}
 
 RectI CanvasLocalBounds(RectI frame, RectI screenBounds) {
   return screenBounds.offset(-frame.left, -frame.top);
