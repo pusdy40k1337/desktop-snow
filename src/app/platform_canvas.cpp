@@ -1,5 +1,9 @@
 #include "platform_canvas.h"
 
+#include "../core/drag_motion.h"
+#include "../core/pacing.h"
+
+#include <dwmapi.h>
 #include <wingdi.h>
 #include <winuser.h>
 
@@ -7,6 +11,7 @@ namespace snow::win {
 namespace {
 
 constexpr UINT kPositionFlags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_DEFERERASE;
+constexpr double kLatchRefreshSeconds = 0.25;  // DWM timing re-read interval
 
 LRESULT CALLBACK CanvasProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
   switch (msg) {
@@ -269,7 +274,7 @@ void CanvasWindows::Sync() {
     }
     const auto frame = ReadHostFrame(host, canvas, false);
     if (frame) {
-      UpdatePosition(canvas, *frame, req.localBounds);
+      UpdatePosition(canvas, LeadFrame(canvas, *frame), req.localBounds);
       canvas.layoutPending = canvas.localBounds != req.localBounds;
     }
   }
@@ -288,13 +293,61 @@ void CanvasWindows::LocationChanged(HWND host) {
 
 void CanvasWindows::TrackFrame(HWND host, NativeCanvas& canvas, bool refresh) {
   if (const auto visibleFrame = ReadHostFrame(host, canvas, refresh)) {
-    UpdatePosition(canvas, *visibleFrame, canvas.localBounds);
+    UpdatePosition(canvas, LeadFrame(canvas, *visibleFrame), canvas.localBounds);
     if (canvas.layoutPending) {
       std::lock_guard lock(mutex_);
       WakeLocked();
     }
   }
   Place(host, canvas);
+}
+
+RectI CanvasWindows::LeadFrame(NativeCanvas& canvas, RectI measured) {
+  // A size change is a resize, not a drag: never lead an edge that moves alone.
+  if (!canvas.measured.empty() && FrameSizeChanged(canvas.measured, measured)) canvas.lead.Reset();
+  canvas.measured = measured;
+  const double now = Now();
+  canvas.lead.Observe(now, measured.left, measured.top);
+  canvas.leadOffset = canvas.lead.Offset(NextLatch(now), now);
+  return measured.offset(canvas.leadOffset.dx, canvas.leadOffset.dy);
+}
+
+double CanvasWindows::NextLatch(double now) {
+  if (latchReadAt_ <= 0 || now - latchReadAt_ >= kLatchRefreshSeconds) {
+    latchReadAt_ = now;
+    DWM_TIMING_INFO timing{};
+    timing.cbSize = static_cast<UINT32>(sizeof timing);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &timing)) && timing.qpcRefreshPeriod > 0) {
+      latchPeriod_ = QpcToSeconds(static_cast<int64_t>(timing.qpcRefreshPeriod));
+      latchVBlank_ = QpcToSeconds(static_cast<int64_t>(timing.qpcVBlank));
+    }
+  }
+  // DWM picks up the host's and the canvas's positions at the same vblank.
+  // Without timing the latch is now, and no step is ever due before it.
+  return latchPeriod_ > 0 ? UpcomingComposition(latchVBlank_, now, latchPeriod_) : now;
+}
+
+double CanvasWindows::NextSettle() const {
+  double next = 0;
+  for (const auto& entry : native_) {
+    const NativeCanvas& canvas = entry.second;
+    if (canvas.leadOffset.zero()) continue;
+    const double settle = canvas.lead.SettleTime();
+    if (next == 0 || settle < next) next = settle;
+  }
+  return next;
+}
+
+void CanvasWindows::Settle(double now) {
+  for (auto& [host, canvas] : native_) {
+    if (canvas.leadOffset.zero() || now <= canvas.lead.SettleTime()) continue;
+    TrackFrame(host, canvas, false);
+    if (!canvas.leadOffset.zero() && Now() > canvas.lead.SettleTime()) {
+      // No fresh frame: return to the last measured one instead of keeping a stale lead.
+      canvas.leadOffset = {};
+      UpdatePosition(canvas, canvas.measured, canvas.localBounds);
+    }
+  }
 }
 
 void CanvasWindows::HostHidden(HWND host) {

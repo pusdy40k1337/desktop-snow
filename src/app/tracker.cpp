@@ -4,6 +4,7 @@
 #include "../core/fullscreen.h"
 
 #include <dwmapi.h>
+#include <synchapi.h>
 #include <winuser.h>
 
 #include <algorithm>
@@ -11,12 +12,16 @@
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
 #endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 namespace snow::win {
 
 namespace {
 WindowTracker* g_tracker = nullptr;  // WinEvent callbacks carry no user data
 DWORD g_ownPid = 0;
+constexpr double kSettleMargin = 0.0001;  // s past a canvas lead's settle time
 
 float CornerRadiusFor(HWND hwnd, LONG style, float scale) {
   if (!IsWindows11() || IsZoomed(hwnd)) return 0.f;
@@ -336,6 +341,10 @@ void WindowTracker::ThreadMain() {
   }
   Log("tracker: %zu hooks installed", hooks.size());
   FullRebuild();
+  // Wakes the loop when an applied canvas lead must settle on its host frame.
+  HANDLE settleTimer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!settleTimer) settleTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
 
   constexpr double orderRepairInterval = 1.0;
   double lastOrderRepair = lastFull_;
@@ -351,7 +360,21 @@ void WindowTracker::ThreadMain() {
     }
     const double orderWait = lastOrderRepair + orderRepairInterval - now;
     timeout = std::min(timeout, orderWait <= 0 ? DWORD{0} : static_cast<DWORD>(orderWait * 1000.0) + 1);
-    DWORD rc = MsgWaitForMultipleObjectsEx(1, &stopEvent_, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    if (const double settle = canvases_.NextSettle(); settle > 0) {
+      const double wait = settle + kSettleMargin - now;
+      if (wait <= 0) {
+        timeout = 0;
+      } else {
+        timeout = std::min(timeout, static_cast<DWORD>(wait * 1000.0) + 1);
+        if (settleTimer) {
+          LARGE_INTEGER due{};
+          due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(wait * 1e7));  // relative, 100 ns
+          SetWaitableTimer(settleTimer, &due, 0, nullptr, nullptr, FALSE);
+        }
+      }
+    }
+    const HANDLE waits[] = {stopEvent_, settleTimer};
+    DWORD rc = MsgWaitForMultipleObjectsEx(settleTimer ? 2 : 1, waits, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (rc == WAIT_OBJECT_0) break;
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {  // WinEvent callbacks run in here
@@ -362,6 +385,7 @@ void WindowTracker::ThreadMain() {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
+    canvases_.Settle(Now());
     now = Now();
     if (rescan_.exchange(false)) dirtyStructure_ = true;
     bool resizeLoop = false;
@@ -387,6 +411,7 @@ void WindowTracker::ThreadMain() {
       lastOrderRepair = Now();
     }
   }
+  if (settleTimer) CloseHandle(settleTimer);
   for (HWINEVENTHOOK h : hooks) UnhookWinEvent(h);
   canvases_.Stop();
   Log("tracker: hooks removed");
