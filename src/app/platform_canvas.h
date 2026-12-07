@@ -2,6 +2,7 @@
 
 #include "platform.h"
 
+#include "../core/canvas_lead.h"
 #include "../core/window_canvas.h"
 
 #include <mutex>
@@ -31,6 +32,10 @@ class CanvasWindows {
   void HostHidden(HWND host);
   void RepairOrder();
   void Refresh();
+  // A canvas that leads its host returns to the measured frame once the host
+  // misses a due step. NextSettle() is the earliest such time, 0 when none.
+  double NextSettle() const;
+  void Settle(double now);
 
  private:
   struct RequestState {
@@ -43,6 +48,9 @@ class CanvasWindows {
     HWND hwnd = nullptr;
     DWORD pid = 0;
     RectI frame, bounds, localBounds;
+    RectI measured;  // last measured visible host frame; `frame` adds the lead
+    CanvasLead lead;
+    CanvasLeadOffset leadOffset;
     CanvasFrameCache frameCache;
     int pileFrameWidth = 0;
     bool layoutPending = false;
@@ -55,6 +63,8 @@ class CanvasWindows {
   std::optional<RectI> ReadHostFrame(HWND host, NativeCanvas& canvas, bool refresh);
   void UpdateClip(NativeCanvas& canvas);
   void UpdatePosition(NativeCanvas& canvas, RectI frame, RectI localBounds);
+  RectI LeadFrame(NativeCanvas& canvas, RectI measured);
+  double NextLatch(double now);
   bool HostAlive(HWND host, DWORD pid) const;
 
   std::mutex mutex_;
@@ -65,6 +75,7 @@ class CanvasWindows {
 
   std::unordered_map<HWND, NativeCanvas> native_;
   std::vector<RectI> visibleMonitors_;
+  double latchVBlank_ = 0, latchPeriod_ = 0, latchReadAt_ = 0;
 };
 
 }  // namespace snow::win
