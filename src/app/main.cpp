@@ -50,11 +50,10 @@ void EnablePerMonitorV2() {
 void PrintUsage() {
   std::printf(
       "DesktopSnow.exe [options]\n"
-      "  --debug              debug overlay (tracked rects, latency, error readout)\n"
+      "  --debug              debug overlay (tracked rects, cadence, canvas count)\n"
       "  --console            log to a console window as well as the log file\n"
       "  --sync latch|vsync   frame pacing mode (default: settings, latch)\n"
-      "  --predict on|off     one-frame-ahead extrapolation (default: settings, on)\n"
-      "  --telemetry <csv>    per-frame log of window vs drawn pile position\n"
+      "  --telemetry <csv>    per-frame log of window and canvas positions\n"
       "  --log <file>         append the log to this file (default: %%LOCALAPPDATA%%\\DesktopSnow\\logs)\n"
       "  --instance <name>    run a separate instance (own state file and mutex)\n"
       "  --no-persist         do not write the state file\n"
@@ -96,8 +95,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     else if (a == L"--trace-frames") opts.frameTracePath = next();
     else if (a == L"--log") opts.logPath = next();
     else if (a == L"--sync") opts.syncOverride = snow::win::Narrow(next());
-    else if (a == L"--predict") opts.predictOverride = next() == L"off" ? 0 : 1;
-    else if (a == L"--predictor") opts.predictorOverride = snow::win::Narrow(next());
+    else if (a == L"--predict" || a == L"--predictor") next();  // legacy harness arguments
     else if (a == L"--latch-margin") opts.latchMarginOverride = static_cast<float>(_wtof(next().c_str()));
     else if (a == L"--help" || a == L"-h" || a == L"/?") help = true;
   }

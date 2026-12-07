@@ -1703,7 +1703,7 @@ int App::Run(const LaunchOptions& opts) {
   }
   RefreshSystemState();
   if (!opts_.harness) InitSettingsWindow();
-  tracker_.Start(hwnd_);
+  tracker_.Start(hwnd_, opts_.harness);
   engine_.Start(opts_, &tracker_, hwnd_);
   PushConfig();
   PushDecor();

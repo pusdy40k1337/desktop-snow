@@ -168,6 +168,13 @@ bool GetFrameBounds(HWND hwnd, RECT& out) {
   return GetWindowRect(hwnd, &out) != FALSE;
 }
 
+std::optional<RectI> ReadExtendedFrame(HWND hwnd) {
+  RECT rect{};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect)))) return std::nullopt;
+  const RectI result(rect.left, rect.top, rect.right, rect.bottom);
+  return result.empty() ? std::nullopt : std::optional<RectI>{result};
+}
+
 std::vector<TrainWindow> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds) {
   std::vector<TrainWindow> coverage;
   struct Context {

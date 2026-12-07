@@ -34,7 +34,6 @@
 #include <utility>
 #include <vector>
 
-#include "../core/pile.h"
 #include "../core/shared_stats.h"
 #include "capture.h"
 #include "detect.h"
@@ -306,7 +305,7 @@ void PrintUsage() {
       "  --exe <path>        overlay executable (default: DesktopSnow.exe next to SnowHarness.exe)\n"
       "  --out <dir>         output directory (default: harness-results\\<yyyyMMdd-HHmmss>)\n"
       "  --modes <list>      overlay modes, comma separated, each <latch|vsync>-<predict|nopredict|step>[@margin_ms]\n"
-      "                      (default: latch-step,vsync-nopredict = the app's default and the naive baseline)\n"
+      "                      (default: latch-nopredict, event-tracked canvas with late frame pacing)\n"
       "  --rates <list>      mover step rates in Hz, e.g. 60,125,144,1000 (default: 60,144,1000)\n"
       "  --sweeps <list>     subset of still,slow,fast,sine,stop,vsweep (default: all)\n"
       "  --capture <mode>    auto | dd | gdi (default: auto = Desktop Duplication, GDI fallback)\n"
@@ -428,7 +427,7 @@ bool ParseOptions(int argc, wchar_t** argv, Options* o, std::string* err) {
   }
   if (!modesSet) {
     o->modes.clear();
-    for (const std::string& item : SplitList("latch-step,vsync-nopredict")) {
+    for (const std::string& item : SplitList("latch-nopredict")) {
       Mode m;
       ParseMode(item, &m);
       o->modes.push_back(m);
@@ -2206,6 +2205,58 @@ struct IntegrationReport {
   std::string error;
 };
 
+HWND FindWindowSnow(HWND host) {
+  struct Search { HWND host; HWND found; } search{host, nullptr};
+  EnumWindows([](HWND hwnd, LPARAM arg) -> BOOL {
+    auto& search = *reinterpret_cast<Search*>(arg);
+    if (GetPropW(hwnd, L"DesktopSnow.CanvasHost") != search.host || !IsWindowVisible(hwnd)) return TRUE;
+    search.found = hwnd;
+    return FALSE;
+  }, reinterpret_cast<LPARAM>(&search));
+  return search.found;
+}
+
+bool WaitForIntegrationProbe(const std::function<bool()>& probe, unsigned timeoutMs = 2000) {
+  const ULONGLONG start = GetTickCount64();
+  do {
+    if (probe()) return true;
+    SleepMs(8);
+  } while (GetTickCount64() - start < timeoutMs);
+  return false;
+}
+
+bool ReadLiveCanvas(HWND target, RECT& frame, RECT& ink) {
+  const HWND canvas = FindWindowSnow(target);
+  if (!canvas || FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame))) ||
+      !GetWindowRect(canvas, &ink)) return false;
+  RECT region{};
+  if (GetWindowRgnBox(canvas, &region) != ERROR) {
+    region.left += ink.left;
+    region.right += ink.left;
+    region.top += ink.top;
+    region.bottom += ink.top;
+    ink = region;
+  }
+  return ink.right > ink.left && ink.top < frame.top;
+}
+
+bool IsTestBlue(COLORREF px) {
+  return px != CLR_INVALID && GetBValue(px) > 150 && GetRValue(px) < 110 && GetGValue(px) < 110;
+}
+
+int ReadLiveDrift(HWND target) {
+  RECT frame{}, ink{};
+  if (!ReadLiveCanvas(target, frame, ink)) return 0;
+  int samples = 0;
+  for (int i = 1; i < 8; ++i) {
+    const int x = frame.left + (frame.right - frame.left) * i / 8;
+    const COLORREF pixel = ReadScreenPixel(x, frame.top - 2);
+    if (pixel != CLR_INVALID && GetRValue(pixel) > 140 && GetGValue(pixel) > 155 && GetBValue(pixel) > 160)
+      ++samples;
+  }
+  return samples;
+}
+
 double FpsInRange(const fs::path& trace, double startSec, double endSec) {
   std::ifstream in(trace);
   std::string line;
@@ -2223,27 +2274,6 @@ double FpsInRange(const fs::path& trace, double startSec, double endSec) {
   if (times.size() < 2) return 0.0;
   const double span = times.back() - times.front();
   return span > 0.01 ? static_cast<double>(times.size() - 1) / span : 0.0;
-}
-
-double AvgCostMs(const fs::path& telemetry) {
-  std::ifstream in(telemetry);
-  std::string line;
-  std::getline(in, line);
-  double sum = 0;
-  int n = 0;
-  while (std::getline(in, line)) {
-    const size_t comma = line.find_last_of(',');
-    if (comma == std::string::npos) continue;
-    try {
-      const double c = std::stod(line.substr(comma + 1));
-      if (c > 0 && c < 1000) {
-        sum += c;
-        ++n;
-      }
-    } catch (...) {
-    }
-  }
-  return n ? sum / n : 0.0;
 }
 
 double P95Ms(const fs::path& trace, double startSec, double endSec) {
@@ -2306,18 +2336,18 @@ bool RunIntegration(const Options& opt) {
     Print("Integration: FAIL\n");
     return false;
   }
-  HWND wnd = nullptr;
+  HWND wnd = nullptr, backdrop = nullptr;
   RECT base{};
   wt.Invoke([&] {
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const int w = 480, h = 320;
     base = RECT{work.left + 140, work.top + 160, work.left + 140 + w, work.top + 160 + h};
-    // Tool-window style: a real top-level window with real WS_CHILD controls, but
-    // no snow pile of its own. The resize/move gate measures the overlay itself;
-    // the drift invariant is exercised separately with the real window rectangles.
+    backdrop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCanvasClass, L"Integration backdrop",
+                               WS_POPUP | WS_VISIBLE, base.left - 100, base.top - 70, w + 230, h + 150,
+                               nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     wnd = CreateWindowExW(0, kTargetClass, L"SnowHarness integration window (Explorer-like child storm)",
-                          WS_POPUP | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
+                          WS_OVERLAPPEDWINDOW | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
     // Dozens of WS_CHILD controls, like Explorer's DirectUI/ribbon/tree views.
@@ -2386,6 +2416,7 @@ bool RunIntegration(const Options& opt) {
   }
   r.statsAvailable = true;
   SleepMs(9000);  // let the snow build on the new window
+  const bool localPainted = WaitForIntegrationProbe([&] { return ReadLiveDrift(wnd) >= 3; });
   // Transparency regression check: the integration window is painted blue.
   // With a transparent overlay its interior must stay blue on screen; an opaque
   // black overlay (the fullscreen-exit regression) turns it black.
@@ -2395,8 +2426,7 @@ bool RunIntegration(const Options& opt) {
   COLORREF probe = CLR_INVALID;
   for (int dx : {-120, 0, 120}) {
     probe = ReadScreenPixel(px0 + dx, py0);
-    if (probe != CLR_INVALID && GetBValue(probe) > 150 && GetRValue(probe) < 110 && GetGValue(probe) < 110)
-      ++blueSamples;
+    if (IsTestBlue(probe)) ++blueSamples;
   }
   const bool backgroundTransparent = blueSamples > 0;
   Printf("  overlay background: {} (blue samples {}/3, pixel BGR {},{},{})\n",
@@ -2406,46 +2436,107 @@ bool RunIntegration(const Options& opt) {
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
   const int64_t idleDebris = sv.Read().debris;
+  const int64_t idleCanvasUpdates = sv.Read().canvasUpdates;
   int64_t maxDebris = idleDebris;
+  RECT restFrame{}, restInk{};
+  const bool restRead = ReadLiveCanvas(wnd, restFrame, restInk);
 
-  // Pile invariant model fed with the real window rectangles while it is resized.
-  snow::PileParams pp;
-  pp.columnStep = 4.f;
-  pp.maxHeight = 40.f;
-  snow::PileModel pile(static_cast<float>(base.right - base.left), pp);
-  for (int i = 0; i < 600; ++i) pile.deposit(pile.width() * 0.5f, 1.5f);
-  RECT prev = base;
-  const double phaseStart = QpcToMs(Qpc()) / 1000.0;
-  bool inside = true;
-  for (int i = 0; i < 150; ++i) {
-    // Alternate: shrink from the right edge, then from the left edge.
+  auto resizeStep = [&](int i) {
     RECT cur = base;
-    if (i % 2 == 0) {
-      cur.right = base.right - 60;
-    } else {
-      cur.left = base.left + 60;
-    }
+    // Each shrink starts from the full width and alternates the edge that's cut.
+    if (i % 4 == 1) cur.right -= 60;
+    if (i % 4 == 3) cur.left += 60;
     SetWindowPos(wnd, nullptr, cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    RECT actual{};
-    GetWindowRect(wnd, &actual);
-    const float w = static_cast<float>(actual.right - actual.left);
-    pile.resize(static_cast<float>(prev.left), static_cast<float>(prev.right), static_cast<float>(actual.left),
-                static_cast<float>(actual.right));
-    const float driftLeft = static_cast<float>(actual.left);
-    const float driftRight = static_cast<float>(actual.left) + pile.width();
-    // 0 px overhang: the drift must fit the window exactly, on every step.
-    if (pile.width() > w + 0.01f || driftLeft < static_cast<float>(actual.left) - 0.01f ||
-        driftRight > static_cast<float>(actual.right) + 0.01f) {
-      inside = false;
-    }
+  };
+  const double phaseStart = QpcToMs(Qpc()) / 1000.0;
+  for (int i = 0; i < 150; ++i) {
+    resizeStep(i);
     maxDebris = std::max(maxDebris, sv.Read().debris);
-    prev = actual;
     ++r.steps;
     SleepMs(12);
   }
   const double phaseEnd = QpcToMs(Qpc()) / 1000.0;
-  r.driftInside = inside;
+  const auto canvasUpdates = sv.Read().canvasUpdates - idleCanvasUpdates;
+
+  // Sample the effective native canvas (including its resize clip) for each
+  // edge after USER has delivered the out-of-context WinEvent.
+  auto placedAtSize = [&](int step) {
+    RECT frame{}, ink{};
+    const LONG left = restFrame.left + (step % 4 == 3 ? 60 : 0);
+    const LONG right = restFrame.right - (step % 4 == 1 ? 60 : 0);
+    return ReadLiveCanvas(wnd, frame, ink) && frame.left == left && frame.right == right &&
+           ink.left == frame.left && ink.right == frame.right;
+  };
+  r.driftInside = restRead;
+  for (int i = 0; i < 8; ++i) {
+    resizeStep(i);
+    const bool inside = WaitForIntegrationProbe([&] { return placedAtSize(i); }, 500);
+    r.driftInside = r.driftInside && inside;
+  }
+  resizeStep(0);
+
+  RECT beforeFrame{}, beforeInk{};
+  const bool anchorRead = WaitForIntegrationProbe([&] { return placedAtSize(0); }) &&
+                          ReadLiveCanvas(wnd, beforeFrame, beforeInk);
+  SetWindowPos(wnd, nullptr, base.left + 32, base.top + 16, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  const bool followed = anchorRead && WaitForIntegrationProbe([&] {
+    RECT frame{}, ink{};
+    return ReadLiveCanvas(wnd, frame, ink) && frame.left - beforeFrame.left == 32 &&
+           frame.top - beforeFrame.top == 16 && ink.left - beforeInk.left == 32 && ink.right == frame.right;
+  });
+  resizeStep(0);
+  const bool returned = WaitForIntegrationProbe([&] { return placedAtSize(0); });
+
+  auto ordered = [&](bool topmost) {
+    const HWND canvas = FindWindowSnow(wnd);
+    return canvas && GetWindow(wnd, GW_HWNDPREV) == canvas &&
+           ((GetWindowLongPtrW(canvas, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == topmost;
+  };
+  SetWindowPos(wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  const bool topmostOrder = WaitForIntegrationProbe([&] { return ordered(true); });
+  SetWindowPos(wnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  const bool normalOrder = WaitForIntegrationProbe([&] { return ordered(false); });
+  const POINT caption{base.right - 25, base.top + 16};
+  const bool captionPassthrough = returned && GetAncestor(WindowFromPoint(caption), GA_ROOT) == wnd;
+
+  HWND higher = nullptr;
+  RECT hostFrame{};
+  const bool haveFrame = SUCCEEDED(DwmGetWindowAttribute(wnd, DWMWA_EXTENDED_FRAME_BOUNDS, &hostFrame, sizeof(hostFrame)));
+  const int coverX = (hostFrame.left + hostFrame.right) / 2;
+  const int coverY = hostFrame.top - 2;
+  if (haveFrame) {
+    wt.Invoke([&] {
+      higher = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kTargetClass, L"Integration occluder",
+                               WS_POPUP, coverX - 40, coverY - 16, 80, 52, nullptr, nullptr,
+                               GetModuleHandleW(nullptr), nullptr);
+      if (higher) {
+        SetWindowPos(higher, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        UpdateWindow(higher);
+      }
+    });
+  }
+  const bool occluded = higher && WaitForIntegrationProbe([&] {
+    return ordered(false) && IsTestBlue(ReadScreenPixel(coverX, coverY)) && ReadLiveDrift(wnd) >= 2;
+  });
+  if (higher) wt.Invoke([&] { DestroyWindow(higher); });
+
+  HWND full = nullptr;
+  wt.Invoke([&] {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    const RECT& m = mi.rcMonitor;
+    full = CreateWindowExW(0, kFullscreenClass, L"Integration fullscreen", WS_POPUP | WS_VISIBLE,
+                           m.left, m.top, m.right - m.left, m.bottom - m.top, nullptr, nullptr,
+                           GetModuleHandleW(nullptr), nullptr);
+    if (full) SetForegroundWindow(full);
+  });
+  const bool paused = full && WaitForIntegrationProbe([&] { return !sv.Shown(0) && !FindWindowSnow(wnd); }, 3000);
+  if (full) wt.Invoke([&] { DestroyWindow(full); });
+  const bool resumed = paused && WaitForIntegrationProbe([&] {
+    return sv.Shown(0) && ReadLiveDrift(wnd) >= 3 && IsTestBlue(ReadScreenPixel(px0, py0));
+  }, 4000);
 
   // Return the window to its rest size, let the overlay settle, stop it.
   SetWindowPos(wnd, nullptr, base.left, base.top, base.right - base.left, base.bottom - base.top,
@@ -2464,7 +2555,10 @@ bool RunIntegration(const Options& opt) {
   if (job) CloseHandle(job);
   if (quit) CloseHandle(quit);
   if (iquit) CloseHandle(iquit);
-  if (wnd) wt.Invoke([&] { DestroyWindow(wnd); });
+  wt.Invoke([&] {
+    DestroyWindow(wnd);
+    if (backdrop) DestroyWindow(backdrop);
+  });
   wt.Stop();
 
   // Hosted CI has no GPU: WARP is CPU-bound, so the absolute floor is lower
@@ -2474,14 +2568,18 @@ bool RunIntegration(const Options& opt) {
                         r.resizeFps >= r.idleFps * 0.75;
   const bool p95Ok = r.p95Ms <= 36.0;
   const bool shedOk = maxDebris > idleDebris;
-  const bool ok = fpsOk && resizeOk && p95Ok && r.driftInside && shedOk && backgroundTransparent;
+  const bool layersOk = localPainted && canvasUpdates > 0 && followed && topmostOrder && normalOrder &&
+                        captionPassthrough && occluded && resumed;
+  const bool ok = fpsOk && resizeOk && p95Ok && r.driftInside && shedOk && backgroundTransparent && layersOk;
   Printf("  idle FPS:          {:.1f} (need >= 42 on WARP)\n", r.idleFps);
   Printf("  resize FPS:        {:.1f} (need >= 38 and >= 75% of idle, {} real size changes)\n", r.resizeFps,
          r.steps);
   Printf("  p95 frame time:    {:.2f} ms (need <= 36.0)\n", r.p95Ms);
   Printf("  cut-edge debris:   {} -> {} (must grow on shrinking)\n", static_cast<long long>(idleDebris),
          static_cast<long long>(maxDebris));
-  Printf("  drift in window:   {} (left/right invariant on every step)\n", r.driftInside ? "yes" : "NO");
+  Printf("  drift in window:   {} (native canvas bounds at each probed size)\n", r.driftInside ? "yes" : "NO");
+  Printf("  window canvas:     pixels={}, resize uploads={}, follows={}, z-order={}, caption={}, occlusion={}, recovery={}\n",
+         localPainted, canvasUpdates, followed, topmostOrder && normalOrder, captionPassthrough, occluded, resumed);
   Printf("Integration: {}\n", ok ? "PASS" : "FAIL");
   if (!ok) {
     std::ifstream in(log);

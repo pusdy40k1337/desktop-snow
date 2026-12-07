@@ -14,8 +14,4 @@ RectI FrameRect(RectI fallback, std::optional<RectI> raw, ShadowInset inset);
 
 bool FrameSizeChanged(RectI previous, RectI current);
 
-// A late translation can move already simulated content. Resizing needs the
-// next simulation update to trim the pile and update contacts.
-std::optional<RectI> RereadFrameTranslation(RectI simulated, std::optional<RectI> raw, ShadowInset inset);
-
 }  // namespace snow

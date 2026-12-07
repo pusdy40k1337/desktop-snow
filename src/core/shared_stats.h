@@ -6,7 +6,7 @@
 
 namespace snow {
 
-constexpr uint32_t kSharedStatsVersion = 2;
+constexpr uint32_t kSharedStatsVersion = 3;
 constexpr int kSharedStatsMaxOverlays = 8;
 
 struct SharedOverlayInfo {
@@ -23,6 +23,7 @@ struct SharedStats {
   int64_t hiddenWaits;
   int64_t debris;       // live snow/debris particles (proves the cut edge sheds)
   SharedOverlayInfo overlay[kSharedStatsMaxOverlays];
+  int64_t canvasUpdates;  // committed local pixel updates, independent of HWND moves
 };
 
 }  // namespace snow

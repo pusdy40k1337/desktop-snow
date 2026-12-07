@@ -73,29 +73,21 @@ call `run.cmd` and `harness.cmd`) from there. The packaged scripts live in
 
 ## How the window tracking works
 
-- **Geometry**: `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` (visible frame,
-  no invisible resize borders), per-monitor-v2 DPI aware, physical pixels everywhere.
-  Windows 11 rounded corners (8 px × scale; `DWMWA_WINDOW_CORNER_PREFERENCE`
-  respected) — the pile drapes over the corner curve.
-- **Events, not polling**: `SetWinEventHook` (location change, move/size start/end,
-  create/destroy/show/hide, cloak/uncloak, foreground, minimise) on a dedicated
-  thread; a 1 s safety re-scan catches z-order changes that have no event.
-- **Per frame**: windows that moved in the last 350 ms (or are in a move/size loop)
-  are re-read once per frame.
-- **DWM sync** (“late latch”): the renderer reads DirectComposition's frame
-  statistics, sleeps until *next composition − measured render cost − margin*,
-  samples the window, renders and presents, so the window move and the pile
-  update land in the same DWM frame. A smoothed-velocity predictor extrapolates
-  over the remaining 2–4 ms; it switches off instantly when the window stops,
-  so a still window never jitters. `--sync vsync` and `--predict off` exist for
-  comparison.
-- **Visibility**: piles are clipped by windows above (z-order), hidden for
-  minimised/cloaked/hidden windows; tool windows, the desktop shell, UWP ghost
-  frames, other virtual desktops and the overlay itself are skipped.
-- **Overlay windows**: one per monitor, `WS_EX_LAYERED | WS_EX_TRANSPARENT |
-  WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP`
-  with a premultiplied-alpha composition swap chain. Clicks pass through; never
-  activated; not in Alt+Tab/taskbar.
+- Desktop Snow reads the visible window frame in physical pixels with
+  `DWMWA_EXTENDED_FRAME_BOUNDS`. The app uses per-monitor DPI awareness.
+- Each window with accumulated snow, a resting snowball, or a snowman gets a
+  small transparent DirectComposition canvas immediately above it in the same
+  z-order band. Higher windows cover it in the normal desktop composition.
+- The WinEvent thread moves the canvas as soon as a location-change event
+  arrives. A move reuses the existing pixels. The renderer updates the canvas
+  when the snow changes, the window resizes, or its DPI changes.
+- The monitor overlay draws falling flakes, guests, taskbar snow, airborne
+  objects, and desktop decorations. It clips them against the measured window
+  bodies. The canvas passes ordinary Windows input through. The snowball mouse
+  hook handles presses on visible window snow.
+- Both layers hide for fullscreen pause and resume with transparent backgrounds.
+  See [Tracking, rendering, and limits](docs/SYNC.md#event-driven-window-canvases).
+
 - **Fullscreen pause** (tray: *Pause during fullscreen*, on by default): per
   monitor, the first relevant window in z-order is fullscreen when its DWM frame
   bounds cover the monitor (a captioned maximised window is not; always-on-top
@@ -108,9 +100,6 @@ call `run.cmd` and `harness.cmd`) from there. The packaged scripts live in
   paused the renderer sleeps. The snow fades back in over 0.6 s.
 - **Taskbar snow** (tray: *Snow on the taskbar*) is drawn at desktop level: any
   window in front, e.g. a maximised app's status bar, covers it.
-- **Frame rate**: while any window moves, every DWM composition gets a new
-  frame; idle snowfall runs at whole fractions of the refresh rate up to the
-  60 fps cap (50 fps at 100 Hz).
 
 ## Measuring sync (`harness.cmd`)
 
@@ -121,42 +110,16 @@ and a blue test window on the primary monitor, moves the window with
 Duplication (GDI fallback) and measures, in pixels, where the overlay's outline
 is versus the real window edge. It also checks the visible frame against
 `GetWindowRect` vs `EXTENDED_FRAME_BOUNDS` and that clicks pass through.
-By default it measures the app's default mode (`latch-step`) against the
-naive baseline (`vsync-nopredict`). It then runs plain snowfall with nothing
-moving for 3 minutes (`--snowfall <sec>`, 0 skips it), where the overlay logs
-fps and frame-wait timeouts once a minute.
-Everything printed, plus the overlay logs, goes to `SnowHarness-results.txt`
-next to `SnowHarness.exe`: that one file is what to send back. Raw data:
-`harness-results\<time>\summary.md`, `frames.csv`. See
-[docs/SYNC.md](docs/SYNC.md) for the measured numbers and the physical limits.
+The outline rides in the same kind of canvas used for window snow. The
+default sweep uses late frame pacing. The harness then runs plain snowfall
+for three minutes (`--snowfall <sec>`, 0 skips it) and logs the frame rate.
+It writes the report to `SnowHarness-results.txt` and the raw captures and CSV
+files to `harness-results\<time>`.
 
-## Measured results (GitHub `windows-latest`, real Windows in a VM)
-
-From `SnowHarness` and the CI resource check, 1024×768 at 64 Hz, no GPU
-(software rendering). Details and raw tables: [docs/SYNC.md](docs/SYNC.md).
-
-| | naive overlay (vsync, no prediction) | this app (late latch + stepped prediction) |
-|---|---|---|
-| still window | 0 px, no jitter | 0 px, no jitter |
-| slow drag (150 px/s) | 1.9–2.3 px mean, 6–22% of frames ≤ 1 px | 0.1–0.4 px mean, 92–97% ≤ 1 px |
-| fast drag (1800 px/s) | 22–24 px mean (about one frame behind) | 1.7–3.3 px mean, 68–91% ≤ 1 px; p95 7–30 px |
-| vertical drift | none | none: start-to-end change of 0.1–1.4 px in either direction, no trend |
-| frame bounds | `EXTENDED_FRAME_BOUNDS` == visible edge (PASS) | |
-| click-through | PASS (click reached the window below in 29–48 ms), never foreground | |
-| CPU / memory | 3-minute snowfall check: 3.6% of one core at 45 fps (display 64 Hz), handles ~260, private memory ~9 MB, clean shutdown. 25-minute soak on 8c9b49c (this pacing code) with windows opening and closing: 3.6% of one core, handles 257–264, GDI 7, USER 18–20, private memory 10.8–13.0 MB (levels off), 44.6–46.7 fps, clean exit; 18–29 frame-latency waits per minute timed out, a VM effect (0 on the real PC below). All on a 2-core VM with software rendering (no GPU). | |
-
-The acceptance target "≤ 1 px during drags" is met for most moving frames but
-**not at p95 for fast drags**, and single CI runs vary by several px at p95;
-docs/SYNC.md has all three runs and explains why (input steps landing inside the
-~1.7 ms sample-to-composition gap, and missed compositions on the VM) and why a
-separate overlay window cannot fully remove it.
-
-**First real-PC run** (build 598fe4c, Windows 10, RX 580, 1920×1080 at 100 Hz):
-still windows 0 px, slow drags 0.8–1.0 px mean, fast drags 10–11 px mean and
-p95 21–31 px. The cause: the overlay drew at 50 fps the whole time, drags
-included, because the 60 fps cap applied while windows moved, i.e. a new frame
-only every second refresh. Fixed in 1baa4c8 (full rate while anything moves);
-not re-measured on that PC yet. Details in docs/SYNC.md.
+`SnowHarness --integration` checks live drift pixels and bounds, canvas
+translation and z-order, caption click-through, occlusion, and transparency
+after fullscreen recovery. It also checks idle and resize FPS, frame time, and
+that resizing a real window sheds snow.
 
 `SnowHarness` also runs a **fake fullscreen app** test: a borderless window
 covers the test monitor; the overlay must hide, present nothing, drop its CPU
@@ -181,8 +144,8 @@ Effects are pluggable through the simulation settings (`effect`: `snow`,
 
 ## Known limitations
 
-- The overlay is a separate window, so perfect sync is bounded by how the dragged
-  window moves (mouse event rate) and by the DWM deadline; see docs/SYNC.md.
+- A window and its snow canvas can move in different composed frames due to
+  WinEvent delivery and DWM scheduling. [Tracking limits](docs/SYNC.md#event-driven-window-canvases)
 - Rounded-corner radius is inferred (Windows does not report the actual radius);
   override with `piles.cornerRadius` in `state.json` if a theme/app differs.
 - Exclusive-fullscreen games, the UAC secure desktop and the lock screen are never

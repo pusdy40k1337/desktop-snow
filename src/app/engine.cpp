@@ -42,6 +42,7 @@
 #include "../core/theme.h"
 #include "../core/train_visibility.h"
 #include "../core/world.h"
+#include "../core/window_canvas.h"
 #include "gfx_common.h"
 #include "gfx_decor.h"
 
@@ -99,7 +100,50 @@ struct PileGeom {
   float width = -1, radius = -1;
   float peak = 0;
   double builtAt = -1;
+  std::vector<float> paintedHeights;
+  float paintedStep = 0;
   ComPtr<ID2D1PathGeometry> fill, rim;
+};
+
+struct CanvasObject {
+  enum class Kind { Ball, Snowman, Sparkle };
+  Kind kind;
+  size_t index;
+  uint32_t id;
+  Vec2 local;
+  float size, a, b;
+  double animation;
+
+  bool operator==(const CanvasObject& other) const {
+    return kind == other.kind && id == other.id && local.x == other.local.x && local.y == other.local.y &&
+           size == other.size && a == other.a && b == other.b && animation == other.animation;
+  }
+};
+
+struct CanvasPaint {
+  RectI bounds;
+  RectI outline;
+  int pileFrameWidth = 0;
+  double pileBuiltAt = -1;
+  float pileWidth = 0, scale = 1, opacity = 1;
+  float night = 0;
+  std::string theme;
+  uint64_t decorVersion = 0;
+  uint32_t hover = 0;
+  bool reducedMotion = false;
+  std::vector<CanvasObject> objects;
+
+  bool operator==(const CanvasPaint&) const = default;
+};
+
+struct LocalCanvas {
+  HWND hwnd = nullptr;
+  ComPtr<IDCompositionTarget> target;
+  ComPtr<IDCompositionVisual> visual;
+  ComPtr<IDCompositionSurface> pixels;
+  RectI capacity;
+  CanvasPaint paint;
+  uint64_t seenFrame = 0;
 };
 
 struct SnowmanRt {
@@ -117,13 +161,13 @@ struct SnowmanDraw {
   const SnowmanDecor* sm = nullptr;
   uint64_t surfaceId = 0;  // window it stands on (0 = desktop ground)
   Vec2 base;
+  Vec2 local;
   float height = 0;
   float build = 1, wobble = 0, lift = 0;
 };
 
 struct FrameTiming {
   double sample = 0, target = 0, period = 1.0 / 60;
-  double margin = 0, lateStart = 0, lateWait = 0;
   bool latch = false;
 };
 
@@ -202,9 +246,10 @@ struct Engine::Impl {
   World world;
   ActorSystem actors;
   std::unordered_map<HWND, MotionTracker> motion;
-  std::unordered_map<HWND, MotionTracker> drawMotion;
-  std::unordered_map<uint64_t, Vec2> drawOffsets;
   std::vector<WindowDrawTrace> drawTrace;
+  std::unordered_map<HWND, LocalCanvas> canvases;
+  std::vector<RectI> visibleCanvasMonitors;
+  void DestroyCanvases();
   std::unordered_map<uint64_t, PileGeom> pileGeoms;
   // Displayed heights: eased copy of each pile's target heightmap so a mouse
   // stroke is smoothed, never a per-event jump.
@@ -261,9 +306,11 @@ struct Engine::Impl {
   uint32_t nextBallId = 1;
   std::vector<SnowballSnowmanSpawn> spawns;
   Ball* FindBall(uint32_t id);
-  std::vector<SnowballSphere> SnowballSpheres(bool displayed = false) const;
+  const Ball* FindBall(uint32_t id) const;
+  uint64_t BallCanvasHost(const Ball& b) const;
   bool GrabSnowball(Ball& ball, float pointerX, float centerX, float pointerY);
-  Vec2 BallPos(const Ball& b, bool displayed = false) const;
+  Vec2 BallPos(const Ball& b) const;
+  Vec2 RestingBallOffset(const Ball& b, const Surface& surface) const;
   void KnockBalls(double now, const TrainHitBox& hb);
   void SpawnSnowmanFromTower(Ball& base, double now);
   Ball* TowerRoot(Ball* ball);
@@ -281,9 +328,19 @@ struct Engine::Impl {
       float width, step;
       std::vector<float> heights;
     };
+    struct Local {
+      HWND canvas;
+      uint64_t host;
+      RectI bounds;
+      float pileWidth = 0, cornerRadius = 0, step = 0;
+      std::vector<float> heights;
+      std::vector<SnowballSphere> balls;
+    };
     std::vector<Edge> edges;
     std::vector<SnowballSphere> balls;
     std::vector<RectI> taskbars;
+    std::vector<Local> local;
+    std::vector<RectI> visibleMonitors;
   };
   std::atomic<std::shared_ptr<const SnowballHitSnapshot>> snowballHits;
   struct SnowballClick {
@@ -291,6 +348,8 @@ struct Engine::Impl {
     std::optional<POINT> point;
     uint32_t ball = 0;
     float centerX = 0.f;
+    uint64_t host = 0;
+    Vec2 local{};
   };
   SnowballButton mouseButton;  // hook thread only
   bool swallowHookUp = false;
@@ -302,6 +361,7 @@ struct Engine::Impl {
   void QueueSnowballClick(SnowballClick click);
   void ForwardRejectedSnowballClick(UINT msg, POINT pt);
   HWND moveCand_ = nullptr;
+  std::optional<RectI> dragRawRect;
   std::unordered_map<HWND, RectI> measuredRects;
   static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
@@ -327,14 +387,10 @@ struct Engine::Impl {
   void BurstBall(Ball& b, double now);
   std::vector<uint32_t> goneBalls;
 
-  // Popup menus (Win32 class "#32768") are drawn by the shell above every
-  // topmost overlay; painting the taskbar drift over an open tray/context menu
-  // hides its items (the user could not click "Exit"), so the taskbar pile is
-  // skipped while a menu overlaps it.
+  // Exclude the rectangles of tray/context menus from the taskbar drift.
   std::vector<RectI> menuRects;
   double menuScanAt = -1e9;
   void ScanPopupMenus(double now);
-  bool PopupMenuCovers(const RectI& r) const;
 
   HANDLE timer = nullptr;
   bool hiResTimer = false;
@@ -346,8 +402,6 @@ struct Engine::Impl {
   int fpsFrames = 0;
   double fps = 0, lastCostMs = 0;
   std::atomic<double> fpsShared{0};  // `fps` for other threads (settings window)
-  double hotSpeed = 0, hotErrPx = 0, hotErrAvg = 0;
-  std::unordered_map<HWND, std::pair<double, Vec2d>> lastPrediction;  // target time, predicted pos
   FILE* telemetry = nullptr;
   FILE* frameTrace = nullptr;
   uint64_t frameNo = 0;
@@ -389,20 +443,29 @@ struct Engine::Impl {
   int EffectiveFpsCap() const;
   bool windowResizing_ = false;
   bool SyncLatch() const;
-  bool PredictOn() const;
   bool Frame(FrameTiming ft);  // true if anything was presented
   void BuildInputs(const FrameTiming& ft);
-  void ReadDrawFrames(FrameTiming& ft, HWND previousDrag);
-  Vec2 DrawOffset(uint64_t surface) const;
   void UpdateDecor(double now);
   SimSettings MakeSimSettings() const;
   void ConfigureWorld();
   // drawing
-  bool RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag);
+  bool RenderOverlay(Overlay& ov, const FrameTiming& ft);
+  bool RenderCanvases(const FrameTiming& ft);
+  bool PaintCanvas(LocalCanvas& canvas, const CanvasPaint& paint, const WindowInput& window,
+                   const Surface* surface, bool newPixels, double now);
+  void CollectCanvasObjects(const WindowInput& window, double now, CanvasPaint& paint);
+  gfx::DecorFrame DecorFrame(float scale, double now) const;
+  void UpdateKnocks(double now);
+  RectI SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flying) const;
+  bool DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, const gfx::DecorFrame& f);
+  Vec2 DrawBallPosition(const Ball& b, double now) const;
+  bool DrawBall(const Ball& b, const RectI& viewport, const gfx::DecorFrame& f);
+  bool DrawSparkle(const Sparkle& sp, const RectI& viewport, double now);
+  void DrawHarnessOutline(const RectI& rect);
+  PileGeom* PreparePileGeom(const Surface& s);
   bool DrawPile(const Surface& s, const RectI& rect, const RectI& viewport, const D2D1_MATRIX_3X2_F& base);
   void BuildPileGeom(const Surface& s, PileGeom& g);
   bool DrawParticles(const Overlay& ov);
-  bool DrawHarness(const Overlay& ov);
   bool DrawDebug(const Overlay& ov, const FrameTiming& ft);
   bool DrawDecorateUi(const Overlay& ov);
   // Snowball rolling: press on a snow drift, drag to scoop it up and grow.
@@ -411,7 +474,6 @@ struct Engine::Impl {
   void UpdateSnowball(double now, float dt, std::optional<POINT> cursor);
   void UpdateHeldSnowball(Ball& b, std::optional<POINT> pointer);
   void MoveTowerPress(float pointerX);
-  bool SnowballSurfaceAt(POINT pt, const Surface*& out, float& localX) const;
   void ClearWindowRect(const RectI& rect, float cornerRadius);
   IDWriteTextFormat* Format(std::unordered_map<int, ComPtr<IDWriteTextFormat>>& cache, const wchar_t* family,
                             float size, float scale, bool bold);
@@ -726,6 +788,7 @@ bool Engine::Impl::CreateOverlayResources(Overlay& ov) {
 }
 
 void Engine::Impl::DestroyOverlays() {
+  DestroyCanvases();
   for (auto& ov : overlays) {
     ov.bitmap.Reset();
     ov.visual.Reset();
@@ -799,13 +862,27 @@ void Engine::Impl::ClearAndHide(Overlay& ov) {
 
 void Engine::Impl::ApplyVisibility() {
   bool changed = false;
-  for (auto& ov : overlays) {
-    bool fullscreen =
+  std::vector<uint8_t> paused(overlays.size());
+  std::vector<RectI> visible;
+  for (size_t i = 0; i < overlays.size(); ++i) {
+    const auto& ov = overlays[i];
+    const bool fullscreen =
         std::find(c.hiddenMonitors.begin(), c.hiddenMonitors.end(), ov.device) != c.hiddenMonitors.end();
-    bool blocked = c.paused || fullscreen;
+    paused[i] = (c.paused || fullscreen) ? 1 : 0;
+    if (c.decorateMode || !paused[i]) visible.push_back(ov.rect);
+  }
+  // Decorating can show a monitor while its simulation stays frozen.
+  world.setPausedMonitors(paused);
+  if (visible != visibleCanvasMonitors) {
+    visibleCanvasMonitors = std::move(visible);
+    if (tracker) tracker->Canvases().SetVisibleMonitors(visibleCanvasMonitors);
+    if (visibleCanvasMonitors.empty()) DestroyCanvases();
+  }
+  for (size_t i = 0; i < overlays.size(); ++i) {
+    auto& ov = overlays[i];
     // Decorating needs the palette and the decorations on screen even when the
     // snow itself is paused (maximised browser, fullscreen app).
-    bool want = c.decorateMode || !blocked;
+    const bool want = c.decorateMode || !paused[i];
     if (want == ov.shown) continue;
     changed = true;
     if (!want) {
@@ -828,18 +905,7 @@ void Engine::Impl::ApplyVisibility() {
     ov.shown = want;
     ov.hadContent = true;
   }
-  if (changed) {
-    // Paused monitors spawn no snow and freeze their flakes (same order as `monitors`).
-    // Decorating a paused monitor shows the overlay but keeps the snow frozen.
-    std::vector<uint8_t> paused(overlays.size());
-    for (size_t i = 0; i < overlays.size(); ++i) {
-      bool fullscreen =
-          std::find(c.hiddenMonitors.begin(), c.hiddenMonitors.end(), overlays[i].device) != c.hiddenMonitors.end();
-      paused[i] = (c.paused || fullscreen) ? 1 : 0;
-    }
-    world.setPausedMonitors(paused);
-    PublishOverlayState();
-  }
+  if (changed) PublishOverlayState();
 }
 
 void Engine::Impl::OpenSharedStats() {
@@ -1002,11 +1068,6 @@ bool Engine::Impl::SyncLatch() const {
   return mode == "latch" && !c.remoteSession;
 }
 
-bool Engine::Impl::PredictOn() const {
-  if (opts.predictOverride >= 0) return opts.predictOverride == 1;
-  return c.settings.sync.predict;
-}
-
 void Engine::Impl::SleepUntil(double t, bool spin) {
   for (;;) {
     double rem = t - Now();
@@ -1114,17 +1175,16 @@ FrameTiming Engine::Impl::Pace() {
   // GUI_INMOVESIZE covers both moving and resizing: only a real size change is
   // economy mode; a move keeps every composition (snow stays glued to the frame).
   const bool moving = !hot.empty() || opts.harness || mv || moveCand_;
-  // The fps cap is for idle snowfall only: while a window moves every
-  // composition needs a fresh pile position, or the pile lags a whole refresh
-  // on every skipped one.
+  // Keep the snowfall cadence during moves. Window translation itself runs on
+  // the event thread, independent of this clock.
   now = Now();
   next = ChooseFrameTarget(UpcomingComposition(next, now, period), lastTarget, period, EffectiveFpsCap(),
                            moving && !c.remoteSession && !(mv && mv == moveCand_ && windowResizing_));
   ft.period = period;
   ft.latch = SyncLatch() && moving;
-  ft.margin = (opts.latchMarginOverride >= 0 ? opts.latchMarginOverride : c.settings.sync.latchMarginMs) / 1000.0;
   if (ft.latch) {
-    SleepUntil(FrameWorkStart(next, now, period, frameCosts.work(), ft.margin), true);
+    const double margin = (opts.latchMarginOverride >= 0 ? opts.latchMarginOverride : c.settings.sync.latchMarginMs);
+    SleepUntil(FrameWorkStart(next, now, period, frameCosts.work(), margin / 1000.0), true);
   } else {
     // Vsync starts scene work on the preceding composition cadence.
     SleepUntil(next - period, false);
@@ -1143,6 +1203,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
   if (mv != moveCand_) {
     if (mv) motion.erase(mv);
     windowResizing_ = false;
+    dragRawRect.reset();
     moveCand_ = mv;
     if (tracker && released) tracker->RequestRescan();
   }
@@ -1158,9 +1219,12 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     const auto& f = tw.frame;
     auto& measured = measuredRects.try_emplace(tw.hwnd, f.left, f.top, f.right, f.bottom).first->second;
     const RectI previous = measured;
-    const auto raw = !mv || interactive || endingDrag ? ReadWindowRect(tw.hwnd) : std::nullopt;
-    if (raw) {
-      measured = FrameRect(previous, raw, tw.inset.value_or(ShadowInset{}));
+    const auto frame = interactive || endingDrag || h ? ReadExtendedFrame(tw.hwnd) : std::nullopt;
+    const auto raw = interactive || (!frame && !mv && tw.inset) ? ReadWindowRect(tw.hwnd) : std::nullopt;
+    if (frame) {
+      measured = *frame;
+    } else if (raw && tw.inset) {
+      measured = FrameRect(previous, raw, *tw.inset);
     } else {
       // No direct read this frame: use the tracker's fresh visible frame. Keeping
       // the old `previous` here left a restored window's full-screen rectangle in
@@ -1168,8 +1232,12 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
       const RectI fresh(f.left, f.top, f.right, f.bottom);
       if (!(fresh == measured)) measured = fresh.empty() ? previous : fresh;
     }
-    const bool resized = FrameSizeChanged(previous, measured);
-    if (interactive && !(previous == measured)) windowResizing_ = resized;
+    bool resized = FrameSizeChanged(previous, measured);
+    if (interactive) {
+      if (raw && dragRawRect) resized = FrameSizeChanged(*dragRawRect, *raw);
+      if (raw) dragRawRect = raw;
+      windowResizing_ = windowResizing_ || resized;
+    }
 
     MotionTracker& mt = motion[tw.hwnd];
     const Vec2d position(measured.left, measured.top);
@@ -1185,6 +1253,15 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
     wi.isTaskbar = tw.isTaskbar;
     wi.cornerRadius = tw.cornerRadius;
     wi.scale = tw.scale;
+    if (frame && !tw.isTaskbar) {
+      const POINT oldMid{f.left + (f.right - f.left) / 2, f.top};
+      const POINT newMid{measured.left + measured.width() / 2, measured.top};
+      const HMONITOR mon = MonitorFromPoint(newMid, MONITOR_DEFAULTTONEAREST);
+      if (mon != MonitorFromPoint(oldMid, MONITOR_DEFAULTTONEAREST)) {
+        wi.scale = MonitorScale(mon);
+        wi.cornerRadius = tw.cornerRadius * wi.scale / tw.scale;
+      }
+    }
     if (!endingDrag && (!interactive || !windowResizing_)) {
       wi.velocity = Vec2(static_cast<float>(mt.velocity().x), static_cast<float>(mt.velocity().y));
       wi.accel = static_cast<float>(mt.accelMagnitude());
@@ -1205,99 +1282,12 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
       bool alive = false;
       for (const auto& tw : snap->windows) alive = alive || tw.hwnd == it->first;
       if (!alive) {
-        drawMotion.erase(it->first);
-        lastPrediction.erase(it->first);
         measuredRects.erase(it->first);
         it = motion.erase(it);
       } else {
         ++it;
       }
     }
-  }
-}
-
-Vec2 Engine::Impl::DrawOffset(uint64_t surface) const {
-  const auto it = drawOffsets.find(surface);
-  return it == drawOffsets.end() ? Vec2() : it->second;
-}
-
-void Engine::Impl::ReadDrawFrames(FrameTiming& ft, HWND previousDrag) {
-  if (ft.lateStart > 0) return;  // share one set of window positions across monitors
-  const double ready = Now();
-  // Scene preparation and the desktop layer have finished. Time the remaining
-  // draw and present work independently of the work already done this frame.
-  if (!c.remoteSession && !windowResizing_ && (opts.harness || !hot.empty() || moveCand_ || previousDrag))
-    SleepUntil(FrameWorkStart(ft.target, ready, ft.period, frameCosts.render(), ft.margin), true);
-  ft.lateStart = Now();
-  ft.lateWait = ft.lateStart - ready;
-  lastLead = ft.target - ft.lateStart;
-  const HWND mv = WindowInMoveSize();
-  if (tracker) tracker->HotWindows(ft.lateStart, hot);
-  if (hot.empty() && !mv && !moveCand_ && !previousDrag) {
-    drawMotion.clear();
-    return;
-  }
-  const bool predict = PredictOn();
-  const bool stepped = (opts.predictorOverride.empty() ? c.settings.sync.predictor : opts.predictorOverride) == "stepped";
-  for (size_t i = 0; i < inputs.size(); ++i) {
-    WindowInput& w = inputs[i];
-    const TrackedWindow& tw = *inputSrc[i];
-    const HWND hwnd = tw.hwnd;
-    const auto it = std::find_if(hot.begin(), hot.end(), [hwnd](const HotWindow& h) { return h.hwnd == hwnd; });
-    const bool manual = hwnd == mv || hwnd == moveCand_ || hwnd == previousDrag ||
-                        (it != hot.end() && it->moveSize);
-    if (w.isTaskbar || w.moveSize || (!manual && it == hot.end())) {
-      drawMotion.erase(hwnd);
-      continue;
-    }
-    const auto measured = RereadFrameTranslation(w.rect, ReadWindowRect(hwnd), tw.inset.value_or(ShadowInset{}));
-    const double sample = Now();
-    if (!measured) {
-      drawMotion.erase(hwnd);
-      continue;
-    }
-    // A failed or skipped read next frame must retain this measured position.
-    measuredRects[hwnd] = *measured;
-    RectI drawn = *measured;
-    const Vec2d position(measured->left, measured->top);
-    Vec2d velocity;
-    if (predict && !manual) {
-      MotionTracker& mt = drawMotion[hwnd];
-      mt.addSample(sample, position);
-      if (it != hot.end()) mt.noteInputEvent(it->lastEvent, it->interval);
-      velocity = mt.velocity();
-      const Vec2d p = stepped ? mt.predictStepped(ft.target, sample) : mt.predict(ft.target, sample);
-      drawn = drawn.offset(static_cast<int>(std::lround(p.x - position.x)),
-                           static_cast<int>(std::lround(p.y - position.y)));
-    } else {
-      drawMotion.erase(hwnd);
-      const auto mt = motion.find(hwnd);
-      if (mt != motion.end()) velocity = mt->second.velocity();
-    }
-    if (drawn != w.rect) {
-      drawOffsets.emplace(w.id, Vec2(static_cast<float>(drawn.left - w.rect.left),
-                                     static_cast<float>(drawn.top - w.rect.top)));
-      w.rect = drawn;
-    }
-    // These are estimates for the debug HUD. The harness compares captured pixels.
-    const auto pred = lastPrediction.find(hwnd);
-    if (pred != lastPrediction.end() && sample >= pred->second.first) {
-      hotErrPx = (pred->second.second - position).length();
-      hotErrAvg = hotErrAvg * 0.95 + hotErrPx * 0.05;
-    }
-    lastPrediction[hwnd] = {ft.target, Vec2d(drawn.left, drawn.top)};
-    hotSpeed = velocity.length();
-    if (telemetry) drawTrace.push_back({hwnd, sample, *measured, drawn, velocity});
-  }
-  if (drawOffsets.empty()) return;
-  for (auto& item : layoutLocal) {
-    const Vec2 offset = DrawOffset(item.hwnd);
-    item.baseX += offset.x;
-    item.baseY += offset.y;
-    item.left += offset.x;
-    item.right += offset.x;
-    item.top += offset.y;
-    item.bottom += offset.y;
   }
 }
 
@@ -1484,13 +1474,13 @@ void Engine::Impl::UpdateDecor(double now) {
       lift = std::sin(u * kPi) * 0.45f * h;
     }
     float half = 0.3f * h;
-    float x = static_cast<float>(edge.left) + rel * edge.width();
-    x = clampf(x, edge.left + half, std::max(edge.left + half, edge.right - half));
+    const float x = clampf(rel * edge.width(), half, std::max(half, edge.width() - half));
     // The base sits on the window/taskbar edge with a fixed 2.5 px bite into the
     // snow, independent of how deep the drift has grown: a growing pile must not
     // lift the snowman off its sill and leave it floating.
     const float embed = 2.5f * scale;
-    dr.base = Vec2(x, static_cast<float>(edge.top) + embed - lift);
+    dr.local = Vec2(x, embed - lift);
+    dr.base = dr.local + Vec2(static_cast<float>(edge.left), static_cast<float>(edge.top));
     dr.height = h;
     dr.build = rt.buildStart > 0 ? clampf(static_cast<float>((now - rt.buildStart) / 2.0), 0.f, 1.f) : 1.f;
     if (const Surface* s = world.surface(dr.surfaceId)) dr.wobble = s->wobble;
@@ -1580,6 +1570,10 @@ void Engine::Impl::BuildPileGeom(const Surface& s, PileGeom& g) {
   auto vit = visualH.find(s.id);
   if (vit != visualH.end() && vit->second.size() == target.size()) vis = &vit->second;
   const std::vector<float>& h = vis ? *vis : target;
+  if (!s.isTaskbar) {
+    g.paintedHeights = h;
+    g.paintedStep = s.pile.step();
+  }
   float peak = 0.f;
   for (float v : h) peak = std::max(peak, v);
   g.peak = peak;
@@ -1642,18 +1636,17 @@ void Engine::Impl::UpdateVisualHeights(float dt) {
     if (snow::SmoothHeights(visualH[s->id], s->pile.heights(), k, downAlpha)) visualDirty.insert(s->id);
   }
   for (auto it = visualH.begin(); it != visualH.end();) {
-    if (alive.find(it->first) == alive.end()) it = visualH.erase(it);
-    else ++it;
+    if (alive.find(it->first) == alive.end()) {
+      visualDirty.erase(it->first);
+      it = visualH.erase(it);
+    } else {
+      ++it;
+    }
   }
 }
 
-bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& viewport,
-                            const D2D1_MATRIX_3X2_F& base) {
-  if (s.pile.empty()) return false;
-  float peak = s.pile.peak();
-  RectI bound(rect.left, rect.top - static_cast<int>(peak) - 3, rect.right,
-              rect.top + static_cast<int>(s.cornerRadius) + 1);
-  if (!bound.intersects(viewport)) return false;
+PileGeom* Engine::Impl::PreparePileGeom(const Surface& s) {
+  if (s.pile.empty()) return nullptr;
   PileGeom& g = pileGeoms[s.id];
   // Slow growth changes the shape a little every frame; rebuilding the path at
   // 20 Hz is visually identical. Big changes (scatter, resize) rebuild at once.
@@ -1674,7 +1667,17 @@ bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& vi
     visualDirty.erase(s.id);
     s.resizeDirty = false;
   }
-  if (!g.fill) return false;
+  return g.fill ? &g : nullptr;
+}
+
+bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& viewport,
+                            const D2D1_MATRIX_3X2_F& base) {
+  const PileGeom* prepared = PreparePileGeom(s);
+  if (!prepared) return false;
+  const auto& g = *prepared;
+  const RectI bound(rect.left, rect.top - static_cast<int>(std::ceil(g.peak + 2 * s.scale)), rect.right,
+                     rect.top + static_cast<int>(std::ceil(s.cornerRadius + 2 * s.scale)));
+  if (!bound.intersects(viewport)) return false;
   const Theme& th = CurTheme();
   if (!pileBrush || pileBrushTheme != th.id) {
     pileBrush.Reset();
@@ -1693,6 +1696,9 @@ bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& vi
     const float stretch = liveWidth / g.width;
     transform = D2D1::Matrix3x2F::Scale(stretch, 1.f) * transform;
   }
+  dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(bound.left), static_cast<float>(bound.top),
+                                    static_cast<float>(bound.right), static_cast<float>(bound.bottom)),
+                          D2D1_ANTIALIAS_MODE_ALIASED);
   dc->SetTransform(transform);
   float tint = c.settings.extras.dayNightTint ? 0.25f * c.night : 0.f;
   if (pileBrush) {
@@ -1706,6 +1712,7 @@ bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& vi
   }
   if (g.rim) dc->DrawGeometry(g.rim.Get(), brush(th.pileEdge, 0.9f), 1.1f * s.scale);
   dc->SetTransform(base);
+  dc->PopAxisAlignedClip();
   return true;
 }
 
@@ -1796,27 +1803,17 @@ bool Engine::Impl::DrawParticles(const Overlay& ov) {
   return any;
 }
 
-bool Engine::Impl::DrawHarness(const Overlay& ov) {
-  // Measurement mode: 1-px outline just outside each SnowHarnessTarget window,
-  // magenta at 50% alpha, drawn with exactly the transform used for piles.
-  bool any = false;
+void Engine::Impl::DrawHarnessOutline(const RectI& w) {
+  // The tracking probe rides in the same HWND and DirectComposition surface as a drift.
   dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
   ID2D1SolidColorBrush* br = brush(D2D1::ColorF(1.f, 0.f, 1.f, 0.5f));
-  for (size_t i = 0; i < inputs.size(); ++i) {
-    if (inputSrc[i]->className != "SnowHarnessTarget") continue;
-    const RectI& w = inputs[i].rect;
-    if (!w.intersects(RectI(ov.rect.left - 2, ov.rect.top - 2, ov.rect.right + 2, ov.rect.bottom + 2)))
-      continue;
-    float L = static_cast<float>(w.left), T = static_cast<float>(w.top), R = static_cast<float>(w.right),
-          B = static_cast<float>(w.bottom);
-    dc->FillRectangle(D2D1::RectF(L - 1, T - 1, R + 1, T), br);  // row top-1
-    dc->FillRectangle(D2D1::RectF(L - 1, B, R + 1, B + 1), br);  // row bottom
-    dc->FillRectangle(D2D1::RectF(L - 1, T, L, B), br);          // column left-1
-    dc->FillRectangle(D2D1::RectF(R, T, R + 1, B), br);          // column right
-    any = true;
-  }
+  const float l = static_cast<float>(w.left), t = static_cast<float>(w.top), r = static_cast<float>(w.right),
+              b = static_cast<float>(w.bottom);
+  dc->FillRectangle(D2D1::RectF(l - 1, t - 1, r + 1, t), br);
+  dc->FillRectangle(D2D1::RectF(l - 1, b, r + 1, b + 1), br);
+  dc->FillRectangle(D2D1::RectF(l - 1, t, l, b), br);
+  dc->FillRectangle(D2D1::RectF(r, t, r + 1, b), br);
   dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-  return any;
 }
 
 IDWriteTextFormat* Engine::Impl::Format(std::unordered_map<int, ComPtr<IDWriteTextFormat>>& cache,
@@ -1868,15 +1865,14 @@ bool Engine::Impl::DrawDebug(const Overlay& ov, const FrameTiming& ft) {
   swprintf(text, 768,
            L"Desktop Snow debug\n"
            L"fps %.1f  refresh %.1f Hz  cap %d\n"
-           L"sync %s  predict %s  lead %.2f ms\n"
+           L"sync %s  lead %.2f ms\n"
            L"frame cost %.2f ms (worst %.2f)\n"
-           L"hot windows %zu  speed %.0f px/s\n"
-           L"est. pile error %.1f px (avg %.2f)\n"
+           L"hot windows %zu  snow canvases %zu\n"
            L"surfaces %d/%d  flakes %d  debris %d  bursts %d\n"
            L"wind %.0f  gust %.2f  battery %d  reduced %d",
-           fps, 1.0 / ft.period, EffectiveFpsCap(), ft.latch ? L"late-latch" : L"vsync", PredictOn() ? L"on" : L"off",
+           fps, 1.0 / ft.period, EffectiveFpsCap(), ft.latch ? L"late-latch" : L"vsync",
            lastLead * 1000.0, lastCostMs, frameCosts.maxWork() * 1000.0, hot.size(),
-           hotSpeed, hotErrPx, hotErrAvg, st.activeSurfaces, st.surfaces, st.flakes, st.debris, st.bursts,
+           canvases.size(), st.activeSurfaces, st.surfaces, st.flakes, st.debris, st.bursts,
            static_cast<double>(world.wind()), static_cast<double>(world.gust()), c.batteryMode ? 1 : 0,
            c.reducedMotion ? 1 : 0);
   std::wstring all = text;
@@ -1946,7 +1942,313 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   return true;
 }
 
-bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag) {
+gfx::DecorFrame Engine::Impl::DecorFrame(float scale, double now) const {
+  gfx::DecorFrame f;
+  f.time = now;
+  f.reducedMotion = c.reducedMotion;
+  f.theme = &CurTheme();
+  f.night = c.settings.extras.dayNightTint ? c.night : 0.f;
+  f.dpiScale = scale;
+  return f;
+}
+
+void Engine::Impl::UpdateKnocks(double now) {
+  const TrainState& train = actors.train();
+  if (!train.active) {
+    knockedAt.clear();
+    return;
+  }
+  if (!c.settings.extras.train || !c.settings.extras.trainKnocksSnowmen) return;
+  const TrainHitBox hit{train.x, train.length, train.dir, train.groundY};
+  for (const auto& dr : snowmenDraw) {
+    if (TrainHitsSnowman(hit, dr.base.x, dr.base.y))
+      knockedAt.try_emplace(dr.sm->id, KnockRun{now, train.dir, dr.sm->id});
+  }
+  KnockBalls(now, hit);
+}
+
+RectI Engine::Impl::SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flying) const {
+  const float throwMargin = flying ? 240.f : 0.f;
+  const auto sprite = sprites.snowman ? sprites.snowman->GetSize() : D2D1::SizeF(0.f, 0.f);
+  const float spriteHalf = sprite.height > 0.f ? sprite.width / sprite.height * 0.5f : 0.f;
+  const float halfWidth = dr.height * (std::max(0.65f, spriteHalf) + std::abs(std::sin(dr.wobble))) + 8.f;
+  return CanvasObjectBounds(base.x, base.y, halfWidth + throwMargin,
+                            dr.height * 1.25f + 8.f + throwMargin, dr.height * 0.5f + 8.f);
+}
+
+bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, const gfx::DecorFrame& f) {
+  const auto knock = knockedAt.find(dr.sm->id);
+  const double age = knock == knockedAt.end() ? kKnockDuration : f.time - knock->second.t0;
+  const bool flying = age < kKnockDuration;
+  if (!SnowmanFootprint(dr, dr.base, flying).intersects(viewport)) return false;
+  const auto p = D2D1::Point2F(dr.base.x, dr.base.y);
+  if (flying) {
+    decorR.DrawSnowmanBroken(f, *dr.sm, p, dr.height, age, knock->second.dir, knock->second.seed);
+  } else if (sprites.snowman) {
+    DrawSprite(sprites.snowman.Get(), dr.base.x, dr.base.y, dr.height * easeOutCubic(dr.build), false, dr.wobble, 1.f);
+  } else {
+    decorR.DrawSnowman(f, *dr.sm, p, dr.height, dr.build, dr.wobble, c.decorateMode && c.hoverId == dr.sm->id);
+  }
+  return true;
+}
+
+Vec2 Engine::Impl::DrawBallPosition(const Ball& b, double now) const {
+  Vec2 offset;
+  if (b.hitT0 >= 0 && b.squashT0 < 0) {
+    const KnockPose kp = KnockAt(now - b.hitT0, b.hitDir, b.id);
+    offset = {kp.dx, kp.dy};
+  }
+  return BallPos(b) + offset;
+}
+
+bool Engine::Impl::DrawBall(const Ball& b, const RectI& viewport, const gfx::DecorFrame& f) {
+  const Vec2 p = DrawBallPosition(b, f.time);
+  const float extent = b.radius * 1.5f;
+  if (b.radius <= 0.5f || !CanvasObjectBounds(p.x, p.y, extent, extent, extent).intersects(viewport)) return false;
+  const auto center = D2D1::Point2F(p.x, p.y);
+  if (b.squashT0 >= 0) {
+    const BallSquash sq = BallSquashScale(static_cast<float>(f.time - b.squashT0));
+    decorR.DrawSnowballSquash(f, center, b.radius, b.spin, sq.sx, sq.sy);
+  } else {
+    decorR.DrawSnowball(f, center, b.radius, b.spin);
+  }
+  return true;
+}
+
+bool Engine::Impl::DrawSparkle(const Sparkle& sp, const RectI& viewport, double now) {
+  const float u = static_cast<float>((now - sp.t0) / sp.dur);
+  if (u < 0 || u > 1 || !CanvasObjectBounds(sp.x, sp.y, sp.size, sp.size, sp.size).intersects(viewport)) return false;
+  const float a = std::sin(u * kPi);
+  const float size = sp.size * (0.6f + 0.4f * a);
+  auto* br = brush(CurTheme().sparkle, 0.9f * a);
+  const auto p = D2D1::Point2F(sp.x, sp.y);
+  dc->FillEllipse(D2D1::Ellipse(p, size * 0.18f, size), br);
+  dc->FillEllipse(D2D1::Ellipse(p, size, size * 0.18f), br);
+  return true;
+}
+
+void Engine::Impl::DestroyCanvases() {
+  canvases.clear();
+  if (tracker) tracker->Canvases().Clear();
+}
+
+void Engine::Impl::CollectCanvasObjects(const WindowInput& window, double now, CanvasPaint& paint) {
+  const Vec2 origin(static_cast<float>(window.rect.left), static_cast<float>(window.rect.top));
+  const auto* surface = world.surface(window.id);
+  for (size_t i = 0; i < snowmenDraw.size(); ++i) {
+    const SnowmanDraw& dr = snowmenDraw[i];
+    if (dr.surfaceId != window.id) continue;
+    const auto knock = knockedAt.find(dr.sm->id);
+    const double age = knock == knockedAt.end() ? kKnockDuration : now - knock->second.t0;
+    paint.bounds = UnionCanvasBounds(paint.bounds, SnowmanFootprint(dr, dr.local, age < kKnockDuration));
+    paint.objects.push_back({CanvasObject::Kind::Snowman, i, dr.sm->id, dr.local, dr.height,
+                             dr.build, dr.wobble, std::min(age, kKnockDuration)});
+    paint.decorVersion = seenDecor;
+    paint.hover = c.decorateMode ? c.hoverId : 0;
+  }
+  if (surface && surface->active) {
+    for (size_t i = 0; i < balls.size(); ++i) {
+      const Ball& b = balls[i];
+      if (BallCanvasHost(b) != window.id || b.radius <= 0.5f) continue;
+      Vec2 p = RestingBallOffset(b, *surface);
+      if (b.hitT0 >= 0 && b.squashT0 < 0) {
+        const KnockPose kp = KnockAt(now - b.hitT0, b.hitDir, b.id);
+        p = p + Vec2(kp.dx, kp.dy);
+      }
+      const float extent = std::ceil(b.radius * 1.5f);
+      paint.bounds = UnionCanvasBounds(paint.bounds, CanvasObjectBounds(p.x, p.y, extent, extent, extent));
+      paint.objects.push_back({CanvasObject::Kind::Ball, i, b.id, p, b.radius, b.spin, 0.f,
+                               b.squashT0 >= 0 ? now - b.squashT0 : -1.0});
+    }
+  }
+  // A glint belongs to its drift and never creates an empty canvas by itself.
+  if (paint.bounds.empty()) return;
+  for (size_t i = 0; i < world.sparkles().size(); ++i) {
+    const Sparkle& sp = world.sparkles()[i];
+    if (sp.surface != window.id) continue;
+    const Vec2 p(sp.localX, sp.y - origin.y);
+    paint.bounds = UnionCanvasBounds(paint.bounds, CanvasObjectBounds(p.x, p.y, sp.size, sp.size, sp.size));
+    paint.objects.push_back({CanvasObject::Kind::Sparkle, i, 0, p, sp.size, 0.f, 0.f, now - sp.t0});
+  }
+}
+
+bool Engine::Impl::PaintCanvas(LocalCanvas& canvas, const CanvasPaint& paint, const WindowInput& window,
+                               const Surface* surface, bool newPixels, double now) {
+  RECT update{0, 0, std::max(paint.bounds.width(), canvas.paint.bounds.width()),
+                    std::max(paint.bounds.height(), canvas.paint.bounds.height())};
+  POINT offset{};
+  ComPtr<IDXGISurface> dxgiSurface;
+  HRESULT hr = canvas.pixels->BeginDraw(newPixels ? nullptr : &update, __uuidof(IDXGISurface),
+                                      reinterpret_cast<void**>(dxgiSurface.GetAddressOf()), &offset);
+  if (FAILED(hr)) {
+    deviceLost = hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
+    return false;
+  }
+  if (newPixels) {
+    update.right = canvas.capacity.width();
+    update.bottom = canvas.capacity.height();
+  }
+  const auto bp = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.f, 96.f);
+  ComPtr<ID2D1Bitmap1> bitmap;
+  hr = dc->CreateBitmapFromDxgiSurface(dxgiSurface.Get(), &bp, &bitmap);
+  if (SUCCEEDED(hr)) {
+    const RectI viewport = CanvasScreenBounds(window.rect, paint.bounds);
+    const auto base = D2D1::Matrix3x2F::Translation(static_cast<float>(offset.x - viewport.left),
+                                                   static_cast<float>(offset.y - viewport.top));
+    dc->SetTarget(bitmap.Get());
+    dc->BeginDraw();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    // BeginDraw can return a shared atlas. Clear only the allocated update rectangle.
+    dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(offset.x), static_cast<float>(offset.y),
+                                      static_cast<float>(offset.x + update.right), static_cast<float>(offset.y + update.bottom)),
+                            D2D1_ANTIALIAS_MODE_ALIASED);
+    dc->Clear(D2D1::ColorF(0.f, 0.f, 0.f, 0.f));
+    dc->PopAxisAlignedClip();
+    dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(offset.x), static_cast<float>(offset.y),
+                                      static_cast<float>(offset.x + paint.bounds.width()),
+                                      static_cast<float>(offset.y + paint.bounds.height())),
+                            D2D1_ANTIALIAS_MODE_ALIASED);
+    dc->SetTransform(base);
+    if (paint.opacity < 1.f)
+      dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                          D2D1::IdentityMatrix(), paint.opacity), nullptr);
+    if (surface && paint.pileBuiltAt >= 0) DrawPile(*surface, window.rect, viewport, base);
+    const auto f = DecorFrame(window.scale, now);
+    for (const auto& object : paint.objects) {
+      switch (object.kind) {
+        case CanvasObject::Kind::Ball: DrawBall(balls[object.index], viewport, f); break;
+        case CanvasObject::Kind::Snowman: DrawSnowman(snowmenDraw[object.index], viewport, f); break;
+        case CanvasObject::Kind::Sparkle: DrawSparkle(world.sparkles()[object.index], viewport, now); break;
+      }
+    }
+    if (!paint.outline.empty()) DrawHarnessOutline(window.rect);
+    if (paint.opacity < 1.f) dc->PopLayer();
+    dc->PopAxisAlignedClip();
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    hr = dc->EndDraw();
+    dc->SetTarget(nullptr);
+  }
+  bitmap.Reset();
+  dxgiSurface.Reset();
+  const HRESULT end = canvas.pixels->EndDraw();
+  deviceLost = hr == static_cast<HRESULT>(D2DERR_RECREATE_TARGET) || hr == DXGI_ERROR_DEVICE_REMOVED ||
+               hr == DXGI_ERROR_DEVICE_RESET || end == DXGI_ERROR_DEVICE_REMOVED || end == DXGI_ERROR_DEVICE_RESET;
+  return SUCCEEDED(hr) && SUCCEEDED(end);
+}
+
+bool Engine::Impl::RenderCanvases(const FrameTiming& ft) {
+  if (!tracker || !dcomp || visibleCanvasMonitors.empty()) return false;
+  auto& windows = tracker->Canvases();
+  struct PendingPaint { HWND host; LocalCanvas* canvas; CanvasPaint paint; };
+  std::vector<PendingPaint> changed;
+  for (size_t i = 0; i < inputs.size() && !deviceLost; ++i) {
+    const WindowInput& w = inputs[i];
+    if (w.isTaskbar) continue;
+    const auto& tracked = *inputSrc[i];
+    const Surface* s = world.surface(w.id);
+    CanvasPaint paint;
+    paint.scale = w.scale;
+    paint.theme = CurTheme().id;
+    paint.night = c.settings.extras.dayNightTint ? c.night : 0.f;
+    paint.reducedMotion = c.reducedMotion;
+    for (const auto& ov : overlays) {
+      if (ov.shown && ov.rect.contains(w.rect.left + w.rect.width() / 2, w.rect.top) && ov.fadeStart > 0) {
+        paint.opacity = clampf(static_cast<float>((ft.sample - ov.fadeStart) / kFadeIn), 0.f, 1.f);
+        break;
+      }
+    }
+    if (opts.harness) {
+      if (tracked.className != "SnowHarnessTarget") continue;
+      paint.outline = {0, 0, w.rect.width(), w.rect.height()};
+      paint.bounds = {-1, -1, w.rect.width() + 1, w.rect.height() + 1};
+    } else {
+      if (s && s->active) {
+        if (const auto* g = PreparePileGeom(*s)) {
+          paint.pileBuiltAt = g->builtAt;
+          paint.pileWidth = s->resizing ? static_cast<float>(w.rect.width()) : s->pile.width();
+          paint.bounds = {0, -static_cast<int>(std::ceil(g->peak + 2 * s->scale)), w.rect.width(),
+                          static_cast<int>(std::ceil(s->cornerRadius + 2 * s->scale))};
+        }
+      }
+      CollectCanvasObjects(w, ft.target, paint);
+      if (paint.pileBuiltAt >= 0 && std::none_of(paint.objects.begin(), paint.objects.end(), [](const CanvasObject& o) {
+            return o.kind != CanvasObject::Kind::Sparkle;
+          })) {
+        paint.pileFrameWidth = w.rect.width();
+        paint.bounds.left = 0;
+        paint.bounds.right = w.rect.width();
+      }
+      if (paint.bounds.empty()) continue;
+    }
+    auto& canvas = canvases[tracked.hwnd];
+    const HWND hwnd = windows.Request(tracked.hwnd, tracked.pid);
+    if (canvas.hwnd != hwnd) {
+      canvas = LocalCanvas{};
+      canvas.hwnd = hwnd;
+    }
+    canvas.seenFrame = frameNo;
+    if (!hwnd) continue;
+    if (telemetry && !canvas.paint.bounds.empty()) {
+      if (const auto native = ReadWindowRect(hwnd)) {
+        const RectI drawn = native->offset(-canvas.paint.bounds.left, -canvas.paint.bounds.top);
+        drawTrace.push_back({tracked.hwnd, ft.sample, w.rect, drawn, motion[tracked.hwnd].velocity()});
+      }
+    }
+    if (canvas.paint == paint) continue;
+    if (!canvas.target) {
+      if (FAILED(dcomp->CreateTargetForHwnd(hwnd, TRUE, &canvas.target))) continue;
+    }
+    if (!canvas.visual) {
+      if (FAILED(dcomp->CreateVisual(&canvas.visual))) continue;
+      if (FAILED(canvas.target->SetRoot(canvas.visual.Get()))) {
+        canvas.visual.Reset();
+        continue;
+      }
+    }
+    const int width = paint.bounds.width(), height = paint.bounds.height();
+    const bool newPixels = !canvas.pixels || width > canvas.capacity.width() || height > canvas.capacity.height() ||
+                           width * 2 + 128 < canvas.capacity.width() || height * 2 + 128 < canvas.capacity.height();
+    if (newPixels) {
+      const auto bucket = [](int v) { return ((v + 63) / 64) * 64; };
+      ComPtr<IDCompositionSurface> pixels;
+      if (FAILED(dcomp->CreateSurface(bucket(width), bucket(height), DXGI_FORMAT_B8G8R8A8_UNORM,
+                                     DXGI_ALPHA_MODE_PREMULTIPLIED, &pixels))) continue;
+      canvas.pixels = std::move(pixels);
+      canvas.capacity = {0, 0, bucket(width), bucket(height)};
+    }
+    if (!PaintCanvas(canvas, paint, w, s, newPixels, ft.target) ||
+        (newPixels && FAILED(canvas.visual->SetContent(canvas.pixels.Get())))) {
+      // Reinitialize the entire surface on retry after a failed first draw.
+      if (newPixels) canvas.pixels.Reset();
+      continue;
+    }
+    changed.push_back({tracked.hwnd, &canvas, std::move(paint)});
+  }
+  for (auto it = canvases.begin(); it != canvases.end();) {
+    if (it->second.seenFrame == frameNo) {
+      ++it;
+    } else {
+      windows.Remove(it->first);
+      it = canvases.erase(it);
+    }
+  }
+  if (changed.empty() || deviceLost) return false;
+  const HRESULT hr = dcomp->Commit();
+  if (FAILED(hr)) {
+    Log("engine: canvas composition commit failed 0x%08lx", static_cast<unsigned long>(hr));
+    deviceLost = true;
+    return false;
+  }
+  for (auto& [host, canvas, paint] : changed) {
+    windows.Publish(host, canvas->hwnd, paint.bounds, paint.pileFrameWidth);
+    canvas->paint = std::move(paint);
+  }
+  if (shared) InterlockedAdd64(&shared->canvasUpdates, static_cast<int64_t>(changed.size()));
+  return true;
+}
+
+bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
   dc->BeginDraw();
@@ -1974,16 +2276,8 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       content = true;  // the opacity changes every frame
     }
   }
-  if (opts.harness) {
-    ReadDrawFrames(ft, previousDrag);
-    content = DrawHarness(ov) || content;
-  } else {
-    gfx::DecorFrame f;
-    f.time = ft.target;
-    f.reducedMotion = c.reducedMotion;
-    f.theme = &CurTheme();
-    f.night = c.settings.extras.dayNightTint ? c.night : 0.f;
-    f.dpiScale = ov.scale;
+  if (!opts.harness) {
+    const auto f = DecorFrame(ov.scale, ft.target);
     double now = ft.target;
     // Desktop level: trees and snowmen without a window.
     for (const auto& t : d.trees) {
@@ -2016,82 +2310,8 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
         content = true;
       }
     }
-    // Train hit box: snowmen standing on the rails get knocked flying. The
-    // check is geometric (core/knock.h) and runs before the drawing loop.
-    if (!actors.train().active && !knockedAt.empty()) knockedAt.clear();  // a new pass starts clean
-    if (c.settings.extras.train && c.settings.extras.trainKnocksSnowmen && actors.train().active) {
-      const TrainState& tr = actors.train();
-      TrainHitBox hb;
-      hb.frontX = tr.x;
-      hb.length = tr.length;
-      hb.dir = tr.dir;
-      hb.groundY = tr.groundY;
-      for (const auto& dr : snowmenDraw) {
-        if (knockedAt.find(dr.sm->id) != knockedAt.end()) continue;
-        if (!TrainHitsSnowman(hb, dr.base.x, dr.base.y)) continue;
-        knockedAt[dr.sm->id] = KnockRun{now, tr.dir, dr.sm->id};
-      }
-      KnockBalls(now, hb);  // snowballs on the rails fly too
-    }
-    auto drawSnowmenOn = [&](uint64_t surfaceId) {
-      for (const auto& dr : snowmenDraw) {
-        if (dr.surfaceId != surfaceId) continue;
-        const Vec2 pos = dr.base + DrawOffset(surfaceId);
-        auto kit = knockedAt.find(dr.sm->id);
-        bool flying = false;
-        double kt = 0;
-        if (kit != knockedAt.end()) {
-          kt = now - kit->second.t0;
-          flying = !KnockAt(kt, kit->second.dir, kit->second.seed).done;
-        }
-        SnowmanBox b = SnowmanBounds(pos, dr.height);
-        RectI box(static_cast<int>(b.left) - 40, static_cast<int>(b.top) - 40, static_cast<int>(b.right) + 40,
-                  static_cast<int>(b.bottom) + 20);
-        if (!box.intersects(ov.rect)) continue;
-        if (flying) {
-          // Real parts: three balls, stick arms, coal buttons, scarf, face with
-          // the carrot and the hat each fly on their own pose (core/knock.h)
-          // and keep their normal shapes and colours.
-          decorR.DrawSnowmanBroken(f, *dr.sm, D2D1::Point2F(pos.x, pos.y), dr.height, kt,
-                                   kit->second.dir, kit->second.seed);
-          content = true;
-          continue;
-        }
-        if (sprites.snowman)
-          DrawSprite(sprites.snowman.Get(), pos.x, pos.y, dr.height * easeOutCubic(dr.build), false,
-                     dr.wobble, 1.f);
-        else
-          decorR.DrawSnowman(f, *dr.sm, D2D1::Point2F(pos.x, pos.y), dr.height, dr.build, dr.wobble,
-                             c.decorateMode && c.hoverId == dr.sm->id);
-        content = true;
-      }
-    };
-    auto drawBall = [&](const Ball& b) {
-      Vec2 p = BallPos(b, true);
-      if (b.hitT0 >= 0 && b.squashT0 < 0) {
-        const KnockPose kp = KnockAt(ft.target - b.hitT0, b.hitDir, b.id);
-        if (!kp.done) p = p + Vec2(kp.dx, kp.dy);
-      }
-      const float x = p.x, y = p.y;
-      const float extent = b.radius * 1.5f;  // include the impact squash across monitor seams
-      if (x + extent <= ov.rect.left || x - extent >= ov.rect.right ||
-          y + extent <= ov.rect.top || y - extent >= ov.rect.bottom) return;
-      if (b.squashT0 >= 0) {
-        const BallSquash sq = BallSquashScale(static_cast<float>(ft.target - b.squashT0));
-        decorR.DrawSnowballSquash(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin, sq.sx, sq.sy);
-        content = true;
-      } else if (b.radius > 0.5f) {
-        decorR.DrawSnowball(f, D2D1::Point2F(p.x, p.y), b.radius, b.spin);
-        content = true;
-      }
-    };
-    // Balls belong to their host surface: drawn together with its pile, so any
-    // window above the host erases them in the z-order loop.
-    auto drawBallsOn = [&](uint64_t surfaceId) {
-      for (const auto& b : balls)
-        if (b.surface == surfaceId && !b.falling && !b.held) drawBall(b);
-    };
-    drawSnowmenOn(0);
+    for (const auto& dr : snowmenDraw)
+      if (!dr.surfaceId) content = DrawSnowman(dr, ov.rect, f) || content;
     // The taskbar's pile (and snowmen standing on the taskbar) belongs to the
     // desktop level: windows drawn below clear it where they are, so it never
     // covers the bottom rows of a maximised or low window (status bars, input
@@ -2102,66 +2322,29 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
         if (const Surface* s = world.surface(w.id)) {
           if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
         }
-        drawSnowmenOn(w.id);
-        drawBallsOn(w.id);
+        for (const auto& dr : snowmenDraw)
+          if (dr.surfaceId == w.id) content = DrawSnowman(dr, ov.rect, f) || content;
+        for (const auto& ball : balls)
+          if (BallCanvasHost(ball) == w.id) content = DrawBall(ball, ov.rect, f) || content;
       };
-      std::vector<RectI> holes;
-      for (const RectI& m : menuRects) {
-        RectI x = m.intersect(ov.rect);
-        if (x.width() > 0 && x.height() > 0) holes.push_back(x);
-      }
-      if (holes.empty()) {
+      if (menuRects.empty()) {
         drawTaskbar();
         continue;
       }
-      // An open tray/context menu must not wipe the whole taskbar drift: only
-      // the menu's own rectangle is clipped out, the snow stays everywhere else.
-      dc->SetTransform(D2D1::Matrix3x2F::Identity());
-      for (const RectI& m : holes) {
-        const RectI bands[4] = {RectI(ov.rect.left, ov.rect.top, ov.rect.right, m.top),
-                                RectI(ov.rect.left, m.bottom, ov.rect.right, ov.rect.bottom),
-                                RectI(ov.rect.left, m.top, m.left, m.bottom),
-                                RectI(m.right, m.top, ov.rect.right, m.bottom)};
-        for (const RectI& band : bands) {
-          const RectI b = band.intersect(ov.rect);
-          if (b.width() <= 0 || b.height() <= 0) continue;
-          dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(b.left), static_cast<float>(b.top),
-                                              static_cast<float>(b.right), static_cast<float>(b.bottom)),
-                                  D2D1_ANTIALIAS_MODE_ALIASED);
-          dc->SetTransform(base);
-          drawTaskbar();
-          dc->SetTransform(D2D1::Matrix3x2F::Identity());
-          dc->PopAxisAlignedClip();
-        }
+      const auto visible = SubtractCanvasOcclusion(ov.rect, menuRects);
+      for (const auto& band : visible) {
+        dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(band.left), static_cast<float>(band.top),
+                                          static_cast<float>(band.right), static_cast<float>(band.bottom)),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
+        drawTaskbar();
+        dc->PopAxisAlignedClip();
       }
-      dc->SetTransform(base);
     }
-    ReadDrawFrames(ft, previousDrag);
-    // Windows from the bottom of the z-order up: each window hides what is
-    // beneath it (that is how piles get clipped by windows in front).
-    for (size_t k = inputs.size(); k-- > 0;) {
-      const WindowInput& w = inputs[k];
+    for (const auto& w : inputs) {
+      if (!w.isTaskbar) continue;
       if (content && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
-      if (!w.isTaskbar) {
-        if (const Surface* s = world.surface(w.id)) {
-          if (s->active && DrawPile(*s, w.rect, ov.rect, base)) content = true;
-        }
-        drawSnowmenOn(w.id);
-        drawBallsOn(w.id);
-      }
-      }
-    // Sparkles: small four-point glints fading in and out on pile tops.
-    for (const auto& sp : world.sparkles()) {
-      const float x = sp.x, y = sp.y;
-      if (!ov.rect.containsF(x, y)) continue;
-      float u = static_cast<float>((now - sp.t0) / sp.dur);
-      if (u < 0 || u > 1) continue;
-      float a = std::sin(u * kPi);
-      float s = sp.size * (0.6f + 0.4f * a);
-      ID2D1SolidColorBrush* br = brush(CurTheme().sparkle, 0.9f * a);
-      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s * 0.18f, s), br);
-      dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), s, s * 0.18f), br);
-      content = true;
+      for (const auto& sp : world.sparkles())
+        if (sp.surface == w.id) content = DrawSparkle(sp, ov.rect, now) || content;
     }
     if (DrawParticles(ov)) content = true;
     int idx = static_cast<int>(&ov - overlays.data());
@@ -2207,7 +2390,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       content = true;
     }
     for (const auto& b : balls)
-      if (b.falling || b.held) drawBall(b);
+      if (!BallCanvasHost(b)) content = DrawBall(b, ov.rect, f) || content;
     for (const auto& d : ballDebris) {
       if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
       const D2D1_POINT_2F c = D2D1::Point2F(d.x, d.y);
@@ -2225,19 +2408,9 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, FrameTiming& ft, HWND previousDrag
       }
       content = true;
     }
-    // Shared 2D occlusion pass: flakes, guests, airborne balls and chunks are
-    // already drawn; every window clears its exact DWM body and redraws its own
-    // pile/snowmen/balls on top. Higher windows therefore erase lower piles.
-    for (size_t k = inputs.size(); k-- > 0;) {
-      const WindowInput& w = inputs[k];
-      if (w.isTaskbar || !w.rect.intersects(ov.rect)) continue;
-      ClearWindowRect(w.rect, w.cornerRadius);
-      if (const Surface* s = world.surface(w.id)) {
-        if (s->active && DrawPile(*s, w.rect, ov.rect, base)) content = true;
-      }
-      drawSnowmenOn(w.id);
-      drawBallsOn(w.id);
-    }
+    // Desktop-level content is painted behind the measured visible window bodies.
+    for (const auto& w : inputs)
+      if (!w.isTaskbar && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
@@ -2372,12 +2545,18 @@ void Engine::Impl::ScanPopupMenus(double now) {
       reinterpret_cast<LPARAM>(&ctx));
 }
 
-bool Engine::Impl::PopupMenuCovers(const RectI& r) const {
-  for (const RectI& m : menuRects) {
-    if (m.intersects(r)) return true;
+namespace {
+
+bool IsAbove(HWND candidate, HWND lower) {
+  // The z-order can change during the walk, so bound the number of HWND reads.
+  for (int i = 0; lower && i < 2048; ++i) {
+    lower = GetWindow(lower, GW_HWNDPREV);
+    if (lower == candidate) return true;
   }
   return false;
 }
+
+}  // namespace
 
 void Engine::Impl::PublishSnowballHits() {
   if (opts.harness || c.decorateMode || c.paused || !c.settings.extras.snowballs) {
@@ -2385,34 +2564,102 @@ void Engine::Impl::PublishSnowballHits() {
     return;
   }
   auto hits = std::make_shared<SnowballHitSnapshot>();
+  hits->visibleMonitors = visibleCanvasMonitors;
   for (const Surface* s : world.drawOrder()) {
-    if (s->isTaskbar) hits->taskbars.push_back(s->rect);
-    if (s->pile.peak() >= 2.f) {
-      const Vec2 offset = DrawOffset(s->id);
-      const RectI drawn = s->rect.offset(static_cast<int>(offset.x), static_cast<int>(offset.y));
-      hits->edges.push_back({drawn, s->pile.width(), s->pile.step(), s->pile.heights()});
-    }
+    if (!s->isTaskbar) continue;
+    hits->taskbars.push_back(s->rect);
+    if (s->pile.peak() >= 2.f)
+      hits->edges.push_back({s->rect, s->pile.width(), s->pile.step(), s->pile.heights()});
   }
-  hits->balls = SnowballSpheres(true);
+  for (const auto& b : balls) {
+    const uint64_t host = BallCanvasHost(b);
+    const auto* support = world.surface(host);
+    if (!host || (support && support->isTaskbar))
+      hits->balls.push_back({b.id, DrawBallPosition(b, world.now()), b.radius, host});
+  }
+  for (const auto& w : inputs) {
+    const auto host = reinterpret_cast<HWND>(static_cast<uintptr_t>(w.id));
+    const auto canvas = canvases.find(host);
+    if (canvas == canvases.end() || !canvas->second.hwnd || canvas->second.paint.bounds.empty()) continue;
+    const auto& paint = canvas->second.paint;
+    SnowballHitSnapshot::Local local{};
+    local.canvas = canvas->second.hwnd;
+    local.host = w.id;
+    local.bounds = paint.bounds;
+    const auto geometry = pileGeoms.find(w.id);
+    if (geometry != pileGeoms.end() && paint.pileBuiltAt == geometry->second.builtAt && paint.pileWidth > 0) {
+      const auto& g = geometry->second;
+      local.pileWidth = std::min(paint.pileWidth, static_cast<float>(w.rect.width()));
+      local.cornerRadius = g.radius;
+      local.step = g.paintedStep * paint.pileWidth / g.width;
+      local.heights = g.paintedHeights;
+    }
+    for (const auto& object : paint.objects)
+      if (object.kind == CanvasObject::Kind::Ball)
+        local.balls.push_back({object.id, object.local, object.size, w.id});
+    if (!local.heights.empty() || !local.balls.empty()) hits->local.push_back(std::move(local));
+  }
   snowballHits.store(std::move(hits));
 }
 
 bool Engine::Impl::CanCaptureSnowballPress(POINT pt, SnowballClick& click) const {
   const auto hits = snowballHits.load();
-  if (!hits) return false;
+  if (!hits || std::none_of(hits->visibleMonitors.begin(), hits->visibleMonitors.end(),
+                           [&](const RectI& r) { return r.contains(pt.x, pt.y); })) return false;
 
   const Vec2 point(static_cast<float>(pt.x), static_cast<float>(pt.y));
+  const HWND underlying = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+  auto desktopCovered = [&](uint64_t support) {
+    if (ForeignPopupAt(pt, support)) return true;
+    if (!underlying) return false;
+    const std::string cls = WindowClass(underlying);
+    if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return false;
+    const auto rect = ReadExtendedFrame(underlying);
+    return rect && rect->contains(pt.x, pt.y);
+  };
   if (const auto* ball = SnowballAt(hits->balls, point)) {
-    if (ForeignPopupAt(pt, ball->support)) return false;
-    click.ball = ball->id;
-    click.centerX = ball->center.x;
-    return true;
+    if (!desktopCovered(ball->support)) {
+      click.ball = ball->id;
+      click.centerX = ball->center.x;
+      return true;
+    }
   }
+
+  HWND chosen = nullptr;
+  for (const auto& entry : hits->local) {
+    // Layered canvas HWNDs pass native input through. Mirror the painted snow's
+    // coordinates using the native position, which may have moved this instant.
+    const HWND host = reinterpret_cast<HWND>(static_cast<uintptr_t>(entry.host));
+    if (GetPropW(entry.canvas, kCanvasHostProperty) != host || !IsWindowVisible(entry.canvas)) continue;
+    const auto native = ReadWindowRect(entry.canvas);
+    if (!native || native->width() != entry.bounds.width() || native->height() != entry.bounds.height() ||
+        !native->contains(pt.x, pt.y)) continue;
+    const Vec2 local(static_cast<float>(pt.x - native->left + entry.bounds.left),
+                     static_cast<float>(pt.y - native->top + entry.bounds.top));
+    const auto frame = ReadExtendedFrame(host);
+    if (!frame || frame->contains(pt.x, pt.y)) continue;
+    const SnowballSphere* ball = nullptr;
+    for (auto it = entry.balls.rbegin(); it != entry.balls.rend(); ++it) {
+      if ((local - it->center).length() > it->radius) continue;
+      ball = &*it;
+      break;
+    }
+    if (!ball && (pt.x < frame->left || pt.x >= frame->right ||
+                  !CanvasPileHit(local, entry.pileWidth, entry.cornerRadius, entry.step, entry.heights))) continue;
+    if ((underlying && IsAbove(underlying, entry.canvas)) || (chosen && !IsAbove(entry.canvas, chosen))) continue;
+    chosen = entry.canvas;
+    click.host = entry.host;
+    click.local = local;
+    click.ball = ball ? ball->id : 0;
+    click.centerX = ball ? ball->center.x : 0.f;
+  }
+  if (chosen) return true;
+
   for (const RectI& taskbar : hits->taskbars)
     if (SnowballTaskbarBodyHit(taskbar, pt.x, pt.y)) return false;
   for (const auto& edge : hits->edges) {
     if (SnowballSurfaceHit(edge.rect, point.x, point.y, edge.width, edge.step, edge.heights))
-      return !ForeignPopupAt(pt);
+      return !desktopCovered(0);
   }
   return false;
 }
@@ -2425,50 +2672,46 @@ void Engine::Impl::ForwardRejectedSnowballClick(UINT msg, POINT pt) {
   if (msg == WM_LBUTTONUP) rejectedClickTarget = nullptr;
 }
 
-bool Engine::Impl::SnowballSurfaceAt(POINT pt, const Surface*& out, float& localX) const {
-  // The draw order runs bottom to top. The last match is the visible edge.
-  out = nullptr;
-  for (const Surface* s : world.drawOrder()) {
-    if (SnowballSurfaceHit(s->rect, static_cast<float>(pt.x), static_cast<float>(pt.y),
-                           s->pile.width(), s->pile.step(), s->pile.heights())) {
-      out = s;
-      localX = static_cast<float>(pt.x - s->rect.left);
-    }
-  }
-  return out != nullptr;
+Engine::Impl::Ball* Engine::Impl::FindBall(uint32_t id) {
+  return const_cast<Ball*>(std::as_const(*this).FindBall(id));
 }
 
-Engine::Impl::Ball* Engine::Impl::FindBall(uint32_t id) {
+const Engine::Impl::Ball* Engine::Impl::FindBall(uint32_t id) const {
   for (auto& b : balls)
     if (b.id == id) return &b;
   return nullptr;
 }
 
-Vec2 Engine::Impl::BallPos(const Ball& b, bool displayed) const {
-  if ((b.falling || b.held) && !b.atopOf) return Vec2(b.flightX, b.y);
-  const Surface* s = world.surface(b.surface);
-  if (!s) return Vec2(b.flightX, b.y);
-  const float lx = std::clamp(b.localX, 0.f, s->pile.width());
+uint64_t Engine::Impl::BallCanvasHost(const Ball& b) const {
   if (b.atopOf) {
-    if (const Ball* p = const_cast<Impl*>(this)->FindBall(b.atopOf)) {
-      const Vec2 pp = BallPos(*p, displayed);
-      return Vec2(pp.x, pp.y - p->radius * 0.92f - b.radius * 0.92f);
-    }
+    if (const Ball* parent = FindBall(b.atopOf)) return BallCanvasHost(*parent);
   }
-  const float y = b.squashT0 >= 0 ? static_cast<float>(s->rect.top) - b.radius * 0.45f
-                                : BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius) + b.sinkOffset;
-  const Vec2 pos(static_cast<float>(s->rect.left) + lx, y);
-  return displayed ? pos + DrawOffset(s->id) : pos;
+  return b.held || b.falling ? 0 : b.surface;
 }
 
-std::vector<SnowballSphere> Engine::Impl::SnowballSpheres(bool displayed) const {
-  std::vector<SnowballSphere> hits;
-  hits.reserve(balls.size());
-  for (const auto& b : balls) {
-    // Any ball can be grabbed again: resting, stacked, held or falling.
-    hits.push_back({b.id, BallPos(b, displayed), b.radius, b.surface});
+Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) const {
+  if (b.atopOf) {
+    if (const Ball* parent = FindBall(b.atopOf)) {
+      const Vec2 p = RestingBallOffset(*parent, surface);
+      return Vec2(p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f);
+    }
   }
-  return hits;
+  const float y = b.squashT0 >= 0 ? -b.radius * 0.45f : -b.radius + b.sinkOffset;
+  return {std::clamp(b.localX, 0.f, surface.pile.width()), y};
+}
+
+Vec2 Engine::Impl::BallPos(const Ball& b) const {
+  if (b.atopOf) {
+    if (const Ball* parent = FindBall(b.atopOf)) {
+      const Vec2 p = BallPos(*parent);
+      return {p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f};
+    }
+  }
+  if ((b.falling || b.held) && !b.atopOf) return {b.flightX, b.y};
+  const Surface* surface = world.surface(b.surface);
+  if (!surface) return {b.flightX, b.y};
+  return RestingBallOffset(b, *surface) + Vec2(static_cast<float>(surface->rect.left),
+                                              static_cast<float>(surface->rect.top));
 }
 
 bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float pointerY) {
@@ -2515,27 +2758,37 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
     if (!pt) return false;
     pressPoint = *pt;
     previousPointerX = static_cast<float>(pt->x);
-    const auto spheres = click.ball ? std::vector<SnowballSphere>{} : SnowballSpheres();
-    const auto* hit = SnowballAt(spheres, Vec2(static_cast<float>(pt->x), static_cast<float>(pt->y)));
-    if (click.ball || hit) {
-      Ball* picked = FindBall(click.ball ? click.ball : hit->id);
-      if (!picked || ForeignPopupAt(*pt, picked->surface)) return false;
-      const float centerX = click.ball ? click.centerX : hit->center.x;
+    const Surface* host = click.host ? world.surface(click.host) : nullptr;
+    if (click.host && (!host || !host->active)) return false;
+    if (click.ball) {
+      Ball* picked = FindBall(click.ball);
+      if (!picked || (!host && ForeignPopupAt(*pt, picked->surface))) return false;
+      const float centerX = host ? static_cast<float>(pt->x) + click.centerX - click.local.x : click.centerX;
+      const float pointerY = host ? host->rect.top + click.local.y : static_cast<float>(pt->y);
       if (TowerRoot(picked)) {
         towerPressId = picked->id;
         towerPressCenterX = centerX;
         sculpting = true;
         return true;
       }
-      return GrabSnowball(*picked, static_cast<float>(pt->x), centerX, static_cast<float>(pt->y));
+      return GrabSnowball(*picked, static_cast<float>(pt->x), centerX, pointerY);
     }
 
-    if (ForeignPopupAt(*pt)) return false;
-    for (const Surface* s : world.drawOrder())
-      if (s->isTaskbar && SnowballTaskbarBodyHit(s->rect, pt->x, pt->y)) return false;
-    const Surface* s = nullptr;
-    float lx = 0.f;
-    if (!SnowballSurfaceAt(*pt, s, lx)) return false;
+    const Surface* s = host;
+    float lx = click.local.x;
+    if (!s) {
+      if (ForeignPopupAt(*pt)) return false;
+      for (const Surface* candidate : world.drawOrder()) {
+        if (!candidate->isTaskbar) continue;
+        if (SnowballTaskbarBodyHit(candidate->rect, pt->x, pt->y)) return false;
+        if (SnowballSurfaceHit(candidate->rect, static_cast<float>(pt->x), static_cast<float>(pt->y),
+                               candidate->pile.width(), candidate->pile.step(), candidate->pile.heights())) {
+          s = candidate;
+          lx = static_cast<float>(pt->x - s->rect.left);
+        }
+      }
+    }
+    if (!s) return false;
     Ball b;
     b.id = nextBallId++;
     b.surface = s->id;
@@ -2948,6 +3201,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
           const float hostTop = hp.y - host.radius;
           if (prevBottom <= hostTop && currBottom >= hostTop) {
             b.atopOf = host.id;
+            b.surface = host.surface;
             b.localX = host.localX;
             b.tierIndex = ++host.stack;
             b.flightX = hp.x;
@@ -3051,10 +3305,9 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
 
 bool Engine::Impl::Frame(FrameTiming ft) {
   ++frameNo;
-  drawOffsets.clear();
   drawTrace.clear();
-  const HWND previousDrag = moveCand_;
   snap = tracker ? tracker->Snapshot() : nullptr;
+  if (tracker && !snap) return false;
   {
     std::lock_guard<std::mutex> lock(clickMutex);
     frameClicks.swap(clicks);
@@ -3065,8 +3318,6 @@ bool Engine::Impl::Frame(FrameTiming ft) {
     for (HWND h : destroyedTmp) {
       world.windowDestroyed(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(h)));
       motion.erase(h);
-      drawMotion.erase(h);
-      lastPrediction.erase(h);
       measuredRects.erase(h);
       if (h == moveCand_) {
         moveCand_ = nullptr;
@@ -3099,34 +3350,34 @@ bool Engine::Impl::Frame(FrameTiming ft) {
   UpdateSnowball(ft.target, simDt, cursorOk ? std::optional<POINT>(cp) : std::nullopt);
   UpdateVisualHeights(simDt);
   UpdateDecor(ft.target);
+  UpdateKnocks(ft.target);
   ScanPopupMenus(ft.target);
   prevSimTime = ft.target;
 
-  bool presented = false;
+  const bool canvasPainted = RenderCanvases(ft);
+  bool monitorPresented = false;
   for (auto& ov : overlays) {
     if (!ov.shown || deviceLost) continue;
     if (ov.stalledSince > 0) {
       ++stats.stalledSkips;
       continue;
     }
-    bool did = RenderOverlay(ov, ft, previousDrag);
+    bool did = RenderOverlay(ov, ft);
     if (did) {
       ++ov.pending;
       ++stats.presents;
       if (shared) InterlockedIncrement64(&shared->presents);
     }
-    presented = did || presented;
+    monitorPresented = did || monitorPresented;
   }
+  const bool presented = monitorPresented || canvasPainted;
   const double submitted = Now();
-  if (presented && ft.lateStart > 0) {
-    const double cost = submitted - ft.sample - ft.lateWait;
-    frameCosts.record(cost, submitted - ft.lateStart);
-  }
+  if (presented) frameCosts.record(submitted - ft.sample, submitted - ft.sample);
   if (!opts.harness) {
     std::lock_guard<std::mutex> lock(mu);
     layout = layoutLocal;
   }
-  if (frameTrace)
+  if (frameTrace && monitorPresented)
     std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);
   for (const auto& row : drawTrace) {
     std::fprintf(telemetry, "%llu,%.4f,%.4f,%s,%.3f,%p,%d,%d,%d,%d,%.1f,%.1f,%.3f\n",
@@ -3135,8 +3386,8 @@ bool Engine::Impl::Frame(FrameTiming ft) {
                  row.measured.left, row.measured.top, row.drawn.left, row.drawn.top, row.velocity.x, row.velocity.y,
                  lastCostMs);
   }
-  lastCostMs = (submitted - ft.sample - ft.lateWait) * 1000.0;
-  if (presented) PublishSnowballHits();
+  lastCostMs = (submitted - ft.sample) * 1000.0;
+  PublishSnowballHits();
   ++stats.frames;
   bool movingNow = !hot.empty() || opts.harness || moveCand_ != nullptr;
   if (movingNow) {
@@ -3154,7 +3405,11 @@ bool Engine::Impl::Frame(FrameTiming ft) {
     fpsFrames = 0;
     fpsWindowStart = ft.sample;
   }
-  if (presented && !readySignaled && readyEvent) {
+  const bool probeVisible = readyEvent && !readySignaled &&
+      std::any_of(canvases.begin(), canvases.end(), [](const auto& entry) {
+        return entry.second.hwnd && IsWindowVisible(entry.second.hwnd);
+      });
+  if (probeVisible) {
     SetEvent(readyEvent);
     readySignaled = true;
   }
@@ -3243,7 +3498,6 @@ void Engine::Impl::Run() {
       prevSimTime = 0;
       lastFrameSample = 0;
       if (moveCand_) motion.erase(moveCand_);
-      drawMotion.clear();
       windowResizing_ = false;
       continue;
     }

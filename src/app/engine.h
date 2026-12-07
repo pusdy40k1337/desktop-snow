@@ -28,8 +28,6 @@ struct LaunchOptions {
   bool trainNow = false;      // --train-now: send the gift train once, ~2 s after start
   int quitAfter = 0;          // --quit-after <s>: exit after this many seconds (0 = never)
   std::string syncOverride;   // "latch" | "vsync" | ""
-  int predictOverride = -1;   // -1 = settings, 0 off, 1 on
-  std::string predictorOverride;  // "linear" | "stepped" | ""
   float latchMarginOverride = -1;  // ms, -1 = settings
 };
 

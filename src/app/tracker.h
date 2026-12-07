@@ -1,6 +1,7 @@
 // Event-driven top-level window tracker (SetWinEventHook on a dedicated thread).
 #pragma once
 #include "platform.h"
+#include "platform_canvas.h"
 
 #include "../core/resize.h"
 
@@ -45,20 +46,19 @@ class WindowTracker {
  public:
   WindowTracker() = default;
   ~WindowTracker() { Stop(); }
-  bool Start(HWND notify);
+  bool Start(HWND notify, bool measurementMode);
   void Stop();
   std::shared_ptr<const TrackerSnapshot> Snapshot() const;
   // Windows that moved recently (or are being dragged): re-read every frame.
   void HotWindows(double now, std::vector<HotWindow>& out) const;
   void TakeDestroyed(std::vector<HWND>& out);
   void RequestRescan();
+  CanvasWindows& Canvases() { return canvases_; }
   // While a window is really being resized the tracker does no EnumWindows pass
   // at all: it would only compete with Explorer's own DWM work.
   void SetResizing(bool on) { resizing_.store(on); }
-  // Evaluates eligibility and geometry of one window (also used per frame for hot windows).
-  static bool Describe(HWND hwnd, TrackedWindow& out, bool withText);
-
  private:
+  bool Describe(HWND hwnd, TrackedWindow& out) const;
   static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD);
   void ThreadMain();
   void Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime);
@@ -72,6 +72,8 @@ class WindowTracker {
   HANDLE stopEvent_ = nullptr;
   std::atomic<bool> running_{false};
   std::atomic<bool> resizing_{false};
+  CanvasWindows canvases_;
+  bool measurementMode_ = false;
 
   mutable std::mutex mu_;
   std::shared_ptr<const TrackerSnapshot> snap_;

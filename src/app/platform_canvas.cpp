@@ -1,0 +1,295 @@
+#include "platform_canvas.h"
+
+#include <wingdi.h>
+#include <winuser.h>
+
+#include "../core/window_canvas.h"
+
+namespace snow::win {
+namespace {
+
+constexpr UINT kPositionFlags = SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING | SWP_DEFERERASE;
+
+LRESULT CALLBACK CanvasProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+  switch (msg) {
+    case WM_NCHITTEST: return HTTRANSPARENT;
+    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_ERASEBKGND: return 1;
+    case WM_DPICHANGED:
+    case WM_CLOSE: return 0;
+    case WM_NCDESTROY: RemovePropW(hwnd, kCanvasHostProperty); break;
+    default: break;
+  }
+  return DefWindowProcW(hwnd, msg, w, l);
+}
+
+bool Topmost(HWND hwnd) {
+  return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+}
+
+}  // namespace
+
+void CanvasWindows::Start() {
+  WNDCLASSW cls{};
+  cls.lpfnWndProc = CanvasProc;
+  cls.hInstance = GetModuleHandleW(nullptr);
+  cls.lpszClassName = kCanvasClass;
+  RegisterClassW(&cls);
+  MSG msg;
+  PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE);
+  std::lock_guard lock(mutex_);
+  threadId_ = GetCurrentThreadId();
+  WakeLocked();
+}
+
+void CanvasWindows::Stop() {
+  {
+    std::lock_guard lock(mutex_);
+    threadId_ = 0;
+    queued_ = false;
+    requests_.clear();
+  }
+  for (const auto& entry : native_) DestroyWindow(entry.second.hwnd);
+  native_.clear();
+}
+
+void CanvasWindows::WakeLocked() {
+  if (!queued_ && threadId_) queued_ = PostThreadMessageW(threadId_, kSyncCanvasWindows, 0, 0) != FALSE;
+}
+
+HWND CanvasWindows::Request(HWND host, DWORD pid) {
+  std::lock_guard lock(mutex_);
+  auto [it, inserted] = requests_.try_emplace(host, RequestState{pid, nullptr, {}, 0});
+  if (!inserted && it->second.pid != pid) {
+    it->second = RequestState{pid, nullptr, {}, 0};
+    inserted = true;
+  }
+  if (inserted || !it->second.canvas) WakeLocked();
+  return it->second.canvas;
+}
+
+void CanvasWindows::Publish(HWND host, HWND canvas, RectI localBounds, int pileFrameWidth) {
+  std::lock_guard lock(mutex_);
+  auto it = requests_.find(host);
+  if (it == requests_.end() || it->second.canvas != canvas) return;
+  if (it->second.localBounds == localBounds && it->second.pileFrameWidth == pileFrameWidth) return;
+  it->second.localBounds = localBounds;
+  it->second.pileFrameWidth = pileFrameWidth;
+  WakeLocked();
+}
+
+void CanvasWindows::Remove(HWND host) {
+  std::lock_guard lock(mutex_);
+  if (requests_.erase(host)) WakeLocked();
+}
+
+void CanvasWindows::Clear() {
+  std::lock_guard lock(mutex_);
+  requests_.clear();
+  WakeLocked();
+}
+
+void CanvasWindows::SetVisibleMonitors(const std::vector<RectI>& monitors) {
+  std::lock_guard lock(mutex_);
+  if (requestedMonitors_ == monitors) return;
+  requestedMonitors_ = monitors;
+  WakeLocked();
+}
+
+bool CanvasWindows::HostAlive(HWND host, DWORD pid) const {
+  DWORD current = 0;
+  return GetWindowThreadProcessId(host, &current) && current == pid &&
+         IsWindowVisible(host) && !IsIconic(host) && !IsCloaked(host);
+}
+
+void CanvasWindows::Place(HWND host, NativeCanvas& canvas) {
+  const HWND above = GetWindow(host, GW_HWNDPREV);
+  const bool adjacent = above == canvas.hwnd;
+  const HWND predecessor = adjacent ? GetWindow(canvas.hwnd, GW_HWNDPREV) : above;
+  const bool canvasTopmost = Topmost(canvas.hwnd), hostTopmost = Topmost(host);
+  const auto order = PlaceCanvas(adjacent, canvasTopmost, hostTopmost,
+                                 predecessor != nullptr, predecessor && Topmost(predecessor));
+  HWND insert = nullptr;
+  switch (order) {
+    case CanvasZOrder::Keep: return;
+    case CanvasZOrder::AfterPredecessor:
+      if (hostTopmost && !canvasTopmost)
+        SetWindowPos(canvas.hwnd, HWND_TOPMOST, 0, 0, 0, 0, kPositionFlags | SWP_NOMOVE | SWP_NOSIZE);
+      insert = predecessor;
+      break;
+    case CanvasZOrder::Topmost: insert = HWND_TOPMOST; break;
+    case CanvasZOrder::TopOfNormalBand: insert = canvasTopmost ? HWND_NOTOPMOST : HWND_TOP; break;
+  }
+  SetWindowPos(canvas.hwnd, insert, 0, 0, 0, 0, kPositionFlags | SWP_NOMOVE | SWP_NOSIZE);
+}
+
+void CanvasWindows::UpdateClip(NativeCanvas& canvas) {
+  if (canvas.bounds.empty()) return;
+  // Keep the last painted drift inside an edge that shrank before the next
+  // render. Decorations may extend beyond the roof, so their canvas keeps its shape.
+  const RectI content = ClipCanvasToShrunkFrame(canvas.bounds, canvas.frame, canvas.pileFrameWidth);
+  if (visibleMonitors_.size() == 1 && visibleMonitors_[0].intersect(canvas.bounds) == canvas.bounds &&
+      content == canvas.bounds && canvas.clip.empty() && canvas.shown) return;
+  std::vector<RectI> clip;
+  for (const RectI& monitor : visibleMonitors_) {
+    const RectI part = content.intersect(monitor);
+    if (!part.empty()) clip.push_back(CanvasLocalBounds(canvas.bounds, part));
+  }
+  if (clip.empty()) {
+    if (canvas.shown) ShowWindow(canvas.hwnd, SW_HIDE);
+    canvas.shown = false;
+    return;
+  }
+  const bool full = clip.size() == 1 && clip[0] == RectI(0, 0, canvas.bounds.width(), canvas.bounds.height());
+  if (full) clip.clear();
+  if (clip != canvas.clip) {
+    HRGN region = nullptr;
+    for (const RectI& part : clip) {
+      HRGN piece = CreateRectRgn(part.left, part.top, part.right, part.bottom);
+      if (!region) region = piece;
+      else if (piece) {
+        CombineRgn(region, region, piece, RGN_OR);
+        DeleteObject(piece);
+      }
+    }
+    if ((!clip.empty() && !region) || !SetWindowRgn(canvas.hwnd, region, TRUE)) {
+      if (region) DeleteObject(region);
+      if (canvas.shown) ShowWindow(canvas.hwnd, SW_HIDE);
+      canvas.shown = false;
+      return;
+    }
+    canvas.clip = std::move(clip);
+  }
+  if (!canvas.shown) {
+    canvas.shown = SetWindowPos(canvas.hwnd, nullptr, 0, 0, 0, 0,
+                                kPositionFlags | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW) != FALSE;
+  }
+}
+
+void CanvasWindows::UpdatePosition(NativeCanvas& canvas, RectI frame, RectI localBounds) {
+  if (localBounds.empty()) return;
+  if (frame.empty()) frame = canvas.frame;
+  if (frame.empty()) return;
+  const bool sameLayout = localBounds == canvas.localBounds;
+  const RectI bounds = sameLayout ? TranslateCanvas(canvas.bounds, canvas.frame, frame)
+                                  : CanvasScreenBounds(frame, localBounds);
+  if (bounds != canvas.bounds) {
+    UINT flags = kPositionFlags | SWP_NOZORDER;
+    if (sameLayout || (bounds.width() == canvas.bounds.width() && bounds.height() == canvas.bounds.height()))
+      flags |= SWP_NOSIZE;
+    if (!SetWindowPos(canvas.hwnd, nullptr, bounds.left, bounds.top, bounds.width(), bounds.height(), flags)) return;
+    canvas.bounds = bounds;
+  }
+  canvas.localBounds = localBounds;
+  canvas.frame = frame;
+  UpdateClip(canvas);
+}
+
+void CanvasWindows::Sync() {
+  std::unordered_map<HWND, RequestState> requests;
+  {
+    std::lock_guard lock(mutex_);
+    queued_ = false;
+    requests = requests_;
+    visibleMonitors_ = requestedMonitors_;
+  }
+  for (auto it = native_.begin(); it != native_.end();) {
+    auto req = requests.find(it->first);
+    if (req != requests.end() && req->second.canvas == it->second.hwnd) {
+      ++it;
+    } else {
+      DestroyWindow(it->second.hwnd);
+      it = native_.erase(it);
+    }
+  }
+  for (const auto& [host, req] : requests) {
+    if (!HostAlive(host, req.pid)) {
+      HostHidden(host);
+      continue;
+    }
+    auto it = native_.find(host);
+    if (it == native_.end()) {
+      constexpr DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+                           WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+      HWND hwnd = CreateWindowExW(ex, kCanvasClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                                  GetModuleHandleW(nullptr), nullptr);
+      if (!hwnd) continue;
+      SetPropW(hwnd, kCanvasHostProperty, host);
+      if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)) {
+        DestroyWindow(hwnd);
+        continue;
+      }
+      {
+        std::lock_guard lock(mutex_);
+        auto current = requests_.find(host);
+        if (current != requests_.end() && current->second.pid == req.pid && !current->second.canvas) {
+          current->second.canvas = hwnd;
+          auto& canvas = native_[host];
+          canvas.hwnd = hwnd;
+          canvas.pid = req.pid;
+          continue;
+        }
+      }
+      DestroyWindow(hwnd);
+      continue;
+    }
+    auto& canvas = it->second;
+    Place(host, canvas);
+    canvas.pileFrameWidth = req.pileFrameWidth;
+    canvas.layoutPending = canvas.localBounds != req.localBounds;
+    if (canvas.localBounds == req.localBounds) {
+      UpdateClip(canvas);
+      continue;
+    }
+    const auto frame = ReadExtendedFrame(host);
+    if (frame) {
+      UpdatePosition(canvas, *frame, req.localBounds);
+      canvas.layoutPending = canvas.localBounds != req.localBounds;
+    }
+  }
+}
+
+void CanvasWindows::LocationChanged(HWND host) {
+  auto it = native_.find(host);
+  if (it == native_.end()) return;
+  auto& canvas = it->second;
+  if (!IsWindowVisible(host) || IsIconic(host)) {
+    HostHidden(host);
+    return;
+  }
+  if (const auto visibleFrame = ReadExtendedFrame(host)) {
+    UpdatePosition(canvas, *visibleFrame, canvas.localBounds);
+    if (canvas.layoutPending) {
+      std::lock_guard lock(mutex_);
+      WakeLocked();
+    }
+  }
+  Place(host, canvas);
+}
+
+void CanvasWindows::HostHidden(HWND host) {
+  {
+    std::lock_guard lock(mutex_);
+    requests_.erase(host);
+  }
+  auto it = native_.find(host);
+  if (it == native_.end()) return;
+  DestroyWindow(it->second.hwnd);
+  native_.erase(it);
+}
+
+void CanvasWindows::RepairOrder() {
+  for (auto& [host, canvas] : native_)
+    if (IsWindow(host)) Place(host, canvas);
+}
+
+void CanvasWindows::Refresh() {
+  for (auto it = native_.begin(); it != native_.end();) {
+    const HWND host = it->first;
+    const auto& canvas = (it++)->second;
+    if (!HostAlive(host, canvas.pid)) HostHidden(host);
+    else LocationChanged(host);
+  }
+}
+
+}  // namespace snow::win

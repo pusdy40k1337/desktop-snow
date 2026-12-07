@@ -19,11 +19,4 @@ bool FrameSizeChanged(RectI previous, RectI current) {
   return previous.width() != current.width() || previous.height() != current.height();
 }
 
-std::optional<RectI> RereadFrameTranslation(RectI simulated, std::optional<RectI> raw, ShadowInset inset) {
-  if (!raw) return std::nullopt;
-  const RectI visible = ApplyShadowInset(*raw, inset);
-  if (visible.empty() || FrameSizeChanged(simulated, visible)) return std::nullopt;
-  return visible;
-}
-
 }  // namespace snow

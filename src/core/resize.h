@@ -70,9 +70,8 @@ inline bool HoldUsesHookFlag(bool hookDown) { return hookDown; }
 
 
 
-// While a window is inside a move/resize loop the engine must not touch DWM:
-// GetWindowRect + cached inset is the only source for the active window, cached
-// frames for the rest.
+// Avoid a full enumeration and DWM scan while an interactive move/resize
+// is already producing fresh bounds for the active window.
 inline bool DwmReadAllowed(bool inMoveResizeLoop) { return !inMoveResizeLoop; }
 
 }  // namespace snow
