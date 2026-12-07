@@ -83,6 +83,7 @@ class WindowTracker {
 
   // tracker-thread only
   bool dirtyStructure_ = true;
+  bool dirtyOrder_ = false;
   double lastRebuild_ = 0, lastFull_ = 0;
   double lastFsPost_ = 0;
   std::atomic<bool> rescan_{false};

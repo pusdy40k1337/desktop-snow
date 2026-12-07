@@ -16,7 +16,7 @@ RectI UnionCanvasBounds(RectI a, RectI b);
 RectI CanvasObjectBounds(float x, float y, float halfWidth, float above, float below);
 std::vector<RectI> SubtractCanvasOcclusion(RectI bounds, std::span<const RectI> occluders);
 
-enum class CanvasZOrder { Keep, AfterPredecessor, Topmost, TopOfNormalBand };
+enum class CanvasZOrder { Keep, Promote, Demote, AfterPredecessor, TopOfBand };
 CanvasZOrder PlaceCanvas(bool adjacent, bool canvasTopmost, bool hostTopmost,
                          bool hasPredecessor, bool predecessorTopmost);
 

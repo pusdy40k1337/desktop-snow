@@ -2488,15 +2488,36 @@ bool RunIntegration(const Options& opt) {
   resizeStep(0);
   const bool returned = WaitForIntegrationProbe([&] { return placedAtSize(0); });
 
+  auto isTopmost = [](HWND hwnd) {
+    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  };
   auto ordered = [&](bool topmost) {
     const HWND canvas = FindWindowSnow(wnd);
     return canvas && GetWindow(wnd, GW_HWNDPREV) == canvas &&
-           ((GetWindowLongPtrW(canvas, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) == topmost;
+           isTopmost(wnd) == topmost && isTopmost(canvas) == topmost;
   };
-  SetWindowPos(wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  const bool topmostOrder = WaitForIntegrationProbe([&] { return ordered(true); });
-  SetWindowPos(wnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-  const bool normalOrder = WaitForIntegrationProbe([&] { return ordered(false); });
+  auto band = [&](HWND hwnd) { return !hwnd ? "missing" : isTopmost(hwnd) ? "topmost" : "normal"; };
+  auto checkOrder = [&](bool topmost) {
+    bool positioned = false;
+    DWORD error = ERROR_SUCCESS;
+    wt.Invoke([&] {
+      positioned = SetWindowPos(wnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
+      if (!positioned) error = GetLastError();
+    });
+    if (positioned && WaitForIntegrationProbe([&] { return ordered(topmost); })) return true;
+
+    const HWND canvas = FindWindowSnow(wnd);
+    const HWND predecessor = GetWindow(wnd, GW_HWNDPREV);
+    Printf("  canvas z-order to {} failed: SetWindowPos={} error={}, host band={}, canvas {:p} band={}, "
+           "host predecessor {:p} {} band={}\n",
+           topmost ? "topmost" : "normal", positioned, error, band(wnd),
+           static_cast<const void*>(canvas), band(canvas),
+           static_cast<const void*>(predecessor), DescribeWindow(predecessor), band(predecessor));
+    return false;
+  };
+  const bool topmostOrder = checkOrder(true);
+  const bool normalOrder = checkOrder(false);
   const POINT caption{base.right - 25, base.top + 16};
   const bool captionPassthrough = returned && GetAncestor(WindowFromPoint(caption), GA_ROOT) == wnd;
 

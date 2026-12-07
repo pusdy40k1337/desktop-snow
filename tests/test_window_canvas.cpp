@@ -50,11 +50,21 @@ TEST(canvas_inserts_directly_before_its_host_in_the_correct_z_band) {
   CHECK(PlaceCanvas(true, false, false, true, true) == Z::Keep);
   CHECK(PlaceCanvas(true, true, true, true, true) == Z::Keep);
   CHECK(PlaceCanvas(false, false, false, true, false) == Z::AfterPredecessor);
-  CHECK(PlaceCanvas(false, true, false, true, false) == Z::AfterPredecessor);
-  CHECK(PlaceCanvas(false, false, false, true, true) == Z::TopOfNormalBand);
-  CHECK(PlaceCanvas(true, true, false, true, true) == Z::TopOfNormalBand);
-  CHECK(PlaceCanvas(false, false, true, true, true) == Z::AfterPredecessor);
-  CHECK(PlaceCanvas(false, false, true, false, false) == Z::Topmost);
+  CHECK(PlaceCanvas(false, true, true, true, true) == Z::AfterPredecessor);
+  CHECK(PlaceCanvas(false, false, false, true, true) == Z::TopOfBand);
+  CHECK(PlaceCanvas(false, false, false, false, false) == Z::TopOfBand);
+  CHECK(PlaceCanvas(false, true, true, true, false) == Z::TopOfBand);
+  CHECK(PlaceCanvas(false, true, true, false, false) == Z::TopOfBand);
+}
+
+TEST(canvas_changes_band_before_using_the_hosts_predecessor) {
+  using Z = CanvasZOrder;
+  CHECK(PlaceCanvas(false, false, true, true, true) == Z::Promote);
+  CHECK(PlaceCanvas(false, false, true, false, false) == Z::Promote);
+  CHECK(PlaceCanvas(true, false, true, true, false) == Z::Promote);
+  CHECK(PlaceCanvas(false, true, false, true, false) == Z::Demote);
+  CHECK(PlaceCanvas(false, true, false, false, false) == Z::Demote);
+  CHECK(PlaceCanvas(true, true, false, true, true) == Z::Demote);
 }
 
 TEST(canvas_occlusion_subtracts_the_union_without_duplicate_or_missing_pixels) {

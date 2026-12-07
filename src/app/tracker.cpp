@@ -160,6 +160,18 @@ void WindowTracker::PostFullscreenCheck() {
 }
 
 void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime) {
+  if (event == EVENT_OBJECT_REORDER) {
+    if (!hwnd || idChild != CHILDID_SELF) return;
+    // The desktop container can report a change to its top-level children.
+    // Client-object reorders inside application windows concern their controls.
+    if (hwnd == GetDesktopWindow()) {
+      if (idObject != OBJID_WINDOW && idObject != OBJID_CLIENT) return;
+    } else if (idObject != OBJID_WINDOW || GetAncestor(hwnd, GA_ROOT) != hwnd) {
+      return;
+    }
+    dirtyOrder_ = dirtyStructure_ = true;
+    return;
+  }
   // Explorer generates dozens of LOCATIONCHANGE events for its child controls
   // while a window is resized: drop everything that is not a top-level window
   // before doing any work at all.
@@ -252,11 +264,6 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, 
       canvases_.Refresh();
       dirtyStructure_ = true;
       return;
-    case EVENT_OBJECT_REORDER:
-      if (!hwnd || ancestor != hwnd) return;
-      canvases_.RepairOrder();
-      dirtyStructure_ = true;
-      return;
     default:
       return;
   }
@@ -330,6 +337,8 @@ void WindowTracker::ThreadMain() {
   Log("tracker: %zu hooks installed", hooks.size());
   FullRebuild();
 
+  constexpr double orderRepairInterval = 1.0;
+  double lastOrderRepair = lastFull_;
   while (running_) {
     double now = Now();
     DWORD timeout = 1000;
@@ -337,9 +346,11 @@ void WindowTracker::ThreadMain() {
       double wait = lastRebuild_ + 0.004 - now;  // coalesce bursts, at most ~250 Hz
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
     } else if (!resizing_.load()) {
-      double wait = lastFull_ + 1.0 - now;  // safety net: z-order changes have no event
+      double wait = lastFull_ + 1.0 - now;
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
     }
+    const double orderWait = lastOrderRepair + orderRepairInterval - now;
+    timeout = std::min(timeout, orderWait <= 0 ? DWORD{0} : static_cast<DWORD>(orderWait * 1000.0) + 1);
     DWORD rc = MsgWaitForMultipleObjectsEx(1, &stopEvent_, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (rc == WAIT_OBJECT_0) break;
     MSG msg;
@@ -364,7 +375,17 @@ void WindowTracker::ThreadMain() {
     }
     // The engine samples the moving window directly during the loop.
     if (DwmReadAllowed(resizeLoop || resizing_.load()) && now - lastRebuild_ >= 0.004 &&
-        (dirtyStructure_ || now - lastFull_ >= 1.0)) FullRebuild();
+        (dirtyStructure_ || now - lastFull_ >= 1.0)) {
+      dirtyOrder_ = false;
+      FullRebuild();
+      lastOrderRepair = lastFull_;
+    } else if (dirtyOrder_ || now - lastOrderRepair >= orderRepairInterval) {
+      // Some z-order changes arrive without a WinEvent. Repair without DWM
+      // reads even while move/resize suppresses a full tracker rebuild.
+      dirtyOrder_ = false;
+      canvases_.RepairOrder();
+      lastOrderRepair = Now();
+    }
   }
   for (HWINEVENTHOOK h : hooks) UnhookWinEvent(h);
   canvases_.Stop();

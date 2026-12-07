@@ -58,9 +58,11 @@ std::vector<RectI> SubtractCanvasOcclusion(RectI bounds, std::span<const RectI> 
 
 CanvasZOrder PlaceCanvas(bool adjacent, bool canvasTopmost, bool hostTopmost,
                          bool hasPredecessor, bool predecessorTopmost) {
-  if (adjacent && canvasTopmost == hostTopmost) return CanvasZOrder::Keep;
+  if (canvasTopmost != hostTopmost)
+    return hostTopmost ? CanvasZOrder::Promote : CanvasZOrder::Demote;
+  if (adjacent) return CanvasZOrder::Keep;
   if (hasPredecessor && predecessorTopmost == hostTopmost) return CanvasZOrder::AfterPredecessor;
-  return hostTopmost ? CanvasZOrder::Topmost : CanvasZOrder::TopOfNormalBand;
+  return CanvasZOrder::TopOfBand;
 }
 
 bool CanvasPileHit(Vec2 point, float width, float cornerRadius, float step, std::span<const float> heights) {

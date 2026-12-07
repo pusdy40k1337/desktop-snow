@@ -103,24 +103,31 @@ bool CanvasWindows::HostAlive(HWND host, DWORD pid) const {
 }
 
 void CanvasWindows::Place(HWND host, NativeCanvas& canvas) {
-  const HWND above = GetWindow(host, GW_HWNDPREV);
-  const bool adjacent = above == canvas.hwnd;
-  const HWND predecessor = adjacent ? GetWindow(canvas.hwnd, GW_HWNDPREV) : above;
-  const bool canvasTopmost = Topmost(canvas.hwnd), hostTopmost = Topmost(host);
-  const auto order = PlaceCanvas(adjacent, canvasTopmost, hostTopmost,
-                                 predecessor != nullptr, predecessor && Topmost(predecessor));
-  HWND insert = nullptr;
-  switch (order) {
-    case CanvasZOrder::Keep: return;
-    case CanvasZOrder::AfterPredecessor:
-      if (hostTopmost && !canvasTopmost)
-        SetWindowPos(canvas.hwnd, HWND_TOPMOST, 0, 0, 0, 0, kPositionFlags | SWP_NOMOVE | SWP_NOSIZE);
-      insert = predecessor;
-      break;
-    case CanvasZOrder::Topmost: insert = HWND_TOPMOST; break;
-    case CanvasZOrder::TopOfNormalBand: insert = canvasTopmost ? HWND_NOTOPMOST : HWND_TOP; break;
+  constexpr UINT flags = kPositionFlags | SWP_NOMOVE | SWP_NOSIZE;
+  // Changing bands can also change the host's predecessor. Take a fresh
+  // reading before inserting the canvas within the destination band.
+  for (int pass = 0; pass < 2; ++pass) {
+    const HWND predecessor = GetWindow(host, GW_HWNDPREV);
+    const auto order = PlaceCanvas(predecessor == canvas.hwnd, Topmost(canvas.hwnd), Topmost(host),
+                                   predecessor != nullptr, predecessor && Topmost(predecessor));
+    switch (order) {
+      case CanvasZOrder::Keep: return;
+      case CanvasZOrder::Promote:
+      case CanvasZOrder::Demote: {
+        const HWND band = order == CanvasZOrder::Promote ? HWND_TOPMOST : HWND_NOTOPMOST;
+        if (!SetWindowPos(canvas.hwnd, band, 0, 0, 0, 0, flags)) return;
+        break;
+      }
+      case CanvasZOrder::AfterPredecessor:
+      case CanvasZOrder::TopOfBand: {
+        // A real insert-after HWND can change the canvas's topmost style.
+        // HWND_TOP raises it within its current band.
+        const HWND insert = order == CanvasZOrder::AfterPredecessor ? predecessor : HWND_TOP;
+        SetWindowPos(canvas.hwnd, insert, 0, 0, 0, 0, flags);
+        return;
+      }
+    }
   }
-  SetWindowPos(canvas.hwnd, insert, 0, 0, 0, 0, kPositionFlags | SWP_NOMOVE | SWP_NOSIZE);
 }
 
 void CanvasWindows::UpdateClip(NativeCanvas& canvas) {
