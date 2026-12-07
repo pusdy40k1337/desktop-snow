@@ -1391,14 +1391,133 @@ TEST(throw_returns_only_scooped_volume_across_dpi) {
   const auto& source = w.surface(1)->pile;
   const auto& target = w.surface(2)->pile;
   const float before = source.volume(), floor = target.volume();
-  float area = 0, volume = 0;
-  w.scoopSnowball(1, 60, 140, 8, 8, area, &volume);
+  SnowballRollState ball;
+  ball.surface = 1;
+  ball.radius = ball.radius0 = 8;
+  const float initialMass = source.mass();
+  w.scoopSnowball(ball, 100, 100);
+  CHECK(ball.collectedVolume > 0);
+  w.scoopSnowball(ball, 60, 140);
   const float removed = before - source.volume();
   CHECK(removed > 0);
-  CHECK_NEAR(volume, removed, 0.001);
-  CHECK_NEAR(w.returnSnow(2, 400, volume), 0, 0.001);
-  w.returnSnow(2, 400, 0);
-  CHECK_NEAR(target.volume() - floor, removed, 0.001);
+  CHECK_NEAR(ball.collectedVolume, initialMass - source.mass(), 0.001);
+  CHECK_NEAR(ball.sweptVolume, removed, 0.001);
+  const double budget = ball.collectedVolume;
+  ball.surface = 2;
+  ball.localX = 400;
+  std::vector<BallDebris> particles;
+  w.breakSnowball(ball, {400, 1040}, 42, particles);
+  CHECK(target.mass() > 0 && target.mass() <= budget);
   CHECK(target.volume() - floor <= removed + 0.001f);
+  CHECK(target.peak() <= 0.45f * ball.radius);
+  CHECK(ball.collectedVolume == 0 && ball.sweptVolume == 0);
+  const float landed = target.mass();
+  w.breakSnowball(ball, {400, 1040}, 43, particles);
+  CHECK(target.mass() == landed);
   CHECK(FindBallContact(w, {}, {800, 1029}, {800, 1031}, 10).id == 2);
+}
+
+TEST(splat_leaves_a_low_local_mound_even_after_a_long_roll) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  auto bar = Win(2, {0, 1040, 1920, 1080}, 0);
+  bar.isTaskbar = true;
+  w.update(0, 0, {bar});
+  SnowballRollState ball;
+  ball.surface = 2;
+  ball.localX = 901.5f;
+  ball.radius = 20;
+  ball.collectedVolume = 50000;
+  ball.sweptVolume = 150000;
+  std::vector<BallDebris> particles;
+  w.breakSnowball(ball, {ball.localX, 1040}, 99, particles);
+  const auto& pile = w.surface(2)->pile;
+  CHECK(pile.peak() <= 9.f && pile.peak() > 8.f);
+  CHECK(pile.mass() < 50000);
+  const int center = pile.columnAt(ball.localX);
+  CHECK(pile.height(center + 18) > 0);
+  for (int i = 1; i <= 21; ++i) {
+    CHECK(pile.height(center + i) <= pile.height(center + i - 1));
+    CHECK_NEAR(pile.height(center + i), pile.height(center - i), 0.001);
+  }
+  CHECK(pile.height(center + 21) == 0);
+  CHECK(!particles.empty());
+}
+
+TEST(splat_particles_survive_first_frame_and_fan_out_in_screen_space) {
+  World w;
+  std::vector<BallDebris> debris;
+  SnowballRollState ball;
+  ball.surface = 17;
+  const Vec2 impact(-654, -120);
+  for (unsigned seed = 1; seed <= 32; ++seed) {
+    debris.clear();
+    w.breakSnowball(ball, impact, seed, debris);
+    int chunks = 0, clouds = 0;
+    bool left = false, right = false;
+    for (auto& d : debris) {
+      CHECK(d.host == 17 && d.x == impact.x);
+      CHECK(d.y >= impact.y - 6 && d.y <= impact.y - 3);
+      CHECK(d.life == 0 && d.vy < 0);
+      const float y = d.y, radius = d.r, rotation = d.rot;
+      if (d.kind == 0) {
+        ++chunks;
+        CHECK(d.r * 2 >= 3 && d.r * 2 <= 8);
+        CHECK(d.vx >= -360 && d.vx <= 360 && d.vy >= -320 && d.vy <= -90);
+        CHECK(d.maxLife >= 0.45f && d.maxLife <= 0.80f);
+        CHECK(d.alpha >= 0.85f && d.alpha <= 1);
+        left |= d.vx < -200;
+        right |= d.vx > 200;
+      } else {
+        ++clouds;
+        CHECK(d.kind == 2 && d.r * 2 >= 6 && d.r * 2 <= 16);
+        CHECK(d.maxLife >= 0.35f && d.maxLife <= 0.60f);
+        CHECK(d.alpha >= 0.55f && d.alpha <= 0.80f);
+      }
+      AdvanceDebris(d, 1.f / 38.f);
+      CHECK(d.y < y && d.alpha > 0.5f && d.life < d.maxLife);
+      CHECK(d.kind == 0 ? d.rot != rotation : d.r > radius);
+      AdvanceDebris(d, 0.9f * d.maxLife - d.life);
+      CHECK(d.alpha > 0 && d.alpha < d.initialAlpha);
+      AdvanceDebris(d, d.maxLife);
+      CHECK(d.alpha == 0);
+    }
+    CHECK(chunks >= 14 && chunks <= 24 && left && right);
+    CHECK(clouds >= 10 && clouds <= 16);
+  }
+  for (unsigned i = 0; i < 40; ++i) w.breakSnowball(ball, impact, i, debris);
+  CHECK(debris.size() <= kBallDebrisLimit);
+}
+
+TEST(splat_crosses_host_edges_but_respects_current_higher_windows_and_menus) {
+  WindowInput windows[] = {Win(1, {0, 20, 80, 100}, 2), Win(2, {-50, 0, 20, 30}, 1),
+                           Win(3, {80, 0, 120, 100}, 3)};
+  const RectI menus[] = {{50, 10, 60, 50}};
+  auto visible = [&](int x, int y) {
+    for (const auto& band : BurstVisibleBands({-100, -100, 150, 150}, 1, windows, menus))
+      if (band.contains(x, y)) return true;
+    return false;
+  };
+  CHECK(visible(90, 25) && visible(30, 25));
+  CHECK(!visible(5, 25) && visible(5, 31));
+  CHECK(!visible(55, 20));
+  windows[1].z = 4;
+  CHECK(visible(5, 25));
+}
+
+TEST(splat_small_budget_is_spent_once_without_filling_hidden_columns) {
+  PileModel pile(300, PileParams{});
+  const double budget = 3.125;
+  std::vector<uint8_t> exposed(pile.columns(), 1);
+  pile.depositMound(151.5f, 12, budget, exposed);
+  double added = 0;
+  for (float height : pile.heights()) added += height;
+  CHECK(added <= budget);
+  CHECK_NEAR(added, budget, 0.00001);
+  const int center = pile.columnAt(151.5f);
+  const float before = pile.height(center);
+  exposed[center] = 0;
+  pile.depositMound(151.5f, 12, budget, exposed);
+  CHECK(pile.height(center) == before);
 }

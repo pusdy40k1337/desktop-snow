@@ -7,6 +7,7 @@
 #include <cmath>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "geom.h"
 
@@ -28,7 +29,10 @@ struct SnowballRollState {
   uint64_t surface = 0;
   float localX = 0.f;
   float y = 0.f;
-  float flightX = 0.f, volume = 0.f;
+  float flightX = 0.f;
+  // The first scoop funds the seed. The minimum drawing radius creates no snow.
+  double collectedVolume = 0;  // sum of actual column height reductions
+  double sweptVolume = 0;      // height * source column width, for cross-DPI limits
   float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
   float grabOffsetX = 0.f;
   float grabOffsetY = 0.f;
@@ -195,68 +199,23 @@ inline float BallBounceSpeed(float impactSpeed) {
   return impactSpeed >= kBallRestSpeed ? -impactSpeed * kBallRestitution : 0.f;
 }
 
-// ---- three-layer burst ------------------------------------------------------
-// 4..7 irregular chunks that bounce once or twice before soaking into the drift.
-struct BurstChunk {
-  float vx = 0, vy = 0, r = 4.f, rot = 0.f, vr = 0.f;
-  float angleDeg = 0.f;  // launch angle above the surface (5..33)
+struct BallDebris {
+  int kind = 0;  // 0 = rotating chunk, 1 = trail grain, 2 = powder
+  uint64_t host = 0;  // occlusion reference only, positions stay in screen space
+  float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
+  float rot = 0, vr = 0;
+  uint32_t tint = 0xFFFFFF;
+  float life = 0, maxLife = 1.2f, alpha = 1.f, initialAlpha = 1.f;
 };
-// 30..45 cold grains with air drag; tint 0 = #FFFFFF, 1 = #EEF5FF, 2 = #DCE9FF.
+inline constexpr size_t kBallDebrisLimit = 512;
+std::vector<RectI> BurstVisibleBands(RectI bounds, uint64_t host, std::span<const WindowInput> windows,
+                                    std::span<const RectI> menus);
+void AdvanceDebris(BallDebris& d, float dt);
+
 struct BurstGrain {
   float vx = 0, vy = 0, r = 1.5f;
   int tint = 0;
 };
-inline int BallBurstChunks(float impactSpeed, float impactVx, uint32_t seed, BurstChunk* out, int maxOut) {
-  if (!out || maxOut <= 0) return 0;
-  uint32_t x = seed ? seed : 0x85EBCA6Bu;
-  auto rnd = [&x]() {
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    return x;
-  };
-  const int count = std::min(maxOut, 6 + static_cast<int>(rnd() % 5));  // 6..10
-  const float dir = impactVx >= 0.f ? 1.f : -1.f;
-  for (int i = 0; i < count; ++i) {
-    // A low, surface-hugging fan: 5..32 degrees above the horizon, mostly
-    // forward with the throw, some sideways.
-    const float deg = 5.f + static_cast<float>(rnd() % 280) * 0.1f;  // 5..33
-    const float a = deg * 3.14159265f / 180.f;
-    const float side = (i % 3 == 2) ? -1.f : 1.f;
-    const float sp = 120.f + static_cast<float>(rnd() % 900) * 0.30f + impactSpeed * 0.05f;
-    out[i].vx = impactVx * 0.55f + dir * side * std::cos(a) * sp;
-    out[i].vy = -std::sin(a) * sp;
-    out[i].r = 3.5f + static_cast<float>(rnd() % 300) / 100.f;  // 3.5..6.5
-    out[i].rot = static_cast<float>(rnd() % 628) / 100.f;
-    out[i].vr = (static_cast<float>(rnd() % 200) / 100.f - 1.f) * 9.f;
-    out[i].angleDeg = deg;
-  }
-  return count;
-}
-inline int BallBurstGrains(float impactSpeed, float impactVx, uint32_t seed, BurstGrain* out, int maxOut) {
-  if (!out || maxOut <= 0) return 0;
-  uint32_t x = seed ? seed : 0x27D4EB2Fu;
-  auto rnd = [&x]() {
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    return x;
-  };
-  const int count = std::min(maxOut, 55 + static_cast<int>(rnd() % 31));  // 55..85
-  for (int i = 0; i < count; ++i) {
-    const float dir = impactVx >= 0.f ? 1.f : -1.f;
-    const float deg = 3.f + static_cast<float>(rnd() % 280) * 0.1f;  // 3..31 degrees
-    const float a = deg * 3.14159265f / 180.f;
-    const float sp = 220.f + static_cast<float>(rnd() % 900) * 0.55f + impactSpeed * 0.10f;
-    out[i].vx = impactVx * 0.60f + dir * std::cos(a) * sp;
-    out[i].vy = -std::sin(a) * sp;
-    // Power law: many tiny crumbs, a few medium ones.
-    const float u = static_cast<float>(rnd() % 1000) / 1000.f;
-    out[i].r = 1.0f + u * u * u * 2.5f;  // 1.0 .. 3.5
-    out[i].tint = static_cast<int>(rnd() % 3);
-  }
-  return count;
-}
 
 // 15..25 debris pieces for a shattered ball, deterministic per ball id.
 struct ShatterPiece {

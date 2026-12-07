@@ -129,6 +129,9 @@ struct WorldStats {
   int bursts = 0;
 };
 
+struct SnowballRollState;
+struct BallDebris;
+
 class World {
  public:
   World();
@@ -158,13 +161,12 @@ class World {
   void setSweepEnabled(bool on) { sweepEnabled_ = on; }
   void kick(uint64_t surfaceId, float impulse);
   void puff(Vec2 p, int count, float scale);
-  // A rolling snowball scooped the snow in [x0, x1) local px of this edge.
-  // Returns the collected mass (height-px); the pile keeps its own relaxation.
-  float scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area, float* volume = nullptr);
-  float returnSnow(uint64_t id, float x, float volume);
+  // Charge both the initial scoop and later sweeps to the actual height removed.
+  void scoopSnowball(SnowballRollState& ball, float from, float to);
+  void breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, std::vector<BallDebris>& debris);
   // A resting snowball presses the drift under it (arc dent, snow to the rim).
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
-  // Bump of snow left where a snowball shattered.
+  // Deposit a small packet of snow at a local position.
   float depositPile(uint64_t surfaceId, float localX, float mass);
   // Impact crater with a forward rim, used when a snowball breaks apart.
   float craterPile(uint64_t surfaceId, float localX, float halfWidth, float depth, int dir);

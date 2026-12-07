@@ -114,30 +114,6 @@ TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
   CHECK(BallBounceSpeed(300.f) < 0.f);
   CHECK(BallBounceSpeed(300.f) > -300.f);
   CHECK(BallBounceSpeed(100.f) == 0.f);
-
-  BurstChunk chunks[12];
-  const int nc = BallBurstChunks(900.f, 600.f, 42, chunks, 12);
-  CHECK(nc >= 6 && nc <= 10);
-  float meanVx = 0.f;
-  for (int i = 0; i < nc; ++i) {
-    CHECK(chunks[i].r >= 3.5f && chunks[i].r <= 6.5f);
-    CHECK(std::fabs(chunks[i].vr) <= 9.f + 1e-4f);
-    // A low surface-hugging fan: every chunk launches at 5..33 degrees.
-    CHECK(chunks[i].angleDeg >= 5.f && chunks[i].angleDeg <= 33.f);
-    meanVx += chunks[i].vx;
-  }
-  CHECK(meanVx / nc > 0.f);  // a rightward throw carries the mass right
-
-  BurstGrain grains[96];
-  const int ng = BallBurstGrains(900.f, 600.f, 42, grains, 96);
-  CHECK(ng >= 55 && ng <= 85);
-  int small = 0;
-  for (int i = 0; i < ng; ++i) {
-    CHECK(grains[i].r >= 1.0f && grains[i].r <= 3.5f);
-    CHECK(grains[i].tint >= 0 && grains[i].tint <= 2);
-    if (grains[i].r < 1.8f) ++small;
-  }
-  CHECK(small > ng / 2);  // power law: mostly tiny crumbs
 }
 
 TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {

@@ -301,7 +301,6 @@ struct Engine::Impl {
     int hitDir = 1;
     float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
     double squashT0 = -1;  // impact squash start; burst when it elapses
-    float burstVx = 0, burstSpeed = 0;
   };
   std::vector<Ball> balls;
   uint32_t nextBallId = 1;
@@ -371,19 +370,10 @@ struct Engine::Impl {
   double ballLastNow = 0;
   // True while a ball is held/sculpted: the cursor must not erase the drift.
   bool sculpting = false;
-  struct BallDebris {
-    int kind = 0;  // 0 = irregular chunk, 1 = cold grain, 2 = powder
-    float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
-    float rot = 0, vr = 0;
-    uint32_t tint = 0xFFFFFF;
-    float life = 0, maxLife = 1.2f, alpha = 1.f;
-  };
   std::vector<BallDebris> ballDebris;
-  static constexpr size_t debrisLimit = 512;
   uint32_t spraySeed = 1;
   void EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling);
-  void UpdateBallDebris(double now, float dt);
-  void BurstBall(Ball& b, double now);
+  void BurstBall(Ball& b, Vec2 impact);
   std::vector<uint32_t> goneBalls;
 
   // Exclude the rectangles of tray/context menus from the taskbar drift.
@@ -1031,6 +1021,7 @@ void Engine::Impl::PullShared() {
       case EngineCommand::ClearSnowballs:
         // Rolled snowballs (and any pending "three balls -> snowman" spawn).
         balls.clear();
+        ballDebris.clear();
         {
           std::lock_guard<std::mutex> lock(mu);
           spawns.clear();
@@ -2390,42 +2381,76 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     for (const auto& b : balls)
       if (!BallCanvasHost(b)) content = DrawBall(b, ov.rect, f) || content;
+    auto drawDebris = [&](std::span<const BallDebris> particles, RectI clip) {
 #ifdef SNOW_HAS_SPRITE_BATCH
-    sprRects.clear();
-    sprColors.clear();
+      sprRects.clear();
+      sprColors.clear();
 #endif
-    for (const auto& d : ballDebris) {
-      if (!ov.rect.containsF(d.x, d.y)) continue;
-      const auto center = D2D1::Point2F(d.x, d.y);
-      content = true;
-      if (!d.kind) {
-        decorR.DrawSnowChunk(f, center, d.r, d.rot, d.tint, d.alpha);
-        continue;
+      for (const auto& d : particles) {
+        if (!d.kind || !CanvasObjectBounds(d.x, d.y, d.r, d.r, d.r).intersects(clip)) continue;
+        const auto center = D2D1::Point2F(d.x, d.y);
+        content = true;
+#ifdef SNOW_HAS_SPRITE_BATCH
+        if (batch && dc3 && flakeBmp) {
+          sprRects.push_back(D2D1::RectF(d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r));
+          sprColors.push_back(D2D1::ColorF(d.tint, d.alpha));
+          continue;
+        }
+#endif
+        decorR.DrawSnowGrain(f, center, d.r, d.tint, d.alpha);
       }
 #ifdef SNOW_HAS_SPRITE_BATCH
-      if (batch && dc3 && flakeBmp) {
-        sprRects.push_back(D2D1::RectF(d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r));
-        sprColors.push_back(D2D1::ColorF(d.tint, d.alpha));
-        continue;
+      if (!sprRects.empty()) {
+        const auto aa = dc->GetAntialiasMode();
+        dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+        batch->Clear();
+        batch->AddSprites(static_cast<UINT32>(sprRects.size()), sprRects.data(), nullptr, sprColors.data(), nullptr,
+                          sizeof(D2D1_RECT_F), 0, sizeof(D2D1_COLOR_F), 0);
+        dc3->DrawSpriteBatch(batch.Get(), flakeBmp.Get(), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                             D2D1_SPRITE_OPTIONS_NONE);
+        dc->SetAntialiasMode(aa);
       }
 #endif
-      decorR.DrawSnowGrain(f, center, d.r, d.tint, d.alpha);
-    }
-#ifdef SNOW_HAS_SPRITE_BATCH
-    if (!sprRects.empty()) {
-      const auto aa = dc->GetAntialiasMode();
-      dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-      batch->Clear();
-      batch->AddSprites(static_cast<UINT32>(sprRects.size()), sprRects.data(), nullptr, sprColors.data(), nullptr,
-                        sizeof(D2D1_RECT_F), 0, sizeof(D2D1_COLOR_F), 0);
-      dc3->DrawSpriteBatch(batch.Get(), flakeBmp.Get(), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                           D2D1_SPRITE_OPTIONS_NONE);
-      dc->SetAntialiasMode(aa);
-    }
-#endif
+      for (const auto& d : particles) {
+        if (d.kind || !CanvasObjectBounds(d.x, d.y, d.r * 2, d.r * 2, d.r * 2).intersects(clip)) continue;
+        decorR.DrawSnowChunk(f, D2D1::Point2F(d.x, d.y), d.r, d.rot, d.tint, d.alpha);
+        content = true;
+      }
+    };
+    // Trails stay on the desktop layer. Impact groups are composited after its mask.
+    const std::span<const BallDebris> debris(ballDebris);
+    auto drawGroups = [&](bool impacts) {
+      for (size_t first = 0; first < debris.size();) {
+        const uint64_t host = debris[first].host;
+        size_t end = first + 1;
+        while (end < debris.size() && debris[end].host == host) ++end;
+        const auto group = debris.subspan(first, end - first);
+        first = end;
+        if ((host != 0) != impacts) continue;
+        if (!host) {
+          drawDebris(group, ov.rect);
+          continue;
+        }
+        RectI bounds;
+        for (const auto& p : group) {
+          const float extent = p.r * 2.f;
+          bounds = UnionCanvasBounds(bounds, CanvasObjectBounds(p.x, p.y, extent, extent, extent));
+        }
+        for (const auto& band : BurstVisibleBands(bounds.intersect(ov.rect), host, inputs, menuRects)) {
+          dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(band.left), static_cast<float>(band.top),
+                                              static_cast<float>(band.right), static_cast<float>(band.bottom)),
+                                  D2D1_ANTIALIAS_MODE_ALIASED);
+          drawDebris(group, band);
+          dc->PopAxisAlignedClip();
+        }
+      }
+    };
+    dc->SetTransform(base);
+    drawGroups(false);
     // Desktop-level content is painted behind the measured visible window bodies.
     for (const auto& w : inputs)
       if (!w.isTaskbar && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
+    drawGroups(true);
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
@@ -2823,7 +2848,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
     b.localX = lx;
     b.flightX = static_cast<float>(pt->x);
     b.held = true;
-    b.radius = world.scoopSnowball(s->id, lx, lx, b.radius, b.radius0, b.area, &b.volume);
+    world.scoopSnowball(b, lx, lx);
     b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
     b.grabOffsetX = 0.f;
     b.grabOffsetY = b.y - static_cast<float>(pt->y);
@@ -2954,7 +2979,7 @@ Engine::Impl::Ball* Engine::Impl::TowerRoot(Ball* b) {
 
 void Engine::Impl::EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling) {
   const int n = SprayCount(b.spray, delta.length(), b.radius);
-  for (int i = 0; i < n && ballDebris.size() < debrisLimit - 96; ++i) {
+  for (int i = 0; i < n && ballDebris.size() < kBallDebrisLimit - 40; ++i) {
     spraySeed = spraySeed * 1664525u + 1013904223u;
     const Spray spray = MakeSpray(velocity, b.radius, rolling, spraySeed);
     const Vec2 pos = start + delta * ((i + 0.5f) / n);
@@ -2970,109 +2995,9 @@ void Engine::Impl::EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, boo
   }
 }
 
-void Engine::Impl::BurstBall(Ball& b, double now) {
-  (void)now;
-  b.squashT0 = -1;
-  const Surface* ns = world.surface(b.surface);
-  if (!ns) {
-    goneBalls.push_back(b.id);
-    return;
-  }
-  const float burst = std::max(b.burstSpeed, kBallShatterSpeed);
-  const float impactVx = b.burstVx;
-  const float top = b.y + b.radius * 0.45f;
-  const uint32_t seed = b.id * 2654435761u;
-  const int dir = impactVx >= 0.f ? 1 : -1;
-  const float flightX = b.flightX;
-  const float scale = ns->scale;
-
-  // Reserve the newest burst even during a rapid series of impacts.
-  if (ballDebris.size() > debrisLimit - 112)
-    ballDebris.erase(ballDebris.begin(), ballDebris.end() - (debrisLimit - 112));
-  BurstChunk chunks[12];
-  const int nc = BallBurstChunks(burst, impactVx, seed ^ 0x51ED270Bu, chunks, 12);
-  for (int i = 0; i < nc; ++i) {
-    BallDebris d;
-    d.kind = 0;
-    d.x = flightX + chunks[i].vx * 0.004f;
-    d.y = top - chunks[i].r * scale * 0.9f;
-    d.vx = chunks[i].vx * scale;
-    d.vy = chunks[i].vy * scale;
-    d.r = std::clamp(chunks[i].r * scale, 3.f, 8.f);
-    d.rot = chunks[i].rot;
-    d.vr = chunks[i].vr;
-    d.tint = (i % 3 == 0) ? 0xEEF5FF : 0xFFFFFF;
-    d.maxLife = 0.9f + static_cast<float>(i % 4) * 0.18f;
-    ballDebris.push_back(d);
-  }
-  BurstGrain grains[96];
-  const int ng = BallBurstGrains(burst, impactVx, seed ^ 0x9E3779B9u, grains, 96);
-  static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
-  for (int i = 0; i < ng; ++i) {
-    BallDebris d;
-    d.kind = 1;
-    d.x = flightX + grains[i].vx * 0.0025f;
-    d.y = top - grains[i].r * scale;
-    d.vx = grains[i].vx * scale;
-    d.vy = grains[i].vy * scale;
-    d.r = grains[i].r * scale;
-    d.tint = kTint[grains[i].tint % 3];
-    d.maxLife = 0.8f + static_cast<float>(i % 5) * 0.14f;
-    ballDebris.push_back(d);
-  }
-  for (int i = 0; i < 15; ++i) {
-    BallDebris dust;
-    dust.kind = 2;
-    dust.x = flightX;
-    dust.y = top - b.radius;
-    dust.vx = (i - 7) * 21.f + impactVx * 0.07f;
-    dust.vy = -65.f - (i * 37 % 110);
-    dust.r = 5.f + i % 6;
-    dust.maxLife = 0.32f + 0.03f * (i % 5);
-    dust.alpha = 0.18f;
-    ballDebris.push_back(dust);
-  }
-  // Directed crater with pronounced ridges, depth scaled to the local drift.
-  const float localH = ns->pile.heightAt(std::clamp(b.localX, 0.f, ns->pile.width()));
-  world.craterPile(ns->id, b.localX, b.radius * 1.3f,
-                   BallImpactDentDepth(b.radius, b.burstSpeed, localH), dir);
-  b.volume = world.returnSnow(ns->id, b.localX, b.volume);
-  if (b.volume > 0.f) {
-    // Saturated or occluded destination: try other exposed drifts in distance order.
-    std::vector<std::pair<float, uint64_t>> nearby;
-    for (const Surface* other : world.drawOrder()) {
-      if (!other->active || other == ns) continue;
-      const float x = std::clamp(flightX, static_cast<float>(other->rect.left),
-                                 static_cast<float>(other->rect.right));
-      nearby.emplace_back(Vec2(x - flightX, World::SurfaceY(*other, x) - top).length(), other->id);
-    }
-    std::sort(nearby.begin(), nearby.end());
-    for (const auto& candidate : nearby) {
-      const Surface* other = world.surface(candidate.second);
-      b.volume = world.returnSnow(other->id, flightX - other->rect.left, b.volume);
-      if (b.volume <= 0.f) break;
-    }
-  }
+void Engine::Impl::BurstBall(Ball& b, Vec2 impact) {
+  world.breakSnowball(b, impact, b.id * 2654435761u, ballDebris);
   goneBalls.push_back(b.id);
-}
-
-void Engine::Impl::UpdateBallDebris(double now, float dt) {
-  (void)now;
-  if (ballDebris.empty()) return;
-  for (auto& d : ballDebris) {
-    d.life += dt;
-    const float t = std::min(1.f, d.life / d.maxLife);
-    const bool dust = d.kind == 2;
-    d.alpha = dust ? 0.18f * (1.f - t) : 1.f - t * t;
-    if (dust) d.r += 18.f * dt;
-    const float drag = std::exp(-(d.kind == 0 ? 1.4f : 5.f) * dt);
-    d.vx *= drag;
-    d.vy = d.vy * drag + (dust ? 70.f : d.kind == 0 ? 1650.f : 520.f) * dt;
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    d.rot += d.vr * dt;
-  }
-  std::erase_if(ballDebris, [](const BallDebris& d) { return d.life >= d.maxLife; });
 }
 
 void Engine::Impl::UpdateHeldSnowball(Ball& b, std::optional<POINT> pointer) {
@@ -3125,6 +3050,9 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
   }
   if (pointerX) MoveTowerPress(*pointerX);
 
+  // Advance only existing particles. New impacts get a full first frame.
+  for (auto& d : ballDebris) AdvanceDebris(d, dt);
+  std::erase_if(ballDebris, [](const BallDebris& d) { return d.life >= d.maxLife; });
   goneBalls.clear();
   for (auto& b : balls) {
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
@@ -3134,7 +3062,12 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
     }
     const Surface* s = world.surface(b.surface);
     if (b.squashT0 >= 0) {
-      if (now - b.squashT0 >= 0.042) BurstBall(b, now);
+      if (now - b.squashT0 >= 0.042) {
+        // Re-read the absolute contact after squash in case the window moved.
+        const float x = s && s->active ? s->rect.left + b.localX : b.flightX;
+        const float y = s && s->active ? World::SurfaceY(*s, x) : b.y + b.radius * 0.45f;
+        BurstBall(b, {x, y});
+      }
       continue;  // frozen mid-squash
     }
     if (b.atopOf) continue;  // position comes from the ball underneath
@@ -3211,7 +3144,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
         const auto hit = FindBallContact(world, inputs, old, pos, b.radius);
         if (!hit.id) continue;
         const Surface* ns = world.surface(hit.id);
-        const float impact = hit.side ? std::fabs(b.vx) : std::fabs(b.vy);
         const auto response = ResolveContact(velocity, hit.side);
         b.vx = velocity.x;
         b.vy = velocity.y;
@@ -3223,13 +3155,10 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
         b.localX = std::clamp(pos.x - ns->rect.left, 0.f, ns->pile.width());
         b.falling = false;
         if (response == BallResponse::Break) {
-          b.burstVx = b.vx;
-          b.burstSpeed = impact;
           b.vx = b.vy = 0.f;
           if (hit.side) {
             // Burst at the side contact, without snapping up to the window top.
-            b.y -= b.radius * 0.45f;
-            BurstBall(b, now);
+            BurstBall(b, {ns->rect.left + b.localX, pos.y});
           } else {
             b.squashT0 = now;
             b.y = hit.top - b.radius * 0.45f;
@@ -3268,7 +3197,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
       b.y = BallPos(b).y;
     }
   }
-  UpdateBallDebris(now, dt);
   if (!goneBalls.empty()) {
     balls.erase(std::remove_if(balls.begin(), balls.end(),
                                [&](const Ball& b) {

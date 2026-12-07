@@ -1,6 +1,7 @@
 #include "snowball.h"
 
 #include "world.h"
+#include "window_canvas.h"
 
 namespace snow {
 
@@ -51,7 +52,7 @@ SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& b, std::optional<
   const float lx = std::clamp(x - left, 0.f, s->pile.width());
   const float dx = lx - b.localX;
   if (std::fabs(dx) > 0.01f) {
-    b.radius = world.scoopSnowball(b.surface, b.localX, lx, b.radius, b.radius0, b.area, &b.volume);
+    world.scoopSnowball(b, b.localX, lx);
     b.spin += dx / std::max(4.f, b.radius);
   }
   b.localX = lx;
@@ -186,6 +187,32 @@ BallResponse ResolveContact(Vec2& v, bool side) {
   v.x *= 0.8f;
   v.y = BallBounceSpeed(normal);
   return v.y < 0.f ? BallResponse::Bounce : BallResponse::Roll;
+}
+
+std::vector<RectI> BurstVisibleBands(RectI bounds, uint64_t host, std::span<const WindowInput> windows,
+                                    std::span<const RectI> menus) {
+  const auto owner = std::find_if(windows.begin(), windows.end(), [host](const auto& w) { return w.id == host; });
+  std::vector<RectI> masks(menus.begin(), menus.end());
+  for (const auto& w : windows) {
+    if (w.id != host && (owner == windows.end() || w.z < owner->z) && w.rect.intersects(bounds))
+      masks.push_back(w.rect);
+  }
+  return SubtractCanvasOcclusion(bounds, masks);
+}
+
+void AdvanceDebris(BallDebris& d, float dt) {
+  d.life += dt;
+  const float t = std::min(1.f, d.life / d.maxLife);
+  const bool dust = d.kind == 2, chunk = d.kind == 0;
+  d.alpha = d.initialAlpha * (chunk ? 1.f - smoothstep(0.6f, 1.f, t) : 1.f - t * t);
+  if (dust) d.r += 24.f * dt;
+  const float drag = std::exp(-(chunk ? 0.65f : 5.f) * dt);
+  const float gravity = dust ? 70.f : chunk ? 850.f : 520.f;
+  d.x += d.vx * dt;
+  d.y += (d.vy + 0.5f * gravity * dt) * dt;
+  d.vx *= drag;
+  d.vy = d.vy * drag + gravity * dt;
+  d.rot += d.vr * dt;
 }
 
 int SprayCount(float& carry, float distance, float radius) {

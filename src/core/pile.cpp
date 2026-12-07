@@ -469,12 +469,12 @@ float PileModel::carveRange(float x0, float x1) {
   return removed;
 }
 
-float PileModel::carveBall(float centerX, float radius, float smoothPx) {
+double PileModel::carveBall(float centerX, float radius, float smoothPx) {
   if (h_.empty() || radius <= 0.5f) return 0.f;
   smoothPx = std::max(2.f, smoothPx);
   const int c0 = columnAt(centerX - radius - smoothPx);
   const int c1 = columnAt(centerX + radius + smoothPx);
-  float removed = 0.f;
+  double removed = 0.f;
   for (int i = c0; i <= c1; ++i) {
     const float dx = columnCenter(i) - centerX;
     const float d = std::fabs(dx);
@@ -491,11 +491,40 @@ float PileModel::carveBall(float centerX, float radius, float smoothPx) {
     if (want <= 0.f) continue;
     float& h = h_[static_cast<size_t>(i)];
     const float take = std::min(h, want);
+    const float before = h;
     h -= take;
-    removed += take;
+    removed += static_cast<double>(before) - h;
   }
   if (removed > 0.f) ++version_;
   return removed;
+}
+
+void PileModel::depositMound(float x, float radius, double budget, const std::vector<uint8_t>& exposed) {
+  if (budget <= 0 || radius <= 0 || h_.empty()) return;
+  const float span = 3.f * radius;  // full footprint = three diameters
+  const int first = columnAt(x - span), last = columnAt(x + span);
+  auto weight = [&](int i) {
+    const double u = std::fabs(columnCenter(i) - x) / span;
+    return u < 1.0 ? 0.5 + 0.5 * std::cos(kPi * u) : 0.0;
+  };
+  double sum = 0;
+  for (int i = first; i <= last; ++i) sum += weight(i);
+  if (sum <= 0) return;
+  const double peak = std::min({budget / sum, 0.45 * radius, 10.0});
+  bool changed = false;
+  for (int i = first; i <= last && budget > 0; ++i) {
+    if (i < static_cast<int>(exposed.size()) && !exposed[i]) continue;
+    const double old = h_[i];
+    const double target = std::min<double>(capAt(i), old + std::min(budget, peak * weight(i)));
+    if (target <= old) continue;
+    float next = static_cast<float>(target);
+    if (next > target) next = std::nextafter(next, h_[i]);
+    if (next <= old) continue;
+    budget -= next - old;
+    h_[i] = next;
+    changed = true;
+  }
+  if (changed) ++version_;
 }
 
 float PileModel::indent(float centerX, float ballRadius) {

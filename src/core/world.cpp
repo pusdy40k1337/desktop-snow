@@ -478,41 +478,68 @@ float World::craterPile(uint64_t surfaceId, float localX, float halfWidth, float
   return it->second.pile.crater(localX, halfWidth, depth, dir);
 }
 
-float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area, float* volume) {
-  auto it = surfaces_.find(surfaceId);
-  if (it == surfaces_.end() || !it->second.active) return radius;
+void World::scoopSnowball(SnowballRollState& ball, float from, float to) {
+  auto it = surfaces_.find(ball.surface);
+  if (it == surfaces_.end() || !it->second.active) return;
+  const float radius = ball.radius, minRadius = ball.radius0;
   PileModel& pile = it->second.pile;
   // Carve the whole swept path, not one circle: the ball eats its full width
   // along the way, so rolling back through cleared snow collects nothing.
   const float smooth = 5.f * static_cast<float>(it->second.scale);
   const float dir = to >= from ? 1.f : -1.f;
   const float step = std::max(2.f, minRadius * 0.5f);  // stable grid across passes
-  float eatenMass = 0.f;
+  double eatenMass = 0;
   for (float x = from;; x += dir * step) {
     const bool last = (dir > 0.f && x >= to) || (dir < 0.f && x <= to);
     eatenMass += pile.carveBall(last ? to : x, radius, smooth);
     if (last) break;
   }
-  if (volume) *volume += eatenMass * pile.step();
-  return GrowSnowball(area, eatenMass, minRadius);
+  ball.collectedVolume += eatenMass;
+  ball.sweptVolume += eatenMass * pile.step();
+  ball.radius = GrowSnowball(ball.area, static_cast<float>(eatenMass), minRadius);
 }
 
-// Only actual scooped volume is transferable. The minimum visual radius
-// and every decorative fragment have zero mass. Return overflow to the caller.
-float World::returnSnow(uint64_t id, float x, float volume) {
-  auto it = surfaces_.find(id);
-  if (it == surfaces_.end() || !it->second.active) return volume;
-  auto& s = it->second;
-  auto& pile = s.pile;
-  float left = volume / pile.step();
-  const int center = pile.columnAt(x);
-  for (int d = 0; d < pile.columns() && left > 0.f; ++d) {
-    if (center + d < pile.columns())
-      left = pile.depositAvailable(pile.columnCenter(center + d), left, s.exposed);
-    if (d && center >= d)
-      left = pile.depositAvailable(pile.columnCenter(center - d), left, s.exposed);
+void World::breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, std::vector<BallDebris>& debris) {
+  auto it = surfaces_.find(ball.surface);
+  if (it != surfaces_.end() && it->second.active) {
+    auto& s = it->second;
+    const double budget = std::min(ball.collectedVolume, ball.sweptVolume / s.pile.step());
+    s.pile.depositMound(ball.localX, ball.radius, budget, s.exposed);
   }
-  return left * pile.step();
+  ball.collectedVolume = ball.sweptVolume = 0;
+
+  Rng rng(seed);
+  const int chunks = rng.rangeInt(14, 24), clouds = rng.rangeInt(10, 16);
+  const size_t keep = kBallDebrisLimit - chunks - clouds;
+  if (debris.size() > keep) debris.erase(debris.begin(), debris.end() - keep);
+  // Powder first so the sharper pieces remain visible in front of the cloud.
+  for (int i = -clouds; i < chunks; ++i) {
+    BallDebris d;
+    d.host = ball.surface;
+    d.x = impact.x;
+    d.y = impact.y - rng.range(3.f, 6.f);
+    if (i < 0) {
+      d.kind = 2;
+      d.r = rng.range(3.f, 8.f);
+      d.vx = rng.range(-115.f, 115.f);
+      d.vy = rng.range(-155.f, -55.f);
+      d.maxLife = rng.range(0.35f, 0.60f);
+      d.initialAlpha = rng.range(0.55f, 0.80f);
+    } else {
+      // Stratify across the fan so even a small burst always reaches both sides.
+      const float u = (i + rng.uniform()) / chunks;
+      d.vx = 720.f * u - 360.f;
+      d.vy = -rng.range(90.f, 320.f);
+      d.r = rng.range(1.5f, 4.f);
+      d.rot = rng.range(0.f, 2.f * kPi);
+      d.vr = (i % 2 ? 1.f : -1.f) * rng.range(4.f, 13.f);
+      d.maxLife = rng.range(0.45f, 0.80f);
+      d.initialAlpha = rng.range(0.85f, 1.f);
+      d.tint = i % 3 ? 0xFFFFFF : 0xDCE9FF;
+    }
+    d.alpha = d.initialAlpha;
+    debris.push_back(d);
+  }
 }
 
 void World::puff(Vec2 at, int count, float scale) {

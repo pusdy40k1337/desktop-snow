@@ -1689,7 +1689,8 @@ void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r,
   (void)f;
   if (!dc_ || r < 0.5f || alpha <= 0.01f) return;
   const Painter p(dc_, brush_, roundCap_.Get());
-  uint32_t seed = static_cast<uint32_t>(rot * 1000.f) ^ 0x9E3779B9u;
+  // Keep the silhouette stable as it rotates, including negative angles.
+  uint32_t seed = static_cast<uint32_t>(r * 1000.f) ^ 0x9E3779B9u;
   auto rnd = [&seed]() {
     seed ^= seed << 13;
     seed ^= seed >> 17;
