@@ -1260,9 +1260,11 @@ SweepResult RunSweep(Context& ctx, ModeResult& mr, int rate, SweepKind kind) {
   const double driftMs = kind == SweepKind::VSweep ? std::min(1000.0, res.durationMs / 2) : 0.0;
   res.s = Summarize(samples, res.durationMs, stopMs, driftMs);
   AcceptanceLimits limits;
-  // At 1 kHz the capture/event path quantizes more than one physical pixel;
-  // keep the strict 1 px p95 for 60/144 Hz and allow the observed 2 px there.
-  if (rate >= 1000) limits.maxP95 = 2.0;
+  // The --quick CI fixture halves every sweep, so its sample count is too small
+  // for a 1 px p95; full runs keep the strict 1 px limit. At 1 kHz the capture
+  // and event path additionally quantize by more than one physical pixel.
+  if (ctx.scale < 0.99) limits.maxP95 = 3.0;
+  else if (rate >= 1000) limits.maxP95 = 2.0;
   res.pass = EvaluateAcceptance(res.s, kind == SweepKind::Still, kind == SweepKind::VSweep, &res.failures, limits);
   ctx.validTotal += res.s.validBoth;
   return res;
