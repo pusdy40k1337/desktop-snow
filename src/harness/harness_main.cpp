@@ -2501,9 +2501,14 @@ bool RunIntegration(const Options& opt) {
     bool positioned = false;
     DWORD error = ERROR_SUCCESS;
     wt.Invoke([&] {
+      // Exercise a foreground transition. A background, no-activate request
+      // may succeed without Windows actually raising the test window.
+      SetForegroundWindow(wnd);
       positioned = SetWindowPos(wnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != FALSE;
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW) != FALSE;
       if (!positioned) error = GetLastError();
+      Printf("  requested {}, immediate host band={}, foreground={}\n",
+             topmost ? "topmost" : "normal", band(wnd), GetForegroundWindow() == wnd);
     });
     if (positioned && WaitForIntegrationProbe([&] { return ordered(topmost); })) return true;
 
@@ -2528,11 +2533,12 @@ bool RunIntegration(const Options& opt) {
   const int coverY = hostFrame.top - 2;
   if (haveFrame) {
     wt.Invoke([&] {
-      higher = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kTargetClass, L"Integration occluder",
+      higher = CreateWindowExW(WS_EX_TOOLWINDOW, kTargetClass, L"Integration occluder",
                                WS_POPUP, coverX - 40, coverY - 16, 80, 52, nullptr, nullptr,
                                GetModuleHandleW(nullptr), nullptr);
       if (higher) {
-        SetWindowPos(higher, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(higher, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(higher);
         UpdateWindow(higher);
       }
     });
@@ -2540,6 +2546,9 @@ bool RunIntegration(const Options& opt) {
   const bool occluded = higher && WaitForIntegrationProbe([&] {
     return ordered(false) && IsTestBlue(ReadScreenPixel(coverX, coverY)) && ReadLiveDrift(wnd) >= 2;
   });
+  if (!occluded)
+    Printf("  cover probe: adjacent={}, pixel={}, exposed samples={}, foreground={}\n",
+           ordered(false), ReadScreenPixel(coverX, coverY), ReadLiveDrift(wnd), GetForegroundWindow() == higher);
   if (higher) wt.Invoke([&] { DestroyWindow(higher); });
 
   HWND full = nullptr;
