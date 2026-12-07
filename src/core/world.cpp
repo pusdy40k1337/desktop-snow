@@ -478,7 +478,7 @@ float World::craterPile(uint64_t surfaceId, float localX, float halfWidth, float
   return it->second.pile.crater(localX, halfWidth, depth, dir);
 }
 
-float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area) {
+float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area, float* volume) {
   auto it = surfaces_.find(surfaceId);
   if (it == surfaces_.end() || !it->second.active) return radius;
   PileModel& pile = it->second.pile;
@@ -493,7 +493,26 @@ float World::scoopSnowball(uint64_t surfaceId, float from, float to, float radiu
     eatenMass += pile.carveBall(last ? to : x, radius, smooth);
     if (last) break;
   }
+  if (volume) *volume += eatenMass * pile.step();
   return GrowSnowball(area, eatenMass, minRadius);
+}
+
+// Only actual scooped volume is transferable. The minimum visual radius
+// and every decorative fragment have zero mass. Return overflow to the caller.
+float World::returnSnow(uint64_t id, float x, float volume) {
+  auto it = surfaces_.find(id);
+  if (it == surfaces_.end() || !it->second.active) return volume;
+  auto& s = it->second;
+  auto& pile = s.pile;
+  float left = volume / pile.step();
+  const int center = pile.columnAt(x);
+  for (int d = 0; d < pile.columns() && left > 0.f; ++d) {
+    if (center + d < pile.columns())
+      left = pile.depositAvailable(pile.columnCenter(center + d), left, s.exposed);
+    if (d && center >= d)
+      left = pile.depositAvailable(pile.columnCenter(center - d), left, s.exposed);
+  }
+  return left * pile.step();
 }
 
 void World::puff(Vec2 at, int count, float scale) {

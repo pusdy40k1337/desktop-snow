@@ -3,6 +3,7 @@
 // Portable and unit-tested; the Windows side feeds it piles and the cursor.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <span>
@@ -27,7 +28,7 @@ struct SnowballRollState {
   uint64_t surface = 0;
   float localX = 0.f;
   float y = 0.f;
-  float flightX = 0.f;
+  float flightX = 0.f, volume = 0.f;
   float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
   float grabOffsetX = 0.f;
   float grabOffsetY = 0.f;
@@ -91,8 +92,37 @@ inline constexpr float kBallGravity = 2400.f;
 inline constexpr float kBallRestitution = 0.28f;
 inline constexpr float kBallRestSpeed = 220.f;    // below this the ball just rests
 inline constexpr float kBallShatterSpeed = 450.f;  // hard hit: it breaks apart
-inline constexpr float kBallForceShatterTaskbar = 260.f;  // falling from a window onto the Dock/taskbar
-inline constexpr float kBallMaxThrow = 1400.f;
+inline constexpr float kBallMaxThrow = 2600.f;
+
+struct WindowInput;
+class ThrowHistory {
+ public:
+  void start(Vec2 p, uint32_t ms);
+  void sample(Vec2 p, uint32_t ms);
+  Vec2 velocity(uint32_t ms) const;
+ private:
+  struct Sample { Vec2 p; uint32_t ms; };
+  std::array<Sample, 128> ring_{};
+  unsigned next_ = 0, count_ = 0;
+};
+
+uint64_t BallLayer(uint64_t support, bool lifted, bool flying);
+void AdvanceBall(Vec2& p, Vec2& v, float& spin, float radius, RectI bounds, float dt);
+struct BallContact {
+  uint64_t id = 0;
+  bool side = false;
+  float top = 0;
+};
+BallContact FindBallContact(const World& world, std::span<const WindowInput> windows,
+                            Vec2 from, Vec2 to, float radius);
+enum class BallResponse { Roll, Bounce, Break };
+BallResponse ResolveContact(Vec2& velocity, bool side);
+struct Spray {
+  Vec2 velocity;
+  float radius, life;
+};
+int SprayCount(float& carry, float distance, float radius);
+Spray MakeSpray(Vec2 velocity, float radius, bool rolling, uint32_t seed);
 
 // One decorated edge a flying ball can land on. `z` follows the window order
 // (0 = topmost): a lower window must never catch a ball the top one covers.
@@ -163,11 +193,6 @@ inline bool BallShatters(float impactSpeed) { return impactSpeed >= kBallShatter
 // Vertical speed after a bounce, or 0 when the hit is too soft to bounce.
 inline float BallBounceSpeed(float impactSpeed) {
   return impactSpeed >= kBallRestSpeed ? -impactSpeed * kBallRestitution : 0.f;
-}
-
-// Throw velocity from the pointer, clamped so a flick cannot teleport the ball.
-inline float BallThrowSpeed(float pointerSpeed, float scale = 1.f) {
-  return std::clamp(pointerSpeed, -kBallMaxThrow * scale, kBallMaxThrow * scale);
 }
 
 // ---- three-layer burst ------------------------------------------------------

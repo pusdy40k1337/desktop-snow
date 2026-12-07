@@ -1357,3 +1357,48 @@ TEST(drag_shake_threshold_zero_sheds_even_slowly_and_preserves_volume) {
   CHECK(added >= 0.f);
   CHECK(added <= removed + 0.05f);
 }
+
+TEST(throw_hits_actual_drift_and_visible_side_only) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  auto edge = Win(1, {300, 500, 700, 800}, 4);
+  w.update(0, 0, {edge});
+  w.depositPile(1, 100, 90);
+  const float top = World::SurfaceY(*w.surface(1), 400);
+  CHECK(top < 500);
+  const Vec2 a(400, top - 11), b(400, top - 9);
+  CHECK(FindBallContact(w, {}, a, b, 10).id == 1);
+  auto cover = Win(2, {390, 300, 450, 510}, 1);
+  CHECK(!FindBallContact(w, {&cover, 1}, a, b, 10).id);
+  cover.z = 5;
+  CHECK(FindBallContact(w, {&cover, 1}, a, b, 10).id == 1);
+  const auto side = FindBallContact(w, {}, {289, 600}, {291, 600}, 10);
+  CHECK(side.id == 1 && side.side && BallShatters(1200));
+  CHECK(!FindBallContact(w, {}, {289, 850}, {291, 850}, 10).id);
+}
+
+TEST(throw_returns_only_scooped_volume_across_dpi) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  auto edge = Win(1, {300, 500, 700, 800}, 1);
+  auto bar = Win(2, {0, 1040, 1920, 1080}, 0);
+  bar.isTaskbar = true;
+  bar.scale = 2;
+  w.update(0, 0, {edge, bar});
+  w.depositPile(1, 100, 160);
+  const auto& source = w.surface(1)->pile;
+  const auto& target = w.surface(2)->pile;
+  const float before = source.volume(), floor = target.volume();
+  float area = 0, volume = 0;
+  w.scoopSnowball(1, 60, 140, 8, 8, area, &volume);
+  const float removed = before - source.volume();
+  CHECK(removed > 0);
+  CHECK_NEAR(volume, removed, 0.001);
+  CHECK_NEAR(w.returnSnow(2, 400, volume), 0, 0.001);
+  w.returnSnow(2, 400, 0);
+  CHECK_NEAR(target.volume() - floor, removed, 0.001);
+  CHECK(target.volume() - floor <= removed + 0.001f);
+  CHECK(FindBallContact(w, {}, {800, 1029}, {800, 1031}, 10).id == 2);
+}

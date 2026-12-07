@@ -296,3 +296,70 @@ TEST(taskbar_body_guard_preserves_system_clicks_in_virtual_coordinates) {
   CHECK(!SnowballTaskbarBodyHit(taskbar, -55, 130));
 }
 
+
+TEST(throw_uses_active_motion_across_tick_wrap_and_expires) {
+  ThrowHistory h;
+  h.start({0, 0}, UINT32_MAX - 29);
+  h.sample({30, -15}, 0);
+  h.sample({60, -30}, 30);
+  h.sample({60, -30}, 85);
+  CHECK_NEAR(h.velocity(85).x, 1000.f, 0.01);
+  CHECK_NEAR(h.velocity(85).y, -500.f, 0.01);
+  CHECK(h.velocity(91).length() == 0.f);
+  h.sample({61, -30}, 200);
+  CHECK(h.velocity(200).length() < 100.f);
+}
+
+TEST(throw_ring_caps_vector_and_keeps_diagonal_direction) {
+  ThrowHistory h;
+  h.start({}, 0);
+  for (unsigned i = 1; i <= 300; ++i) h.sample({4.f * i, -4.f * i}, i);
+  const auto v = h.velocity(301);
+  CHECK_NEAR(v.length(), 2600.f, 0.01);
+  CHECK_NEAR(v.x, -v.y, 0.01);
+  CHECK(v.x > 0);
+}
+
+TEST(throw_arc_spin_bounds_and_canvas_transfer) {
+  const RectI screen(-900, 0, 1000, 900);
+  Vec2 p(0, 400), v(500, -600);
+  float spin = 0;
+  CHECK(BallLayer(7, false, false) == 7);
+  CHECK(BallLayer(7, true, false) == 0);
+  CHECK(BallLayer(7, false, true) == 0);
+  for (int i = 0; i < 20; ++i) AdvanceBall(p, v, spin, 10, screen, 0.01f);
+  CHECK(p.y < 400 && p.x > 0 && v.x < 500 && spin > 0);
+  for (int i = 0; i < 40; ++i) AdvanceBall(p, v, spin, 10, screen, 0.01f);
+  CHECK(p.y > 400 && v.y > 0);
+  p = {-889, 11};
+  v = {-800, -700};
+  AdvanceBall(p, v, spin, 10, screen, 0.01f);
+  CHECK(p.x >= -890 && p.y >= 10 && v.x > 0 && v.y > 0 && v.length() < 1000);
+  p.x = 990;
+  AdvanceBall(p, v, spin, 10, screen, 0.01f);
+  CHECK(v.x < 0);
+  CHECK(BallLayer(9, false, false) == 9);
+}
+
+TEST(throw_spray_scales_with_distance_and_scrapes_backwards) {
+  float a = 0, b = 0;
+  CHECK(SprayCount(a, 50, 6) < SprayCount(b, 50, 30));
+  CHECK(SprayCount(a, 5000, 30) == 24);
+  const auto roll = MakeSpray({400, 0}, 10, true, 23);
+  CHECK(roll.velocity.x < 0 && roll.velocity.y < 0 && roll.life > 0);
+  CHECK(MakeSpray({-400, 0}, 10, true, 23).velocity.x > 0);
+  const auto air = MakeSpray({1500, 0}, 15, false, 50);
+  CHECK(air.velocity.x > 0 && air.velocity.x < 1500 && air.radius > 0);
+}
+
+TEST(throw_grazing_landing_keeps_roll_and_hard_normal_impact_breaks) {
+  Vec2 v(1800, 100);
+  CHECK(ResolveContact(v, false) == BallResponse::Roll);
+  CHECK(v.x > 0 && v.x < 1800 && v.y == 0);
+  CHECK(ResolveContact(v, true) == BallResponse::Break);
+  v = {150, 300};
+  CHECK(ResolveContact(v, true) == BallResponse::Bounce && v.x < 0);
+  CHECK(ResolveContact(v, false) == BallResponse::Bounce && v.y < 0);
+  v = {0, 900};
+  CHECK(ResolveContact(v, false) == BallResponse::Break);
+}

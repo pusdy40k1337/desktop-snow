@@ -160,7 +160,8 @@ class World {
   void puff(Vec2 p, int count, float scale);
   // A rolling snowball scooped the snow in [x0, x1) local px of this edge.
   // Returns the collected mass (height-px); the pile keeps its own relaxation.
-  float scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area);
+  float scoopSnowball(uint64_t surfaceId, float from, float to, float radius, float minRadius, float& area, float* volume = nullptr);
+  float returnSnow(uint64_t id, float x, float volume);
   // A resting snowball presses the drift under it (arc dent, snow to the rim).
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
   // Bump of snow left where a snowball shattered.

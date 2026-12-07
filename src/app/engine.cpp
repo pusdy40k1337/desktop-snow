@@ -289,6 +289,7 @@ struct Engine::Impl {
   // is released, can be picked up again and stacked into a snowman.
   struct Ball : SnowballRollState {
     uint32_t id = 0;
+    float spray = 0;
     float vy = 0;       // falling speed after release in the air
     float vx = 0;       // horizontal speed in flight / sliding after a landing
     bool falling = false;
@@ -300,7 +301,7 @@ struct Engine::Impl {
     int hitDir = 1;
     float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
     double squashT0 = -1;  // impact squash start; burst when it elapses
-    float burstVx = 0, burstVy = 0, burstSpeed = 0;
+    float burstVx = 0, burstSpeed = 0;
   };
   std::vector<Ball> balls;
   uint32_t nextBallId = 1;
@@ -350,7 +351,9 @@ struct Engine::Impl {
     float centerX = 0.f;
     uint64_t host = 0;
     Vec2 local{};
+    Vec2 impulse{};
   };
+  ThrowHistory history;  // hook thread only
   SnowballButton mouseButton;  // hook thread only
   bool swallowHookUp = false;
   std::mutex clickMutex;
@@ -366,23 +369,19 @@ struct Engine::Impl {
   static DWORD WINAPI HookThreadMain(LPVOID self);
   static Impl* hookOwner;
   double ballLastNow = 0;
-  // Horizontal pointer velocity at the most recent render sample.
-  std::optional<float> previousPointerX;
   // True while a ball is held/sculpted: the cursor must not erase the drift.
   bool sculpting = false;
   struct BallDebris {
-    int kind = 0;  // 0 = irregular chunk, 1 = cold grain
+    int kind = 0;  // 0 = irregular chunk, 1 = cold grain, 2 = powder
     float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
-    float px = 0, py = 0;  // previous position: motion streaks
     float rot = 0, vr = 0;
     uint32_t tint = 0xFFFFFF;
-    float craterX = 0, craterR = 0;
     float life = 0, maxLife = 1.2f, alpha = 1.f;
-    float settleT = -1.f;  // >= 0: sinking into the drift while fading
-    double nextShed = 0;   // chunks shed grains on this schedule
   };
   std::vector<BallDebris> ballDebris;
-  std::vector<BallEdge> BallEdges() const;
+  static constexpr size_t debrisLimit = 512;
+  uint32_t spraySeed = 1;
+  void EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling);
   void UpdateBallDebris(double now, float dt);
   void BurstBall(Ball& b, double now);
   std::vector<uint32_t> goneBalls;
@@ -470,7 +469,7 @@ struct Engine::Impl {
   bool DrawDecorateUi(const Overlay& ov);
   // Snowball rolling: press on a snow drift, drag to scoop it up and grow.
   static LRESULT CALLBACK MouseHookProc(int code, WPARAM w, LPARAM l);
-  bool OnSnowballMouse(const SnowballClick& click, float dt);
+  bool OnSnowballMouse(const SnowballClick& click);
   void UpdateSnowball(double now, float dt, std::optional<POINT> cursor);
   void UpdateHeldSnowball(Ball& b, std::optional<POINT> pointer);
   void MoveTowerPress(float pointerX);
@@ -2391,23 +2390,39 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     for (const auto& b : balls)
       if (!BallCanvasHost(b)) content = DrawBall(b, ov.rect, f) || content;
+#ifdef SNOW_HAS_SPRITE_BATCH
+    sprRects.clear();
+    sprColors.clear();
+#endif
     for (const auto& d : ballDebris) {
-      if (!ov.rect.containsF(d.x, d.y) || d.r <= 0.2f) continue;
-      const D2D1_POINT_2F c = D2D1::Point2F(d.x, d.y);
-      if (d.kind == 0) {
-        decorR.DrawSnowChunk(f, c, d.r, d.rot, d.tint, d.alpha);
-      } else {
-        const float sp = std::sqrt(d.vx * d.vx + d.vy * d.vy);
-        if (sp > 260.f) {
-          const float len = std::min(22.f, sp * 0.02f);
-          const D2D1_POINT_2F from = D2D1::Point2F(d.x - d.vx / sp * len, d.y - d.vy / sp * len);
-          decorR.DrawSnowStreak(f, from, c, std::max(0.7f, d.r * 1.1f), d.tint);
-        } else {
-          decorR.DrawSnowGrain(f, c, d.r, d.tint, d.alpha);
-        }
-      }
+      if (!ov.rect.containsF(d.x, d.y)) continue;
+      const auto center = D2D1::Point2F(d.x, d.y);
       content = true;
+      if (!d.kind) {
+        decorR.DrawSnowChunk(f, center, d.r, d.rot, d.tint, d.alpha);
+        continue;
+      }
+#ifdef SNOW_HAS_SPRITE_BATCH
+      if (batch && dc3 && flakeBmp) {
+        sprRects.push_back(D2D1::RectF(d.x - d.r, d.y - d.r, d.x + d.r, d.y + d.r));
+        sprColors.push_back(D2D1::ColorF(d.tint, d.alpha));
+        continue;
+      }
+#endif
+      decorR.DrawSnowGrain(f, center, d.r, d.tint, d.alpha);
     }
+#ifdef SNOW_HAS_SPRITE_BATCH
+    if (!sprRects.empty()) {
+      const auto aa = dc->GetAntialiasMode();
+      dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+      batch->Clear();
+      batch->AddSprites(static_cast<UINT32>(sprRects.size()), sprRects.data(), nullptr, sprColors.data(), nullptr,
+                        sizeof(D2D1_RECT_F), 0, sizeof(D2D1_COLOR_F), 0);
+      dc3->DrawSpriteBatch(batch.Get(), flakeBmp.Get(), D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                           D2D1_SPRITE_OPTIONS_NONE);
+      dc->SetAntialiasMode(aa);
+    }
+#endif
     // Desktop-level content is painted behind the measured visible window bodies.
     for (const auto& w : inputs)
       if (!w.isTaskbar && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
@@ -2459,18 +2474,26 @@ LRESULT CALLBACK Engine::Impl::MouseHookProc(int code, WPARAM w, LPARAM l) {
   auto* self = hookOwner;
   if (code < 0 || !self) return CallNextHookEx(nullptr, code, w, l);
   const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(l);
+  const Vec2 point(static_cast<float>(ms->pt.x), static_cast<float>(ms->pt.y));
+  if (w == WM_MOUSEMOVE && self->swallowHookUp) self->history.sample(point, ms->time);
   if (w == WM_LBUTTONDOWN) {
     SetHookLeftButton(true);
     SnowballClick click{WM_LBUTTONDOWN, ms->pt};
     self->swallowHookUp = self->CanCaptureSnowballPress(ms->pt, click);
     if (self->swallowHookUp) {
+      self->history.start(point, ms->time);
       self->mouseButton.capture(ms->time);
       self->QueueSnowballClick(click);
       return 1;
     }
   } else if (w == WM_LBUTTONUP) {
     SetHookLeftButton(false);
-    if (self->mouseButton.release(ms->time)) self->QueueSnowballClick({WM_LBUTTONUP, ms->pt});
+    if (self->mouseButton.release(ms->time)) {
+      self->history.sample(point, ms->time);
+      SnowballClick up{WM_LBUTTONUP, ms->pt};
+      up.impulse = self->history.velocity(ms->time);
+      self->QueueSnowballClick(up);
+    }
     if (std::exchange(self->swallowHookUp, false)) return 1;
   }
   return CallNextHookEx(nullptr, code, w, l);
@@ -2503,7 +2526,10 @@ DWORD WINAPI Engine::Impl::HookThreadMain(LPVOID self) {
         SetHookLeftButton(false);
         POINT point{};
         const bool valid = GetCursorPos(&point) != FALSE;
-        impl->QueueSnowballClick({WM_LBUTTONUP, valid ? std::optional<POINT>(point) : std::nullopt});
+        SnowballClick up{WM_LBUTTONUP, valid ? std::optional<POINT>(point) : std::nullopt};
+        if (valid) impl->history.sample({static_cast<float>(point.x), static_cast<float>(point.y)}, msg.time);
+        up.impulse = impl->history.velocity(msg.time);
+        impl->QueueSnowballClick(up);
       }
     }
     TranslateMessage(&msg);
@@ -2686,7 +2712,7 @@ uint64_t Engine::Impl::BallCanvasHost(const Ball& b) const {
   if (b.atopOf) {
     if (const Ball* parent = FindBall(b.atopOf)) return BallCanvasHost(*parent);
   }
-  return b.held || b.falling ? 0 : b.surface;
+  return BallLayer(b.surface, b.held && b.lifted, b.falling);
 }
 
 Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) const {
@@ -2697,7 +2723,8 @@ Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) cons
     }
   }
   const float y = b.squashT0 >= 0 ? -b.radius * 0.45f : -b.radius + b.sinkOffset;
-  return {std::clamp(b.localX, 0.f, surface.pile.width()), y};
+  const float x = std::clamp(b.localX, 0.f, surface.pile.width());
+  return {x, y + World::SurfaceY(surface, surface.rect.left + x) - surface.rect.top};
 }
 
 Vec2 Engine::Impl::BallPos(const Ball& b) const {
@@ -2707,7 +2734,7 @@ Vec2 Engine::Impl::BallPos(const Ball& b) const {
       return {p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f};
     }
   }
-  if ((b.falling || b.held) && !b.atopOf) return {b.flightX, b.y};
+  if (b.falling || (b.held && b.lifted)) return {b.flightX, b.y};
   const Surface* surface = world.surface(b.surface);
   if (!surface) return {b.flightX, b.y};
   return RestingBallOffset(b, *surface) + Vec2(static_cast<float>(surface->rect.left),
@@ -2751,13 +2778,12 @@ void Engine::Impl::MoveTowerPress(float pointerX) {
     GrabSnowball(*picked, static_cast<float>(pressPoint.x), towerPressCenterX, static_cast<float>(pressPoint.y));
 }
 
-bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
+bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
   const auto pt = click.point;
   if (c.decorateMode || c.paused || !c.settings.extras.snowballs) return false;
   if (click.msg == WM_LBUTTONDOWN) {
     if (!pt) return false;
     pressPoint = *pt;
-    previousPointerX = static_cast<float>(pt->x);
     const Surface* host = click.host ? world.surface(click.host) : nullptr;
     if (click.host && (!host || !host->active)) return false;
     if (click.ball) {
@@ -2797,7 +2823,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
     b.localX = lx;
     b.flightX = static_cast<float>(pt->x);
     b.held = true;
-    b.radius = world.scoopSnowball(s->id, lx, lx, b.radius, b.radius0, b.area);
+    b.radius = world.scoopSnowball(s->id, lx, lx, b.radius, b.radius0, b.area, &b.volume);
     b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius);
     b.grabOffsetX = 0.f;
     b.grabOffsetY = b.y - static_cast<float>(pt->y);
@@ -2830,15 +2856,13 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
   const auto pointerX = pt ? std::optional<float>(static_cast<float>(pt->x)) : std::nullopt;
   UpdateHeldSnowball(*held, pt);
   if (!held->held) return true;
-  if (held->lifted) {
-    held->lifted = false;
-    held->held = false;
+  if (held->lifted || click.impulse.y < -120.f) {
+    if (!held->lifted) held->y = BallPos(*held).y - held->sinkOffset;
+    held->lifted = held->held = false;
     held->falling = true;
-    const float dx = pointerX && previousPointerX ? *pointerX - *previousPointerX : 0.f;
-    held->vx = std::clamp(dx / std::max(1e-3f, dt) * 0.9f, -kBallMaxThrow, kBallMaxThrow);
-    held->vy = 0.f;
+    held->vx = click.impulse.x;
+    held->vy = click.impulse.y;
     held->sinkOffset = 0.f;
-    sculpting = false;
     return true;
   }
   held->held = false;
@@ -2855,9 +2879,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click, float dt) {
       return true;
     }
   }
-  // Release preserves horizontal momentum. Pointer Y never lifts the ball.
-  const float dx = pointerX && previousPointerX ? *pointerX - *previousPointerX : 0.f;
-  held->vx = BallThrowSpeed(BallReleaseSpeed(dx / dt, true), 0.9f) * 0.9f;
+  held->vx = BallReleaseSpeed(click.impulse.x, true);
   world.pressPile(held->surface, held->localX, held->radius);
   return true;
 }
@@ -2930,24 +2952,24 @@ Engine::Impl::Ball* Engine::Impl::TowerRoot(Ball* b) {
   return b->stack >= 1 ? b : nullptr;
 }
 
-std::vector<BallEdge> Engine::Impl::BallEdges() const {
-  std::vector<BallEdge> edges;
-  edges.reserve(world.surfaces().size());
-  for (const Surface* s : world.drawOrder()) {
-    if (!s || !s->active || s->isTaskbar) continue;
-    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
-                             static_cast<float>(s->rect.top), s->z, true, false});
+void Engine::Impl::EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling) {
+  const int n = SprayCount(b.spray, delta.length(), b.radius);
+  for (int i = 0; i < n && ballDebris.size() < debrisLimit - 96; ++i) {
+    spraySeed = spraySeed * 1664525u + 1013904223u;
+    const Spray spray = MakeSpray(velocity, b.radius, rolling, spraySeed);
+    const Vec2 pos = start + delta * ((i + 0.5f) / n);
+    BallDebris d;
+    d.kind = 1;
+    d.x = pos.x;
+    d.y = pos.y;
+    d.vx = spray.velocity.x;
+    d.vy = spray.velocity.y;
+    d.r = spray.radius;
+    d.maxLife = spray.life;
+    ballDebris.push_back(d);
   }
-  std::sort(edges.begin(), edges.end(), [](const BallEdge& a, const BallEdge& b) { return a.z < b.z; });
-  for (const Surface* s : world.drawOrder()) {
-    if (!s || !s->active || !s->isTaskbar) continue;
-    edges.push_back(BallEdge{s->id, static_cast<float>(s->rect.left), static_cast<float>(s->rect.right),
-                             static_cast<float>(s->rect.top), 1 << 20, true, true});
-  }
-  return edges;
 }
 
-// Shatter pieces fall back onto the drift and melt into the pile where they land.
 void Engine::Impl::BurstBall(Ball& b, double now) {
   (void)now;
   b.squashT0 = -1;
@@ -2958,29 +2980,29 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
   }
   const float burst = std::max(b.burstSpeed, kBallShatterSpeed);
   const float impactVx = b.burstVx;
-  const float top = static_cast<float>(ns->rect.top);
+  const float top = b.y + b.radius * 0.45f;
   const uint32_t seed = b.id * 2654435761u;
   const int dir = impactVx >= 0.f ? 1 : -1;
-  const float flightX = static_cast<float>(ns->rect.left) + b.localX;
+  const float flightX = b.flightX;
   const float scale = ns->scale;
 
+  // Reserve the newest burst even during a rapid series of impacts.
+  if (ballDebris.size() > debrisLimit - 112)
+    ballDebris.erase(ballDebris.begin(), ballDebris.end() - (debrisLimit - 112));
   BurstChunk chunks[12];
   const int nc = BallBurstChunks(burst, impactVx, seed ^ 0x51ED270Bu, chunks, 12);
   for (int i = 0; i < nc; ++i) {
     BallDebris d;
     d.kind = 0;
-    d.x = d.px = flightX + chunks[i].vx * 0.004f;
-    d.y = d.py = top - chunks[i].r * scale * 0.9f;
+    d.x = flightX + chunks[i].vx * 0.004f;
+    d.y = top - chunks[i].r * scale * 0.9f;
     d.vx = chunks[i].vx * scale;
     d.vy = chunks[i].vy * scale;
-    d.r = chunks[i].r * scale;
+    d.r = std::clamp(chunks[i].r * scale, 3.f, 8.f);
     d.rot = chunks[i].rot;
     d.vr = chunks[i].vr;
     d.tint = (i % 3 == 0) ? 0xEEF5FF : 0xFFFFFF;
-    d.craterX = flightX;
-    d.craterR = b.radius * 1.6f;
     d.maxLife = 0.9f + static_cast<float>(i % 4) * 0.18f;
-    d.nextShed = 0.0;
     ballDebris.push_back(d);
   }
   BurstGrain grains[96];
@@ -2989,135 +3011,91 @@ void Engine::Impl::BurstBall(Ball& b, double now) {
   for (int i = 0; i < ng; ++i) {
     BallDebris d;
     d.kind = 1;
-    d.x = d.px = flightX + grains[i].vx * 0.0025f;
-    d.y = d.py = top - grains[i].r * scale;
+    d.x = flightX + grains[i].vx * 0.0025f;
+    d.y = top - grains[i].r * scale;
     d.vx = grains[i].vx * scale;
     d.vy = grains[i].vy * scale;
     d.r = grains[i].r * scale;
     d.tint = kTint[grains[i].tint % 3];
-    d.craterX = flightX;
-    d.craterR = b.radius * 1.6f;
     d.maxLife = 0.8f + static_cast<float>(i % 5) * 0.14f;
     ballDebris.push_back(d);
+  }
+  for (int i = 0; i < 15; ++i) {
+    BallDebris dust;
+    dust.kind = 2;
+    dust.x = flightX;
+    dust.y = top - b.radius;
+    dust.vx = (i - 7) * 21.f + impactVx * 0.07f;
+    dust.vy = -65.f - (i * 37 % 110);
+    dust.r = 5.f + i % 6;
+    dust.maxLife = 0.32f + 0.03f * (i % 5);
+    dust.alpha = 0.18f;
+    ballDebris.push_back(dust);
   }
   // Directed crater with pronounced ridges, depth scaled to the local drift.
   const float localH = ns->pile.heightAt(std::clamp(b.localX, 0.f, ns->pile.width()));
   world.craterPile(ns->id, b.localX, b.radius * 1.3f,
                    BallImpactDentDepth(b.radius, b.burstSpeed, localH), dir);
+  b.volume = world.returnSnow(ns->id, b.localX, b.volume);
+  if (b.volume > 0.f) {
+    // Saturated or occluded destination: try other exposed drifts in distance order.
+    std::vector<std::pair<float, uint64_t>> nearby;
+    for (const Surface* other : world.drawOrder()) {
+      if (!other->active || other == ns) continue;
+      const float x = std::clamp(flightX, static_cast<float>(other->rect.left),
+                                 static_cast<float>(other->rect.right));
+      nearby.emplace_back(Vec2(x - flightX, World::SurfaceY(*other, x) - top).length(), other->id);
+    }
+    std::sort(nearby.begin(), nearby.end());
+    for (const auto& candidate : nearby) {
+      const Surface* other = world.surface(candidate.second);
+      b.volume = world.returnSnow(other->id, flightX - other->rect.left, b.volume);
+      if (b.volume <= 0.f) break;
+    }
+  }
   goneBalls.push_back(b.id);
 }
 
 void Engine::Impl::UpdateBallDebris(double now, float dt) {
   (void)now;
   if (ballDebris.empty()) return;
-  const std::vector<BallEdge> edges = BallEdges();
-  static const uint32_t kTint[3] = {0xFFFFFF, 0xEEF5FF, 0xDCE9FF};
-  static uint32_t shedSeed = 0x1234567u;
-  std::vector<BallDebris> born;
-  born.reserve(64);
   for (auto& d : ballDebris) {
     d.life += dt;
-    if (d.settleT >= 0.f) {
-      // Sinking into the drift: 2-3 px down while alpha goes to zero.
-      d.settleT += dt;
-      d.y += 16.f * dt;
-      d.alpha = std::max(0.f, 1.f - d.settleT / 0.15f);
-      if (d.settleT >= 0.15f) d.r = 0.f;
-      continue;
-    }
-    d.alpha = ParticleFadeAlpha(d.life, d.maxLife);
-    d.px = d.x;
-    d.py = d.y;
-    const bool grain = d.kind == 1;
-    if (!grain && static_cast<double>(d.life) >= d.nextShed && ballDebris.size() < 420) {
-      // Chunks crumble in flight: 1-2 grains every 25-35 ms leave a trail.
-      BurstGrain shed[2];
-      shedSeed ^= static_cast<uint32_t>(d.x * 7.f) + 0x9E3779B9u;
-      const int nshed = BallChunkShed(shedSeed, d.vx, d.vy, shed, 2);
-      for (int k = 0; k < nshed; ++k) {
-        BallDebris g;
-        g.kind = 1;
-        g.x = g.px = d.x + static_cast<float>(k) * 2.f;
-        g.y = g.py = d.y + 1.f;
-        g.vx = shed[k].vx * 0.22f + d.vx * 0.10f;
-        g.vy = shed[k].vy * 0.22f + d.vy * 0.08f;
-        g.r = shed[k].r * std::max(0.6f, d.r * 0.12f);
-        g.tint = kTint[shed[k].tint % 3];
-        g.maxLife = 0.7f + static_cast<float>(k) * 0.2f;
-        born.push_back(g);
-      }
-      shedSeed = shedSeed * 1664525u + 1013904223u;
-      d.nextShed = static_cast<double>(d.life) + 0.025 + static_cast<double>(shedSeed % 11u) * 0.001;
-    }
-    // Quadratic air drag: fast spray brakes hard, slow crumbs drift down.
-    const float speed = std::sqrt(d.vx * d.vx + d.vy * d.vy);
-    const float k = grain ? 0.0030f : 0.0012f;
-    d.vx -= d.vx * speed * k * dt;
-    d.vy += (grain ? 1250.f : 1650.f) * dt - d.vy * speed * k * dt;
+    const float t = std::min(1.f, d.life / d.maxLife);
+    const bool dust = d.kind == 2;
+    d.alpha = dust ? 0.18f * (1.f - t) : 1.f - t * t;
+    if (dust) d.r += 18.f * dt;
+    const float drag = std::exp(-(d.kind == 0 ? 1.4f : 5.f) * dt);
+    d.vx *= drag;
+    d.vy = d.vy * drag + (dust ? 70.f : d.kind == 0 ? 1650.f : 520.f) * dt;
     d.x += d.vx * dt;
     d.y += d.vy * dt;
     d.rot += d.vr * dt;
-
-    int best = -1, bestZ = 0;
-    for (int i = 0; i < static_cast<int>(edges.size()); ++i) {
-      const BallEdge& e = edges[i];
-      if (!e.active || d.x < e.left || d.x > e.right) continue;
-      if (d.y < e.topY) continue;
-      if (best < 0 || e.z < bestZ) {
-        best = i;
-        bestZ = e.z;
-      }
-    }
-    if (best >= 0) {
-      const BallEdge& e = edges[best];
-      const Surface* sf = world.surface(e.id);
-      if (sf && sf->pile.width() > 0.f) {
-        const float depositX = AvoidCraterDepositX(d.x, d.craterX, d.craterR);
-        const float lx = std::clamp(depositX - static_cast<float>(sf->rect.left), 0.f, sf->pile.width());
-        const float top = static_cast<float>(sf->rect.top);
-        if (!grain) {
-          // A chunk does not bounce like rubber: it cracks into 2-3 grains and
-          // soaks into the drift on the spot.
-          const int split = 2 + static_cast<int>(d.tint % 2);
-          for (int k2 = 0; k2 < split; ++k2) {
-            BallDebris g;
-            g.kind = 1;
-            g.x = g.px = d.x + (static_cast<float>(k2) - 0.5f) * d.r * 0.8f;
-            g.y = g.py = top - 1.f;
-            g.vx = d.vx * 0.35f + (static_cast<float>(k2) - 1.f) * 40.f;
-            g.vy = -60.f - static_cast<float>(k2) * 25.f;
-            g.r = std::max(0.8f, d.r * 0.35f);
-            g.tint = kTint[static_cast<size_t>(k2) % 3];
-            g.maxLife = 0.8f;
-            born.push_back(g);
-          }
-          world.depositPile(e.id, lx, d.r * 0.45f);
-        } else {
-          world.depositPile(e.id, lx, std::max(0.4f, d.r * 0.4f));
-        }
-        d.y = top - 1.f;
-        d.vx = 0.f;
-        d.vy = 0.f;
-        d.settleT = 0.f;
-      }
-      continue;
-    } else if (d.y > 4000.f) {
-      d.r = 0.f;
-    }
   }
-  ballDebris.insert(ballDebris.end(), born.begin(), born.end());
-  ballDebris.erase(std::remove_if(ballDebris.begin(), ballDebris.end(), [](const BallDebris& d) { return d.r <= 0.f; }),
-                   ballDebris.end());
+  std::erase_if(ballDebris, [](const BallDebris& d) { return d.life >= d.maxLife; });
 }
 
 void Engine::Impl::UpdateHeldSnowball(Ball& b, std::optional<POINT> pointer) {
   const auto point = pointer ? std::optional<Vec2>(Vec2(static_cast<float>(pointer->x), static_cast<float>(pointer->y)))
                              : std::nullopt;
+  const float oldX = b.flightX;
+  const bool lifted = b.lifted;
   const SnowballRoll roll = MoveHeldSnowball(world, b, point);
+  if (roll != SnowballRoll::SupportLost && roll != SnowballRoll::Held && point) {
+    // Keep capture across a window edge until the actual button-up event.
+    b.lifted = true;
+    b.flightX = point->x + b.grabOffsetX;
+    b.y = point->y + b.grabOffsetY;
+    return;
+  }
+  if (!lifted && !b.lifted) {
+    const float dx = b.flightX - oldX;
+    EmitSpray(b, {oldX, BallPos(b).y + b.radius}, {dx, 0}, {dx * 60.f, 0}, true);
+  }
   if (roll == SnowballRoll::Held) return;
   b.held = false;
   b.falling = true;
-  b.vx = roll == SnowballRoll::FellLeft ? -140.f : roll == SnowballRoll::FellRight ? 140.f : 0.f;
+  b.vx = 0.f;
   b.vy = 0.f;
   sculpting = false;
 }
@@ -3129,27 +3107,23 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
   for (const auto& click : frameClicks) {
     if (click.msg == WM_LBUTTONDOWN) {
       rejectedClickTarget = nullptr;
-      if (sculpting) OnSnowballMouse({WM_LBUTTONUP, std::nullopt}, dt);
+      if (sculpting) OnSnowballMouse({WM_LBUTTONUP, std::nullopt});
     }
-    if ((rejectedClickTarget || !OnSnowballMouse(click, dt)) && click.point)
+    if ((rejectedClickTarget || !OnSnowballMouse(click)) && click.point)
       ForwardRejectedSnowballClick(click.msg, *click.point);
     else if (click.msg == WM_LBUTTONUP) rejectedClickTarget = nullptr;
   }
   frameClicks.clear();
-  previousPointerX = pointerX;
   if (c.decorateMode || c.paused || !c.settings.extras.snowballs) {
     for (auto& b : balls) {
       b.held = false;
-      b.falling = false;
+      if (!c.paused) b.falling = false;
     }
     towerPressId = 0;
     sculpting = false;
     return;
   }
   if (pointerX) MoveTowerPress(*pointerX);
-
-  // Landing candidates: active windows topmost first, the taskbar last.
-  const std::vector<BallEdge> edges = BallEdges();
 
   goneBalls.clear();
   for (auto& b : balls) {
@@ -3179,107 +3153,119 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
       if (lost) {
         b.flightX = s ? static_cast<float>(s->rect.left) + b.localX : b.flightX;
         b.falling = true;
-        b.vx = 0.f;
         b.vy = 0.f;
       }
     }
 
     if (b.falling) {
-      const float prevBottom = b.y + b.radius;
-      b.vy += kBallGravity * dt;
-      b.vx *= std::exp(-0.7f * dt);
-      b.flightX += b.vx * dt;
-      b.y += b.vy * dt;
-      const float currBottom = b.y + b.radius;
-      bool onBall = false;
-      if (b.vy > 0.f) {
-        for (auto& host : balls) {
-          if (&host == &b || host.held || host.falling || host.squashT0 >= 0 || host.hitT0 >= 0) continue;
-          if (host.stack >= 2) continue;
-          const Vec2 hp = BallPos(host);
-          if (std::fabs(b.flightX - hp.x) > host.radius * 0.9f) continue;
-          const float hostTop = hp.y - host.radius;
-          if (prevBottom <= hostTop && currBottom >= hostTop) {
+      if (monitors.empty()) continue;
+      int monitor = World::MonitorIndexAt(monitors, b.flightX, b.y);
+      if (monitor < 0) {
+        // The centre can cross the bottom before the trailing edge leaves.
+        monitor = World::MonitorIndexAt(monitors, b.flightX, b.y - b.radius);
+        if (monitor < 0) {
+          goneBalls.push_back(b.id);
+          continue;
+        }
+      }
+      if (world.monitorPaused(monitor)) continue;
+      const RectI bounds = monitors[monitor].rect;
+      // Keep each sweep shorter than a small ball, including on slow frames.
+      const int steps = std::max(1, static_cast<int>(std::ceil(dt *
+          (Vec2(b.vx, b.vy).length() + kBallGravity * dt) / 2.f)));
+      for (int step = 0; step < steps && b.falling; ++step) {
+        const Vec2 old(b.flightX, b.y);
+        Vec2 pos = old, velocity(b.vx, b.vy);
+        AdvanceBall(pos, velocity, b.spin, b.radius, bounds, dt / steps);
+        EmitSpray(b, old, pos - old, velocity, false);
+        b.flightX = pos.x;
+        b.y = pos.y;
+        b.vx = velocity.x;
+        b.vy = velocity.y;
+        if (b.y - b.radius > bounds.bottom) {
+          goneBalls.push_back(b.id);
+          break;
+        }
+        if (b.vy > 0.f && !BallShatters(b.vy)) {
+          for (auto& host : balls) {
+            if (&host == &b || host.held || host.falling || host.squashT0 >= 0 ||
+                host.hitT0 >= 0 || host.stack >= 2) continue;
+            const Vec2 hp = BallPos(host);
+            if (std::fabs(pos.x - hp.x) > host.radius * 0.9f ||
+                old.y + b.radius > hp.y - host.radius || pos.y + b.radius < hp.y - host.radius) continue;
+            const Surface* support = world.surface(host.surface);
+            if (!support || !support->active || std::any_of(inputs.begin(), inputs.end(), [&](const WindowInput& w) {
+                  return w.z < support->z && w.rect.containsF(hp.x, hp.y - host.radius);
+                })) continue;
             b.atopOf = host.id;
             b.surface = host.surface;
             b.localX = host.localX;
             b.tierIndex = ++host.stack;
             b.flightX = hp.x;
             b.falling = false;
-            b.vx = 0.f;
-            b.vy = 0.f;
-            onBall = true;
+            b.vx = b.vy = 0.f;
             break;
           }
         }
-      }
-      if (onBall) continue;
-      const float landTol = 2.5f * (s ? s->scale : 1.f);
-      int hit = BallLandingEdgeTol(prevBottom, currBottom, b.flightX, edges.data(),
-                                   static_cast<int>(edges.size()), landTol);
-      if (hit < 0) {
-        // The taskbar is an unconditional floor: a ball already a couple of
-        // pixels into the drift must not sink through it.
-        const int floorHit = BallTaskbarClamp(currBottom, b.flightX, edges.data(), static_cast<int>(edges.size()));
-        if (floorHit >= 0) hit = floorHit;
-      }
-      if (hit >= 0 && !edges[hit].taskbar &&
-          !BallOnEdgeSpan(b.flightX, edges[hit].left, edges[hit].right, b.radius)) {
-        hit = -1;  // near a corner there is nothing to rest on: it falls past
-      }
-      if (hit >= 0) {
-        const BallEdge& e = edges[hit];
-        const Surface* ns = world.surface(e.id);
-        if (ns) {
-          const uint64_t prevSurface = b.surface;
-          b.surface = e.id;
-          b.localX = std::clamp(b.flightX - static_cast<float>(ns->rect.left), 0.f,
-                                std::max(0.f, ns->pile.width()));
-          const float impact = std::fabs(b.vy);
-          const bool fromWindow = prevSurface != e.id;
-          const bool shatter = BallShatters(impact) ||
-                               (e.taskbar && fromWindow && impact >= kBallForceShatterTaskbar);
-          if (shatter) {
-            // Squash for ~40 ms first: the ball flattens against the surface
-            // (2-3 frames), then the burst is released from its centre.
-            b.squashT0 = now;
-            b.burstVx = b.vx;
-            b.burstVy = b.vy;
-            b.burstSpeed = impact;
-            b.falling = false;
-            b.vy = 0.f;
-            b.vx = 0.f;
-            b.localX = b.flightX - static_cast<float>(ns->rect.left);
-            b.flightX = static_cast<float>(ns->rect.left) + b.localX;
-            b.y = static_cast<float>(ns->rect.top) - b.radius * 0.45f;
-            continue;
-          }
-          // A soft landing still presses a visible dent: depth from the radius
-          // and the vertical impact, centre sinks ~28 % into it.
-          const float localH = ns->pile.heightAt(std::clamp(b.localX, 0.f, ns->pile.width()));
-          const float dent = BallImpactDentDepth(b.radius, impact, localH);
-          world.craterPile(ns->id, b.localX, b.radius * 1.1f, dent, b.vx >= 0.f ? 1 : -1);
-          b.sinkOffset = BallSinkOffset(dent);
-          b.y = static_cast<float>(ns->rect.top) - b.radius + b.sinkOffset;
-          b.vy = BallBounceSpeed(impact);
-          b.falling = b.vy != 0.f;  // soft hit: it stays lying on the edge
-          if (!b.falling) b.vx *= 0.2f;
-          if (b.falling) b.vx *= 0.6f;
+        if (!b.falling) break;
+        const auto hit = FindBallContact(world, inputs, old, pos, b.radius);
+        if (!hit.id) continue;
+        const Surface* ns = world.surface(hit.id);
+        const float impact = hit.side ? std::fabs(b.vx) : std::fabs(b.vy);
+        const auto response = ResolveContact(velocity, hit.side);
+        b.vx = velocity.x;
+        b.vy = velocity.y;
+        if (hit.side && response == BallResponse::Bounce) {
+          b.flightX = old.x;
+          continue;
         }
+        b.surface = hit.id;
+        b.localX = std::clamp(pos.x - ns->rect.left, 0.f, ns->pile.width());
+        b.falling = false;
+        if (response == BallResponse::Break) {
+          b.burstVx = b.vx;
+          b.burstSpeed = impact;
+          b.vx = b.vy = 0.f;
+          if (hit.side) {
+            // Burst at the side contact, without snapping up to the window top.
+            b.y -= b.radius * 0.45f;
+            BurstBall(b, now);
+          } else {
+            b.squashT0 = now;
+            b.y = hit.top - b.radius * 0.45f;
+          }
+          break;
+        }
+        b.sinkOffset = 1.f;
+        b.y = hit.top - b.radius + b.sinkOffset;
+        b.falling = response == BallResponse::Bounce;
       }
       continue;
     }
 
-    // Lying on its edge: rolling friction, a dent under the ball, and it rides
-    // the window when the window moves.
     if (s) {
-      b.vx *= std::exp(-6.f * dt);
+      b.vx *= std::exp(-3.6f * dt);
       if (std::fabs(b.vx) > 8.f) {
-        b.localX = std::clamp(b.localX + b.vx * dt, 0.f, std::max(0.f, s->pile.width()));
+        const Vec2 start = BallPos(b);
+        const float dx = b.vx * dt;
+        b.localX += dx;
+        b.spin += dx / b.radius;
+        EmitSpray(b, {start.x, start.y + b.radius}, {dx, 0}, {b.vx, 0}, true);
+      }
+      b.flightX = s->rect.left + b.localX;
+      if (s->isTaskbar && s->pile.width() > 2.f * b.radius) {
+        const float x = std::clamp(b.localX, b.radius, s->pile.width() - b.radius);
+        if (x != b.localX) b.vx *= -0.72f;
+        b.localX = x;
+        b.flightX = s->rect.left + x;
+      }
+      if (!BallOnEdgeSpan(b.flightX, s->rect.left, s->rect.right, b.radius)) {
+        b.falling = true;
+        b.vy = 0.f;
+        continue;
       }
       world.pressPile(b.surface, b.localX, b.radius);
-      b.y = BallSurfaceCenterY(static_cast<float>(s->rect.top), b.radius) + b.sinkOffset;
-      b.flightX = static_cast<float>(s->rect.left) + b.localX;
+      b.y = BallPos(b).y;
     }
   }
   UpdateBallDebris(now, dt);
