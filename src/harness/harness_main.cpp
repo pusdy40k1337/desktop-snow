@@ -2346,7 +2346,7 @@ bool RunIntegration(const Options& opt) {
     backdrop = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCanvasClass, L"Integration backdrop",
                                WS_POPUP | WS_VISIBLE, base.left - 100, base.top - 70, w + 230, h + 150,
                                nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    wnd = CreateWindowExW(0, kTargetClass, L"SnowHarness integration window (Explorer-like child storm)",
+    wnd = CreateWindowExW(WS_EX_TOPMOST, kTargetClass, L"SnowHarness integration window (Explorer-like child storm)",
                           WS_OVERLAPPEDWINDOW | WS_VISIBLE, base.left, base.top, w, h, nullptr, nullptr,
                           GetModuleHandleW(nullptr), nullptr);
     if (!wnd) return;
@@ -2359,6 +2359,7 @@ bool RunIntegration(const Options& opt) {
                       reinterpret_cast<HMENU>(static_cast<INT_PTR>(100 + i)), GetModuleHandleW(nullptr), nullptr);
     }
   });
+  Printf("  initial host topmost={}\n", (GetWindowLongPtrW(wnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
   r.windowCreated = wnd != nullptr;
   if (!r.windowCreated) {
     Printf("ERROR: CreateWindowExW failed (error {})\n", GetLastError());
@@ -2521,7 +2522,7 @@ bool RunIntegration(const Options& opt) {
            static_cast<const void*>(predecessor), DescribeWindow(predecessor), band(predecessor));
     return false;
   };
-  const bool topmostOrder = checkOrder(true);
+  const bool topmostOrder = ordered(true) || checkOrder(true);
   const bool normalOrder = checkOrder(false);
   const POINT caption{base.right - 25, base.top + 16};
   const bool captionPassthrough = returned && GetAncestor(WindowFromPoint(caption), GA_ROOT) == wnd;

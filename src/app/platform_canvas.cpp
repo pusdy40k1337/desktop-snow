@@ -218,7 +218,7 @@ void CanvasWindows::Sync() {
     if (it == native_.end()) {
       constexpr DWORD ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
                            WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP;
-      HWND hwnd = CreateWindowExW(ex, kCanvasClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+      HWND hwnd = CreateWindowExW(ex | (Topmost(host) ? WS_EX_TOPMOST : 0), kCanvasClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
                                   GetModuleHandleW(nullptr), nullptr);
       if (!hwnd) continue;
       SetPropW(hwnd, kCanvasHostProperty, host);
