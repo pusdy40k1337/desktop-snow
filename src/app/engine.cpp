@@ -1691,7 +1691,7 @@ bool Engine::Impl::DrawPile(const Surface& s, const RectI& rect, const RectI& vi
   }
   auto transform = D2D1::Matrix3x2F::Translation(static_cast<float>(rect.left), static_cast<float>(rect.top)) *
                    *D2D1::Matrix3x2F::ReinterpretBaseType(&base);
-  const float liveWidth = resizing ? static_cast<float>(rect.width()) : s.pile.width();
+  const float liveWidth = s.resizing ? static_cast<float>(rect.width()) : s.pile.width();
   if (g.width > 1.f && liveWidth > 1.f) {
     const float stretch = liveWidth / g.width;
     transform = D2D1::Matrix3x2F::Scale(stretch, 1.f) * transform;
