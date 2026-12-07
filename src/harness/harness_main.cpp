@@ -2433,6 +2433,75 @@ bool RunIntegration(const Options& opt) {
   Printf("  overlay background: {} (blue samples {}/3, pixel BGR {},{},{})\n",
          backgroundTransparent ? "transparent" : "OPAQUE/BLACK", blueSamples,
          static_cast<int>(GetBValue(probe)), static_cast<int>(GetGValue(probe)), static_cast<int>(GetRValue(probe)));
+  auto isTopmost = [](HWND hwnd) {
+    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+  };
+  auto ordered = [&](bool topmost) {
+    const HWND canvas = FindWindowSnow(wnd);
+    return canvas && GetWindow(wnd, GW_HWNDPREV) == canvas &&
+           isTopmost(wnd) == topmost && isTopmost(canvas) == topmost;
+  };
+  auto band = [&](HWND hwnd) { return !hwnd ? "missing" : isTopmost(hwnd) ? "topmost" : "normal"; };
+  auto checkOrder = [&](bool topmost) {
+    bool positioned = false;
+    DWORD error = ERROR_SUCCESS;
+    wt.Invoke([&] {
+      // Exercise a foreground transition. A background, no-activate request
+      // may succeed without Windows actually raising the test window.
+      SetForegroundWindow(wnd);
+      positioned = SetWindowPos(wnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW) != FALSE;
+      if (!positioned) error = GetLastError();
+      Printf("  requested {}, immediate host band={}, foreground={}\n",
+             topmost ? "topmost" : "normal", band(wnd), GetForegroundWindow() == wnd);
+    });
+    if (positioned && WaitForIntegrationProbe([&] { return ordered(topmost); })) return true;
+
+    const HWND canvas = FindWindowSnow(wnd);
+    const HWND predecessor = GetWindow(wnd, GW_HWNDPREV);
+    Printf("  canvas z-order to {} failed: SetWindowPos={} error={}, host band={}, canvas {:p} band={}, "
+           "host predecessor {:p} {} band={}\n",
+           topmost ? "topmost" : "normal", positioned, error, band(wnd),
+           static_cast<const void*>(canvas), band(canvas),
+           static_cast<const void*>(predecessor), DescribeWindow(predecessor), band(predecessor));
+    return false;
+  };
+  const bool topmostOrder = ordered(true) || checkOrder(true);
+  HWND higher = nullptr;
+  RECT hostFrame{};
+  const bool haveFrame = SUCCEEDED(DwmGetWindowAttribute(wnd, DWMWA_EXTENDED_FRAME_BOUNDS, &hostFrame, sizeof(hostFrame)));
+  const int coverX = (hostFrame.left + hostFrame.right) / 2;
+  const int coverY = hostFrame.top - 2;
+  // Verify snow at the exact pixel before covering it. The subsequent
+  // resize stress deliberately sheds snow and can empty this column.
+  const bool hadSnow = haveFrame && WaitForIntegrationProbe([&] {
+    const COLORREF pixel = ReadScreenPixel(coverX, coverY);
+    return pixel != CLR_INVALID && GetRValue(pixel) > 140 && GetGValue(pixel) > 155 && GetBValue(pixel) > 160;
+  }, 5000);
+  if (hadSnow) {
+    wt.Invoke([&] {
+      higher = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kTargetClass, L"Integration occluder",
+                               WS_POPUP, coverX - 40, coverY - 16, 80, 52, nullptr, nullptr,
+                               GetModuleHandleW(nullptr), nullptr);
+      if (higher) {
+        SetWindowPos(higher, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(higher);
+        UpdateWindow(higher);
+      }
+    });
+  }
+  const bool occluded = higher && WaitForIntegrationProbe([&] {
+    return ordered(true) && IsTestBlue(ReadScreenPixel(coverX, coverY)) && ReadLiveDrift(wnd) >= 2;
+  });
+  if (!occluded)
+    Printf("  cover probe: adjacent={}, pixel={}, exposed samples={}, foreground={}\n",
+           ordered(true), ReadScreenPixel(coverX, coverY), ReadLiveDrift(wnd), GetForegroundWindow() == higher);
+  if (higher) wt.Invoke([&] { DestroyWindow(higher); });
+
+  const bool normalOrder = checkOrder(false);
+  wt.Invoke([&] {
+    SetWindowPos(wnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  });
   const double idleStart = QpcToMs(Qpc()) / 1000.0;
   SleepMs(4000);
   const double idleEnd = QpcToMs(Qpc()) / 1000.0;
@@ -2473,6 +2542,11 @@ bool RunIntegration(const Options& opt) {
   for (int i = 0; i < 8; ++i) {
     resizeStep(i);
     const bool inside = WaitForIntegrationProbe([&] { return placedAtSize(i); }, 500);
+    if (!inside) {
+      RECT frame{}, ink{};
+      const bool live = ReadLiveCanvas(wnd, frame, ink);
+      Printf("  resize probe {} live={} frame=[{},{}] ink=[{},{}]\n", i, live, frame.left, frame.right, ink.left, ink.right);
+    }
     r.driftInside = r.driftInside && inside;
   }
   resizeStep(0);
@@ -2489,68 +2563,8 @@ bool RunIntegration(const Options& opt) {
   resizeStep(0);
   const bool returned = WaitForIntegrationProbe([&] { return placedAtSize(0); });
 
-  auto isTopmost = [](HWND hwnd) {
-    return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-  };
-  auto ordered = [&](bool topmost) {
-    const HWND canvas = FindWindowSnow(wnd);
-    return canvas && GetWindow(wnd, GW_HWNDPREV) == canvas &&
-           isTopmost(wnd) == topmost && isTopmost(canvas) == topmost;
-  };
-  auto band = [&](HWND hwnd) { return !hwnd ? "missing" : isTopmost(hwnd) ? "topmost" : "normal"; };
-  auto checkOrder = [&](bool topmost) {
-    bool positioned = false;
-    DWORD error = ERROR_SUCCESS;
-    wt.Invoke([&] {
-      // Exercise a foreground transition. A background, no-activate request
-      // may succeed without Windows actually raising the test window.
-      SetForegroundWindow(wnd);
-      positioned = SetWindowPos(wnd, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW) != FALSE;
-      if (!positioned) error = GetLastError();
-      Printf("  requested {}, immediate host band={}, foreground={}\n",
-             topmost ? "topmost" : "normal", band(wnd), GetForegroundWindow() == wnd);
-    });
-    if (positioned && WaitForIntegrationProbe([&] { return ordered(topmost); })) return true;
-
-    const HWND canvas = FindWindowSnow(wnd);
-    const HWND predecessor = GetWindow(wnd, GW_HWNDPREV);
-    Printf("  canvas z-order to {} failed: SetWindowPos={} error={}, host band={}, canvas {:p} band={}, "
-           "host predecessor {:p} {} band={}\n",
-           topmost ? "topmost" : "normal", positioned, error, band(wnd),
-           static_cast<const void*>(canvas), band(canvas),
-           static_cast<const void*>(predecessor), DescribeWindow(predecessor), band(predecessor));
-    return false;
-  };
-  const bool topmostOrder = ordered(true) || checkOrder(true);
-  const bool normalOrder = checkOrder(false);
   const POINT caption{base.right - 25, base.top + 16};
   const bool captionPassthrough = returned && GetAncestor(WindowFromPoint(caption), GA_ROOT) == wnd;
-
-  HWND higher = nullptr;
-  RECT hostFrame{};
-  const bool haveFrame = SUCCEEDED(DwmGetWindowAttribute(wnd, DWMWA_EXTENDED_FRAME_BOUNDS, &hostFrame, sizeof(hostFrame)));
-  const int coverX = (hostFrame.left + hostFrame.right) / 2;
-  const int coverY = hostFrame.top - 2;
-  if (haveFrame) {
-    wt.Invoke([&] {
-      higher = CreateWindowExW(WS_EX_TOOLWINDOW, kTargetClass, L"Integration occluder",
-                               WS_POPUP, coverX - 40, coverY - 16, 80, 52, nullptr, nullptr,
-                               GetModuleHandleW(nullptr), nullptr);
-      if (higher) {
-        SetWindowPos(higher, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-        SetForegroundWindow(higher);
-        UpdateWindow(higher);
-      }
-    });
-  }
-  const bool occluded = higher && WaitForIntegrationProbe([&] {
-    return ordered(false) && IsTestBlue(ReadScreenPixel(coverX, coverY)) && ReadLiveDrift(wnd) >= 2;
-  });
-  if (!occluded)
-    Printf("  cover probe: adjacent={}, pixel={}, exposed samples={}, foreground={}\n",
-           ordered(false), ReadScreenPixel(coverX, coverY), ReadLiveDrift(wnd), GetForegroundWindow() == higher);
-  if (higher) wt.Invoke([&] { DestroyWindow(higher); });
 
   HWND full = nullptr;
   wt.Invoke([&] {
