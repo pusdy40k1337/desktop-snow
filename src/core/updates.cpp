@@ -144,6 +144,47 @@ std::optional<Release> PickRelease(std::string_view latestJson, std::string_view
   return latest;
 }
 
+bool ParseAtomLatest(std::string_view xml, AtomRelease* out) {
+  if (!out) return false;
+  std::string bestTag, bestWhen;
+  std::size_t pos = 0;
+  while ((pos = xml.find("<entry>", pos)) != std::string_view::npos) {
+    const std::size_t end = xml.find("</entry>", pos);
+    if (end == std::string_view::npos) break;
+    const std::string_view entry = xml.substr(pos, end - pos);
+    std::string tag, when;
+    // <link ... href="https://github.com/<owner>/<repo>/releases/tag/<tag>"/>
+    const std::size_t link = entry.find("/releases/tag/");
+    if (link != std::string_view::npos) {
+      const std::size_t from = link + 14;
+      std::size_t to = from;
+      while (to < entry.size() && entry[to] != '"' && entry[to] != '<' && entry[to] != '?' &&
+             entry[to] != '\'' && entry[to] != '&') ++to;
+      tag = std::string(entry.substr(from, to - from));
+    }
+    const std::size_t u0 = entry.find("<updated>");
+    const std::size_t u1 = entry.find("</updated>", u0 == std::string_view::npos ? 0 : u0);
+    if (u0 != std::string_view::npos && u1 != std::string_view::npos && u1 > u0)
+      when = std::string(entry.substr(u0 + 9, u1 - u0 - 9));
+    if (!tag.empty() && (bestTag.empty() || when > bestWhen)) {
+      bestTag = tag;
+      bestWhen = when;
+    }
+    pos = end + 8;
+  }
+  if (bestTag.empty()) return false;
+  out->tag = bestTag;
+  out->published = bestWhen;
+  return true;
+}
+
+std::string AssetUrlForTag(std::string_view tag) {
+  std::string ver(tag);
+  if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
+  return "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + std::string(tag) +
+         "/DesktopSnow-" + ver + "-win64.zip";
+}
+
 std::wstring StartupCommand(std::wstring_view exe) {
   if (exe.empty() || exe.find_first_of(L"\"\r\n") != exe.npos || exe.find(L'\0') != exe.npos) return {};
   return L"\"" + std::wstring(exe) + L"\"";

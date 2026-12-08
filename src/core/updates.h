@@ -25,6 +25,21 @@ std::optional<Release> LatestPackage(std::string_view jsonText);
 // reply plus the /releases list reply. /latest is empty (HTTP 404) whenever
 // every release is a preview, so the list alone must be enough.
 std::optional<Release> PickRelease(std::string_view latestJson, std::string_view listJson);
+// True when a GitHub response status means the API refused us for rate limits
+// (per-IP or per-VPN quotas) rather than for a real error.
+inline bool UpdateRateLimited(int status) { return status == 403 || status == 429; }
+
+// One release named by https://github.com/<repo>/releases.atom - the feed the
+// web UI serves without the API rate limit.
+struct AtomRelease {
+  std::string tag, published;  // "v1.2.41-pre", RFC-3339 <updated>
+};
+// The newest <entry> of a releases.atom document.
+bool ParseAtomLatest(std::string_view xml, AtomRelease* out);
+// The portable ZIP URL for a tag, following the asset naming convention:
+// v1.2.41-pre -> .../download/v1.2.41-pre/DesktopSnow-1.2.41-pre-win64.zip
+std::string AssetUrlForTag(std::string_view tag);
+
 std::wstring StartupCommand(std::wstring_view exe);
 bool InteractiveOption(std::wstring_view option);
 }  // namespace snow

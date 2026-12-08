@@ -109,3 +109,44 @@ TEST(startup_command_and_offline_modes) {
   FromJson(ToJson(state), saved);
   CHECK(!saved.settings.autoUpdate);
 }
+
+TEST(update_rate_limited_statuses_fall_back_to_the_feed) {
+  // 403 and 429 are rate limits; anything else is a real failure.
+  CHECK(UpdateRateLimited(403));
+  CHECK(UpdateRateLimited(429));
+  CHECK(!UpdateRateLimited(404));
+  CHECK(!UpdateRateLimited(500));
+
+  const char* atom = R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Release notes from desktop-snow</title>
+  <entry>
+    <updated>2026-12-08T13:14:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/pusdy40k1337/desktop-snow/releases/tag/v1.2.41-pre"/>
+    <title>Desktop Snow 1.2.41 preview</title>
+  </entry>
+  <entry>
+    <updated>2026-12-08T12:51:25Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/pusdy40k1337/desktop-snow/releases/tag/v1.2.40-pre"/>
+    <title>Desktop Snow 1.2.40 preview</title>
+  </entry>
+</feed>)xml";
+  AtomRelease latest;
+  CHECK(ParseAtomLatest(atom, &latest));
+  CHECK(latest.tag == "v1.2.41-pre");  // the newest <updated> wins
+  CHECK(latest.published == "2026-12-08T13:14:00Z");
+  // The ZIP URL follows the asset naming convention of the tag.
+  CHECK(AssetUrlForTag(latest.tag) ==
+        "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.41-pre/"
+        "DesktopSnow-1.2.41-pre-win64.zip");
+  // A feed with no entries names no version.
+  AtomRelease none;
+  CHECK(!ParseAtomLatest("<feed></feed>", &none));
+  // The combined failure names the rate limit and the feed, not a bare status.
+  const std::string text = UpdateErrorText(
+      UpdateStage::Check,
+      "GitHub API is rate limited (HTTP 403) and the release feed failed too: cannot connect");
+  CHECK(text.find("rate limited") != std::string::npos);
+  CHECK(text.find("HTTP 403") != std::string::npos);
+  CHECK(text.find("release feed") != std::string::npos);
+}

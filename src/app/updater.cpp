@@ -23,19 +23,31 @@ void Require(bool ok, const std::string& why) {
 }
 
 // GitHub answers 403 to requests without a User-Agent; WinHTTP sends none by
-// default, so every request names the app explicitly.
-constexpr wchar_t kAgent[] = L"DesktopSnow-Updater/1.2.41 (github.com/pusdy40k1337/desktop-snow)";
+// default, so every request names the app with its version explicitly. No
+// Authorization header is sent anywhere: a stale or empty token is exactly what
+// turns update checks into HTTP 403s on shared/VPN addresses.
+const std::wstring& Agent() {
+  static const std::wstring agent = Widen("DesktopSnow/" SNOW_VERSION);
+  return agent;
+}
 
 Internet OpenSession() {
-  Internet session(WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+  Internet session(WinHttpOpen(Agent().c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                                WINHTTP_NO_PROXY_BYPASS, 0),
                    WinHttpCloseHandle);
   // AUTOMATIC_PROXY needs Windows 8.1+; fall back to the legacy default proxy.
   if (!session)
-    session.reset(WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+    session.reset(WinHttpOpen(Agent().c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                               WINHTTP_NO_PROXY_BYPASS, 0));
   return session;
 }
+
+// A non-200 answer with its status, so the caller can tell a rate limit apart
+// from a real failure and fall back to the release feed.
+struct HttpError : std::runtime_error {
+  explicit HttpError(std::string what, int code) : std::runtime_error(std::move(what)), status(code) {}
+  int status;
+};
 
 std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, UpdateStage stage,
                   bool allowMissing = false) {
@@ -50,8 +62,12 @@ std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, U
   DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;  // github.com -> objects.githubusercontent.com
   Require(request && WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)),
           UpdateErrorText(stage, "redirect policy"));
-  const std::wstring agentHeader = L"User-Agent: " + std::wstring(kAgent);
-  Require(WinHttpAddRequestHeaders(request.get(), agentHeader.c_str(), static_cast<DWORD>(-1),
+  const std::wstring headers = L"User-Agent: " + Agent() +
+                               L"
+Accept: application/vnd.github+json"
+                               L"
+X-GitHub-Api-Version: 2022-11-28";
+  Require(WinHttpAddRequestHeaders(request.get(), headers.c_str(), static_cast<DWORD>(-1),
                                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE),
           UpdateErrorText(stage, "request headers"));
   Require(WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -60,7 +76,8 @@ std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, U
   Require(WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                               nullptr, &status, &size, nullptr) != FALSE, UpdateErrorText(stage, "HTTP status"));
   if (allowMissing && status == 404) return {};
-  if (status != 200) throw std::runtime_error(UpdateErrorText(stage, "HTTP " + std::to_string(status)));
+  if (status != 200) throw HttpError(UpdateErrorText(stage, "HTTP " + std::to_string(status)),
+                                     static_cast<int>(status));
   std::string bytes;
   char buffer[32768];
   for (;;) {
@@ -218,16 +235,46 @@ try {
 )PS";
 }  // namespace
 
+// The releases.atom feed needs no API quota: on a 403/429 rate limit the
+// newest entry still names its tag, and the ZIP URL follows our asset naming.
+Release CheckFeed() {
+  const std::string xml =
+      Fetch(L"github.com", L"/pusdy40k1337/desktop-snow/releases.atom", 1024 * 1024, UpdateStage::Check);
+  AtomRelease atom;
+  Require(ParseAtomLatest(xml, &atom), UpdateErrorText(UpdateStage::Check, "release feed named no version"));
+  Release r;
+  r.tag = atom.tag;
+  r.published = atom.published;
+  r.url = AssetUrlForTag(atom.tag);
+  // The feed carries no digest: the checksum step is skipped, extraction and the
+  // file whitelist still guard the install.
+  return r;
+}
+
 Release CheckReleases() {
   constexpr auto api = L"api.github.com";
   const std::wstring base = L"/repos/pusdy40k1337/desktop-snow/releases";
   constexpr size_t limit = 4 * 1024 * 1024;
   // /latest answers 404 whenever every release is a preview, so the list is
   // always fetched and the newest release with a Windows .zip asset wins.
-  auto best = PickRelease(Fetch(api, base + L"/latest", limit, UpdateStage::Check, true),
-                          Fetch(api, base + L"?per_page=10", limit, UpdateStage::Check));
-  Require(best.has_value(), UpdateErrorText(UpdateStage::Check, "no release with a Windows .zip asset"));
-  return *best;
+  std::optional<Release> best;
+  try {
+    best = PickRelease(Fetch(api, base + L"/latest", limit, UpdateStage::Check, true),
+                       Fetch(api, base + L"?per_page=10", limit, UpdateStage::Check));
+  } catch (const HttpError& apiError) {
+    if (!UpdateRateLimited(apiError.status)) throw;
+    // The per-IP quota is gone (VPN or shared address): the web feed still works.
+    try {
+      return CheckFeed();
+    } catch (const std::exception& feedError) {
+      throw std::runtime_error(UpdateErrorText(
+          UpdateStage::Check, "GitHub API is rate limited (HTTP " + std::to_string(apiError.status) +
+                                  ") and the release feed failed too: " + feedError.what()));
+    }
+  }
+  if (best.has_value()) return *best;
+  // No usable asset through the API: the feed names the newest tag regardless.
+  return CheckFeed();
 }
 
 std::filesystem::path StageRelease(const Release& release) {
