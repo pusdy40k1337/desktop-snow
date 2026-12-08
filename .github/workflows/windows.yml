@@ -209,7 +209,10 @@ jobs:
           Add-Content -LiteralPath $new -Value 'update-marker' -NoNewline
           $before = (Get-FileHash (Join-Path $dir 'DesktopSnow.exe') -Algorithm SHA256).Hash
           $want = (Get-FileHash $new -Algorithm SHA256).Hash
-          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--apply-update', "`"$new`"", '--instance','uptest','--no-persist' -Wait -PassThru
+          # -Wait would follow the whole process tree, and the restarted app lives
+          # on: wait only for the swapper itself.
+          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--apply-update', "`"$new`"", '--instance','uptest','--no-persist' -PassThru
+          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; "::error::the swap did not finish"; exit 1 }
           "apply exit: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { "::error::the native swap failed (exit $($p.ExitCode))"; exit 1 }
           Start-Sleep 6
