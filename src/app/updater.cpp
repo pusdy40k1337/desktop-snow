@@ -1,6 +1,7 @@
 #include "updater.h"
 #include "platform.h"
 #include "../core/json.h"
+#include "../core/sha256.h"
 
 #include <winhttp.h>
 #include <objbase.h>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
 #define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4  // Windows 8.1+; keep old MinGW compiling.
@@ -130,7 +132,8 @@ void Run(const fs::path& exe, std::wstring args, const fs::path& cwd, bool wait,
     }
   }
   PROCESS_INFORMATION pi{};
-  const DWORD flags = wait ? CREATE_NO_WINDOW : DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+  // Always hidden: an updater must never flash a console window on the desktop.
+  const DWORD flags = wait ? CREATE_NO_WINDOW : CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
   const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr,
                                       out != INVALID_HANDLE_VALUE, flags, nullptr, cwd.c_str(), &si, &pi);
   if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
@@ -173,6 +176,10 @@ std::string OneLine(std::string script) {
 
 constexpr char prepare[] = R"PS(
 $ErrorActionPreference='Stop';
+$logDir=$env:DSNOW_LOG_DIR;
+if ($logDir) {[void][IO.Directory]::CreateDirectory($logDir); $log=Join-Path $logDir 'updater.log'} else {$log=$null};
+function Step([string]$m) { if ($log) {Add-Content -LiteralPath $log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')+' '+$m)} };
+Step 'prepare: verifying the archive';
 $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
 $stream=[IO.File]::OpenRead((Join-Path $PWD 'package.zip'));
 $sha=[Security.Cryptography.SHA256]::Create();
@@ -190,6 +197,7 @@ try {
   };
   if (!$seen.ContainsKey('DesktopSnow.exe')) {throw 'Missing application'}
 } finally { $zip.Dispose() };
+Step 'prepare: extracting the archive';
 [void][IO.Directory]::CreateDirectory((Join-Path $PWD 'new'));
 & (Join-Path ([Environment]::SystemDirectory) 'tar.exe') -xf package.zip -C new;
 if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'} ;
@@ -197,23 +205,22 @@ $exe=Join-Path $PWD 'new\DesktopSnow.exe';
 if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
 $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
 [IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe);
-)PS";
-
-constexpr char prepareExe[] = R"PS(
-$ErrorActionPreference='Stop';
-$c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
-$hash=(Get-FileHash -LiteralPath .\package.exe -Algorithm SHA256).Hash.ToLower();
-if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'package.exe')).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
+Step 'prepare: done, the archive is verified and extracted';
 )PS";
 
 constexpr char installPortable[] = R"PS(
 $ErrorActionPreference='Stop'; $changed=@(); $stopped=$false;
+$logDir=$env:DSNOW_LOG_DIR;
+if ($logDir) {[void][IO.Directory]::CreateDirectory($logDir); $log=Join-Path $logDir 'updater.log'} else {$log=$null};
+function Step([string]$m) { if ($log) {Add-Content -LiteralPath $log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')+' '+$m)} };
 try {
+  Step 'portable: reading the update plan';
   $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
+  Step ('portable: waiting for the app process '+$c.pid+' to exit');
   $old=Get-Process -Id $c.pid -ErrorAction SilentlyContinue;
   if ($old -and !$old.WaitForExit(60000)) {throw 'Desktop Snow did not exit'} ;
   $stopped=$true;
+  Step 'portable: the app exited, swapping the exe through .old';
   $dst=Join-Path $c.dest 'DesktopSnow.exe';
   $bak=Join-Path $c.dest 'DesktopSnow.exe.old';
   if ([IO.File]::Exists($bak)) {[IO.File]::Delete($bak)} ;
@@ -224,56 +231,24 @@ try {
       if (![IO.File]::Exists($src)) {continue} ;
       $target=Join-Path $c.dest $name;
       [IO.File]::Copy($src,$target,$true);
+      Step ('portable: wrote '+$target);
       $changed+=$name
     };
     if (![IO.File]::Exists($dst)) {throw 'Missing application'} ;
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'}
   } catch {
+    Step ('portable: failed ('+$_.Exception.Message+'), restoring the previous exe');
     if ([IO.File]::Exists($dst)) {[IO.File]::Delete($dst)} ;
     if ([IO.File]::Exists($bak)) {[IO.File]::Move($bak,$dst)} ;
     throw
   };
+  Step 'portable: starting the new version';
   Start-Process -FilePath $dst -WorkingDirectory $c.dest;
   if ([IO.File]::Exists($bak)) {[IO.File]::Delete($bak)} ;
+  Step 'portable: done';
   exit 0
 } catch {
-  Add-Type -AssemblyName System.Windows.Forms;
-  [Windows.Forms.MessageBox]::Show(('Update failed. '+$_.Exception.Message+' Backup folder: '+$PWD),'Desktop Snow');
-  exit 1
-}
-)PS";
-
-constexpr char installExe[] = R"PS(
-$ErrorActionPreference='Stop';
-try {
-  $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
-  # Wait for the running app to release its own file (60 s is plenty).
-  $deadline=(Get-Date).AddSeconds(60);
-  while (Get-Process -Id $c.pid -ErrorAction SilentlyContinue) {
-    if ((Get-Date) -gt $deadline) {throw 'Desktop Snow did not exit'}
-    Start-Sleep -Milliseconds 300
-  };
-  $hash=(Get-FileHash -LiteralPath .\package.exe -Algorithm SHA256).Hash.ToLower();
-  if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
-  $dst=Join-Path $c.dest 'DesktopSnow.exe';
-  $old=Join-Path $c.dest 'DesktopSnow.exe.old';
-  if ([IO.File]::Exists($old)) {[IO.File]::Delete($old)} ;
-  $had=[IO.File]::Exists($dst);
-  if ($had) {[IO.File]::Move($dst,$old)} ;
-  try {
-    [IO.File]::Copy((Join-Path $PWD 'package.exe'),$dst,$true);
-    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
-    $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
-    [IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe)
-  } catch {
-    if ([IO.File]::Exists($dst)) {[IO.File]::Delete($dst)} ;
-    if ($had -and [IO.File]::Exists($old)) {[IO.File]::Move($old,$dst)} ;
-    throw
-  };
-  Start-Process -FilePath $dst -WorkingDirectory $c.dest;
-  if ([IO.File]::Exists($old)) {[IO.File]::Delete($old)} ;
-  exit 0
-} catch {
+  Step ('portable: update failed: '+$_.Exception.Message);
   Add-Type -AssemblyName System.Windows.Forms;
   [Windows.Forms.MessageBox]::Show(('Update failed. '+$_.Exception.Message+' Backup folder: '+$PWD),'Desktop Snow');
   exit 1
@@ -384,6 +359,78 @@ Release CheckReleases() {
   return CheckFeed();
 }
 
+// True when the file's version resource says it is Desktop Snow (the same
+// check the installer used to make in PowerShell), so a swapped file can never
+// be some random download.
+bool IsDesktopSnowExe(const fs::path& file) {
+  DWORD size = GetFileVersionInfoSizeW(file.c_str(), nullptr);
+  if (!size) return false;
+  std::vector<unsigned char> buffer(size);
+  if (!GetFileVersionInfoW(file.c_str(), 0, size, buffer.data())) return false;
+  struct LangAndCodePage {
+    WORD language, codePage;
+  };
+  LangAndCodePage* translation = nullptr;
+  UINT len = 0;
+  if (!VerQueryValueW(buffer.data(), L"\\VarFileInfo\\Translation", reinterpret_cast<void**>(&translation), &len) ||
+      len < sizeof(LangAndCodePage))
+    return false;
+  wchar_t path[160];
+  std::swprintf(path, 160, L"\\StringFileInfo\\%04x%04x\\ProductName", translation->language,
+                translation->codePage);
+  wchar_t* name = nullptr;
+  UINT nameLen = 0;
+  if (!VerQueryValueW(buffer.data(), path, reinterpret_cast<void**>(&name), &nameLen) || !nameLen) return false;
+  return std::wstring(name, nameLen > 0 ? nameLen - 1 : 0) == L"Desktop Snow";
+}
+
+// The single-file swap, done natively from inside the running process: a mapped
+// image may be renamed, so no helper process and no PowerShell are involved.
+bool ApplySingleExeUpdate(const std::filesystem::path& staged, std::string* why) {
+  auto fail = [&](std::wstring detail) {
+    if (why) *why = Narrow(detail.empty() ? L"unknown reason" : detail);
+    return false;
+  };
+  std::error_code ec;
+  if (!fs::exists(staged, ec) || fs::file_size(staged, ec) < 4096) return fail(L"the downloaded file is empty");
+  if (!IsDesktopSnowExe(staged)) return fail(L"the downloaded file is not Desktop Snow");
+  const fs::path exe(ExePath());
+  if (exe.empty() || !fs::exists(exe, ec)) return fail(L"cannot locate the running exe");
+  fs::path old = exe;
+  old += L".old";
+  // 1. A leftover .old from an interrupted update would block the rename.
+  DeleteFileW(old.c_str());
+  // 2. Rename the running image: Windows allows this while it is mapped.
+  if (!MoveFileExW(exe.c_str(), old.c_str(), MOVEFILE_REPLACE_EXISTING))
+    return fail(L"cannot move the current exe aside (error " + std::to_wstring(GetLastError()) + L")");
+  // 3. The new file takes the place of the old one.
+  if (!MoveFileExW(staged.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    const DWORD error = GetLastError();
+    MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);  // rollback
+    return fail(L"cannot move the new exe into place (error " + std::to_wstring(error) + L")");
+  }
+  // 4. Start the new version detached, from its own folder, and leave.
+  std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION pi{};
+  const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                      DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                                      exe.parent_path().c_str(), &si, &pi);
+  if (!started) {
+    const DWORD error = GetLastError();
+    // Our image still lives in the .old file: put it back so the app keeps working.
+    DeleteFileW(exe.c_str());
+    MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);
+    return fail(L"cannot start the new exe (error " + std::to_wstring(error) + L")");
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return true;
+}
+
 std::filesystem::path StageRelease(const Release& release) {
   constexpr std::string_view prefix = "https://github.com";
   const AppMode mode = LaunchMode();
@@ -424,37 +471,38 @@ std::filesystem::path StageRelease(const Release& release) {
     data.set("files", files);
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
     if (singleFile) {
-      // The standalone exe: one file to swap. The script waits for this process
-      // to exit, checks the digest, replaces DesktopSnow.exe through .old and
-      // restarts it; a failed check puts the previous exe back.
-      Write(stage / L"package.exe",
-            Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024, UpdateStage::Download),
-            UpdateStage::Download);
-      Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
-          L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareExe)) + L"\"", stage, true,
-          UpdateStage::Extract, stage / L"prepare-log.txt");
-      Write(stage / L"update.cmd",
-            "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-            "-NoProfile -NonInteractive -Command \"" + OneLine(installExe) +
-            "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n",
-            UpdateStage::Install);
-      return stage;
+      // The standalone exe: verify the digest natively and swap in-process. No
+      // PowerShell, no console window, no helper process.
+      const std::string bytes =
+          Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024, UpdateStage::Download);
+      if (!hash.empty()) {
+        Require(SameHex(Sha256Hex(bytes), hash), UpdateErrorText(UpdateStage::Checksum, "sha256 mismatch"));
+      }
+      const fs::path package = stage / L"package.exe";
+      Write(package, bytes, UpdateStage::Download);
+      std::string why;
+      Require(ApplySingleExeUpdate(package, &why), UpdateErrorText(UpdateStage::Install, why));
+      // The new version is running: clean the stage and leave this process.
+      std::error_code ignored;
+      fs::remove_all(stage, ignored);
+      ExitProcess(0);
     }
     Write(stage / L"package.zip", Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024,
                                         UpdateStage::Download),
           UpdateStage::Download);
     // Portable installs unpack the whole archive; a standalone install without
     // an exe asset takes just DesktopSnow.exe out of it and swaps that file.
-    const char* prepareScript = mode == AppMode::Portable ? prepare : prepareZipToExe;
-    const char* installScript = mode == AppMode::Portable ? installPortable : installExe;
     Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
-        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareScript)) + L"\"", stage, true,
-        UpdateStage::Extract, stage / L"prepare-log.txt");
-    Write(stage / L"update.cmd",
-          "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-          "-NoProfile -NonInteractive -Command \"" + OneLine(installScript) +
-          "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n",
-          UpdateStage::Install);
+        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(mode == AppMode::Portable ? prepare : prepareZipToExe)) +
+            L"\"",
+        stage, true, UpdateStage::Extract, stage / L"prepare-log.txt");
+    if (mode != AppMode::Portable) {
+      std::string why;
+      Require(ApplySingleExeUpdate(stage / L"package.exe", &why), UpdateErrorText(UpdateStage::Install, why));
+      std::error_code ignored;
+      fs::remove_all(stage, ignored);
+      ExitProcess(0);
+    }
     return stage;
   } catch (...) {
     std::error_code ignored;
@@ -464,6 +512,12 @@ std::filesystem::path StageRelease(const Release& release) {
 }
 
 void LaunchInstaller(const std::filesystem::path& stage) {
-  Run(SystemTool(L"cmd.exe"), L"/d /v:off /c update.cmd", stage, false, UpdateStage::Install);
+  // No cmd.exe wrapper and no visible console: the installer runs as a hidden
+  // PowerShell that logs every step to <logs>\updater.log.
+  SetEnvironmentVariableW(L"DSNOW_LOG_DIR", LogDir().c_str());
+  SetEnvironmentVariableW(L"DSNOW_STAGE", stage.c_str());
+  Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
+      L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(installPortable)) + L"\"", stage, false,
+      UpdateStage::Install);
 }
 }  // namespace snow::win

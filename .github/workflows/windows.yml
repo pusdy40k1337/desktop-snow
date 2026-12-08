@@ -195,6 +195,37 @@ jobs:
           path: package-portable/
           if-no-files-found: error
 
+      - name: Real single-file update in a Cyrillic folder (native swap, auto-restart)
+        # The swap must survive "C:\...\Тест Загрузки" and bring the new build up
+        # by itself: no PowerShell helper, no manual restart, no console window.
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'Тест Загрузки'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist\DesktopSnow.exe (Join-Path $dir 'DesktopSnow.exe')
+          $new = Join-Path $env:RUNNER_TEMP 'DesktopSnow-new.exe'
+          Copy-Item dist\DesktopSnow.exe $new -Force
+          Add-Content -LiteralPath $new -Value 'update-marker' -NoNewline
+          $before = (Get-FileHash (Join-Path $dir 'DesktopSnow.exe') -Algorithm SHA256).Hash
+          $want = (Get-FileHash $new -Algorithm SHA256).Hash
+          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--apply-update', "`"$new`"", '--instance','uptest','--no-persist' -Wait -PassThru
+          "apply exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { "::error::the native swap failed (exit $($p.ExitCode))"; exit 1 }
+          Start-Sleep 6
+          $after = (Get-FileHash (Join-Path $dir 'DesktopSnow.exe') -Algorithm SHA256).Hash
+          "before=$before"
+          "after =$after"
+          "want  =$want"
+          if ($after -ne $want) { "::error::the exe on disk was not replaced"; exit 1 }
+          if ($after -eq $before) { "::error::the file did not change"; exit 1 }
+          $running = @(Get-Process DesktopSnow -ErrorAction SilentlyContinue)
+          "running processes: $($running.Count)"
+          if ($running.Count -lt 1) { "::error::the new version did not start by itself"; exit 1 }
+          $running | Stop-Process -Force
+          if (Test-Path (Join-Path $dir 'DesktopSnow.exe.old')) { "::error::the .old file was left behind"; exit 1 }
+          "OK: the native swap replaced the exe in a Cyrillic folder and restarted it by itself."
+
       - name: Unzip the package into a fresh folder (path with a space)
         shell: pwsh
         run: |

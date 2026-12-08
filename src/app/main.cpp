@@ -15,6 +15,7 @@
 
 #include <cstdio>
 #include <cwctype>
+#include <filesystem>
 #include <string>
 
 namespace {
@@ -88,17 +89,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   CleanUpAfterSingleExeUpdate();
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  // A locally supplied package (the CI update test) goes through the very same
+  // native swap the updater uses, then this process leaves.
+  for (int i = 1; i + 1 < argc; ++i) {
+    if (std::wstring(argv[i]) == L"--apply-update") {
+      std::string why;
+      if (!snow::win::ApplySingleExeUpdate(std::filesystem::path(argv[i + 1]), &why)) {
+        MessageBoxW(nullptr, snow::win::Widen("Update failed: " + why).c_str(), L"Desktop Snow", MB_ICONERROR);
+        return 2;
+      }
+      ExitProcess(0);
+    }
+  }
   snow::win::LaunchOptions opts;
   wchar_t ci[16]{};
   opts.interactive = argc > 0 && !GetEnvironmentVariableW(L"CI", ci, 16) &&
                      !GetEnvironmentVariableW(L"GITHUB_ACTIONS", ci, 16);
   bool help = false;
   std::wstring renderDecorDir, renderSettingsDir;
+  std::wstring applyUpdate;  // --apply-update <file>: swap this package in and restart
   for (int i = 1; i < argc; ++i) {
     std::wstring a = argv[i];
     opts.interactive = opts.interactive && snow::InteractiveOption(a);
     auto next = [&]() -> std::wstring { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
-    if (a == L"--debug") opts.debug = true;
+    if (a == L"--apply-update") applyUpdate = next();
+    else if (a == L"--debug") opts.debug = true;
     else if (a == L"--render-decor") renderDecorDir = next();
     else if (a == L"--render-settings") renderSettingsDir = next();
     else if (a == L"--diagnostics") opts.diagnostics = true;

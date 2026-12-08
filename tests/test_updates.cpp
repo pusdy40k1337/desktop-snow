@@ -1,4 +1,5 @@
 #include "test.h"
+#include "../src/core/sha256.h"
 #include "../src/core/updates.h"
 #include "../src/core/settings.h"
 
@@ -227,4 +228,17 @@ TEST(app_mode_and_both_assets_follow_the_shipment) {
   CHECK(r->HasExe() && r->exe && r->url.ends_with("/DesktopSnow.exe"));
   CHECK(r->HasZip() && r->zipUrl.ends_with("/DesktopSnow-1.2.45-pre-win64.zip"));
   CHECK(r->zipDigest == "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
+}
+
+TEST(update_digest_is_verified_by_the_core_sha256) {
+  // Known test vectors, so a corrupted download can never pass the check.
+  CHECK(Sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  CHECK(Sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  CHECK(Sha256Hex("The quick brown fox jumps over the lazy dog") ==
+        "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592");
+  // GitHub publishes lowercase; comparison stays case-insensitive.
+  CHECK(SameHex("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+  CHECK(!SameHex("ba7816bf", "ba7816be"));
+  CHECK(!SameHex("ba7816bf", "b"));
 }
