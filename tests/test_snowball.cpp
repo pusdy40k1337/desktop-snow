@@ -603,3 +603,54 @@ TEST(snowman_lean_is_isolated_per_instance) {
   CHECK(std::fabs(violent.angle) <= kSnowmanLeanLimit + 1e-4f);
   CHECK(still.angle == 0.f && still.vel == 0.f);
 }
+
+TEST(snowman_shatter_scatters_its_clothes_physics) {
+  const SnowmanDecor sm = MakeSnowmanFromBalls(5, 1.f, 0.5f, 0.2f, 0.15f, 0.112f, 3, 3, 4);
+  const float height = 92.f;
+  const Vec2 base(400.f, 500.f);
+  auto props = SpawnSnowmanProps(sm, base, height, 42u);
+  // The hat, the carrot, the scarf, both twig arms and five pieces of coal.
+  CHECK(props.size() == 10);
+  int hat = 0, carrot = 0, scarf = 0, armL = 0, armR = 0, coal = 0;
+  for (const auto& p : props) {
+    switch (p.kind) {
+      case SnowmanPropKind::Hat: ++hat; CHECK(p.vy < 0.f); break;  // knocked upward
+      case SnowmanPropKind::Carrot: ++carrot; break;
+      case SnowmanPropKind::Scarf: ++scarf; break;
+      case SnowmanPropKind::ArmLeft: ++armL; CHECK(p.vx < 0.f); break;
+      case SnowmanPropKind::ArmRight: ++armR; CHECK(p.vx > 0.f); break;
+      case SnowmanPropKind::Coal: ++coal; break;
+    }
+    CHECK(p.vx != 0.f || p.vy != 0.f);            // every piece flies off
+    CHECK(p.maxLife >= 5.f && p.maxLife <= 8.f);  // it lies on the snow for a while
+    CHECK(p.pos.y <= base.y);                     // spawned at its snowman position
+    CHECK(p.pos.x > base.x - 0.5f * height && p.pos.x < base.x + 0.5f * height);
+    CHECK(p.size > 0.05f);
+    if (p.kind == SnowmanPropKind::Hat) CHECK(p.palette == 3);    // colours travel with the clothes
+    if (p.kind == SnowmanPropKind::Scarf) CHECK(p.palette == 4);
+  }
+  CHECK(hat == 1 && carrot == 1 && scarf == 1 && armL == 1 && armR == 1 && coal == 5);
+  // Gravity brings them down; they land ON the snow and stop there.
+  const float floorY = 560.f;
+  for (auto& p : props) {
+    for (int i = 0; i < 1200 && !p.landed; ++i) AdvanceSnowmanProp(p, 1.f / 120.f, floorY);
+    CHECK(p.landed);
+    CHECK_NEAR(p.pos.y, floorY, 1e-3f);  // rests on the surface, never below it
+    CHECK(p.vy == 0.f && p.vr == 0.f);
+    // The pose freezes at the angle it landed on.
+    const float landedRot = p.rot;
+    AdvanceSnowmanProp(p, 1.f / 60.f, floorY);
+    CHECK_NEAR(p.rot, landedRot, 1e-5f);
+    CHECK_NEAR(p.pos.y, floorY, 1e-3f);
+  }
+  // It lies for a few seconds, then fades to nothing and the caller drops it.
+  for (auto& p : props) {
+    CHECK(PropAlpha(p) >= 0.999f);
+    while (p.life < p.maxLife * 0.9f) AdvanceSnowmanProp(p, 1.f / 60.f, floorY);
+    CHECK(PropAlpha(p) < 0.6f);
+    bool alive = true;
+    while (alive) alive = AdvanceSnowmanProp(p, 1.f / 60.f, floorY);
+    CHECK(!alive && p.life >= p.maxLife);
+    CHECK(PropAlpha(p) <= 0.f);
+  }
+}

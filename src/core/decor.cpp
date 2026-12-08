@@ -309,4 +309,87 @@ SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height) {
   return b;
 }
 
+std::vector<SnowmanProp> SpawnSnowmanProps(const SnowmanDecor& sm, Vec2 base, float height, uint32_t seed) {
+  const SnowmanParts pr = SnowmanProportions(sm);
+  const float kM = pr.layers == 3 ? pr.rm / 0.150f : pr.rb / 0.200f;
+  const float kT = pr.rh / 0.112f;
+  const float kS = 0.5f * (kM + kT);
+  const float midY = pr.layers == 3 ? pr.cmY : pr.cbY;
+  uint32_t x = seed ? seed : 0x9E3779B9u;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  auto range = [&](float lo, float hi) { return lo + (hi - lo) * (static_cast<float>(rnd() % 1000) / 999.f); };
+  auto make = [&](SnowmanPropKind kind, float ux, float uy, float size, int palette, float vx, float vy, float vr) {
+    SnowmanProp p;
+    p.kind = kind;
+    p.pos = Vec2(base.x + ux * height, base.y + uy * height);
+    p.size = size;
+    p.palette = palette;
+    p.vx = vx;
+    p.vy = vy;
+    p.vr = vr;
+    p.rot = range(-0.3f, 0.3f);
+    p.maxLife = range(5.f, 8.f);
+    return p;
+  };
+  std::vector<SnowmanProp> out;
+  out.reserve(10);
+  // The hat is knocked up and sideways, tumbling.
+  out.push_back(make(SnowmanPropKind::Hat, 0.f, pr.chY - pr.rh * 0.95f, height * kT, sm.hatColor,
+                     range(-140.f, 140.f), range(-380.f, -260.f), range(-10.f, 10.f)));
+  // The carrot spins off the face.
+  out.push_back(make(SnowmanPropKind::Carrot, 0.02f * kT, pr.chY + 0.01f * kT, height * 0.09f * kT, 0,
+                     range(-220.f, 220.f), range(-180.f, -80.f), range(-14.f, 14.f)));
+  // The scarf glides sideways and falls slower.
+  out.push_back(make(SnowmanPropKind::Scarf, 0.f, pr.chY + pr.rh * 0.95f, height * kS, sm.scarf,
+                     range(-170.f, 170.f), range(-120.f, -40.f), range(-7.f, 7.f)));
+  // The twig arms fly apart, each to its own side.
+  out.push_back(make(SnowmanPropKind::ArmLeft, -0.135f * kM, midY, height * kM, 0, range(-220.f, -120.f),
+                     range(-140.f, -60.f), range(-9.f, -5.f)));
+  out.push_back(make(SnowmanPropKind::ArmRight, 0.135f * kM, midY, height * kM, 0, range(120.f, 220.f),
+                     range(-140.f, -60.f), range(5.f, 9.f)));
+  // Coal eyes and buttons scatter as small pieces.
+  for (int side = -1; side <= 1; side += 2)
+    out.push_back(make(SnowmanPropKind::Coal, 0.04f * kT * static_cast<float>(side), pr.chY - 0.016f * kT,
+                       0.0155f * kM * height, 0, static_cast<float>(side) * range(60.f, 160.f),
+                       range(-140.f, -40.f), range(-14.f, 14.f)));
+  for (int i = -1; i <= 1; ++i)
+    out.push_back(make(SnowmanPropKind::Coal, 0.f, midY + 0.047f * kM * static_cast<float>(i),
+                       0.0155f * kM * height, 0, range(-160.f, 160.f), range(-120.f, -30.f), range(-14.f, 14.f)));
+  return out;
+}
+
+bool AdvanceSnowmanProp(SnowmanProp& p, float dt, float floorY) {
+  if (dt <= 0.f) return p.life < p.maxLife;
+  p.life += dt;
+  if (!p.landed) {
+    p.vy += kSnowmanGravity * dt;
+    p.pos.x += p.vx * dt;
+    p.pos.y += p.vy * dt;
+    p.rot += p.vr * dt;
+    if (p.pos.y >= floorY) {
+      p.pos.y = floorY;
+      if (p.vy > 90.f) {
+        // A small damped bounce: the piece rebounds once or twice, losing speed.
+        p.vy = -p.vy * 0.28f;
+        p.vx *= 0.62f;
+        p.vr *= 0.55f;
+      } else {
+        // Rest on the snow at its current angle: no sinking, no sliding.
+        p.vy = 0.f;
+        p.vx = 0.f;
+        p.vr = 0.f;
+        p.landed = true;
+      }
+    }
+  } else {
+    p.pos.y = floorY;  // the piece lies on the drift and follows its height
+  }
+  return p.life < p.maxLife;
+}
+
 }  // namespace snow

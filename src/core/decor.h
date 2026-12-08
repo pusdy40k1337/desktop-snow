@@ -156,6 +156,37 @@ struct SnowmanBalls {
 };
 SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height);
 
+// ---- clothes and parts thrown off a shattered snowman -----------------------
+// Every accessory becomes its own physical piece: it keeps the snowman's look
+// (shape, size, colours), flies off with a spin, lands on the snow instead of
+// sinking into it, lies there and fades out after a few seconds.
+enum class SnowmanPropKind { Hat, Carrot, Scarf, ArmLeft, ArmRight, Coal };
+
+struct SnowmanProp {
+  SnowmanPropKind kind = SnowmanPropKind::Coal;
+  Vec2 pos;            // world position of the part's pivot
+  float vx = 0.f, vy = 0.f;
+  float rot = 0.f, vr = 0.f;  // the tumble that stays frozen once it lands
+  float size = 1.f;    // draw scale in px: the same multiplier the snowman used
+  float life = 0.f, maxLife = 6.f;
+  int palette = 0;     // hat / scarf colour index
+  bool landed = false;
+};
+
+// The full set of pieces a shattering snowman sheds (hat, carrot, scarf, two
+// twig arms and five pieces of coal), each at the exact part position and with
+// deterministic-per-seed impulses.
+std::vector<SnowmanProp> SpawnSnowmanProps(const SnowmanDecor& sm, Vec2 base, float height, uint32_t seed);
+// Gravity, the landing on the snow top `floorY` (with a small damped bounce),
+// then a frozen pose while the piece lies on the drift. False = lifetime over.
+bool AdvanceSnowmanProp(SnowmanProp& p, float dt, float floorY);
+// Fades out over the last fifth of the piece's life.
+inline float PropAlpha(const SnowmanProp& p) {
+  if (p.maxLife <= 0.f) return 0.f;
+  const float t = clampf(p.life / p.maxLife, 0.f, 1.f);
+  return t < 0.8f ? 1.f : clampf((1.f - t) / 0.2f, 0.f, 1.f);
+}
+
 struct DecorState {
   std::vector<TreeDecor> trees;
   std::vector<SnowmanDecor> snowmen;

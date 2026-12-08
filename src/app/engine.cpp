@@ -381,6 +381,7 @@ struct Engine::Impl {
   // True while a ball is held/sculpted: the cursor must not erase the drift.
   bool sculpting = false;
   std::vector<BallDebris> ballDebris;
+  std::vector<SnowmanProp> propDebris;  // clothes and parts of shattered snowmen
   uint32_t spraySeed = 1;
   void EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling);
   void BurstBall(Ball& b, Vec2 impact);
@@ -465,6 +466,8 @@ struct Engine::Impl {
                    float impactSpeed);
   void ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const WindowInput& edge, float height,
                       float impactSpeed);
+  void UpdatePropDebris(float dt);
+  bool DrawPropDebris(const Overlay& ov, const gfx::DecorFrame& f);
   Vec2 DrawBallPosition(const Ball& b, double now) const;
   bool DrawBall(const Ball& b, const RectI& viewport, const gfx::DecorFrame& f);
   bool DrawSparkle(const Sparkle& sp, const RectI& viewport, double now);
@@ -2209,6 +2212,10 @@ void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const Win
     tower.ensure(b.id, b.localX, b.radius);
   }
   world.puff(base, 26, ScaleAtPoint(static_cast<int>(base.x), static_cast<int>(base.y) - 1));
+  // The clothes and parts become physical pieces at the spots they occupied.
+  auto props = SpawnSnowmanProps(sm, base, height, id * 2654435761u);
+  propDebris.insert(propDebris.end(), props.begin(), props.end());
+  if (propDebris.size() > 120) propDebris.erase(propDebris.begin(), propDebris.end() - 120);
   SnowmanUpdate up;
   up.id = id;
   up.removed = true;
@@ -2218,6 +2225,38 @@ void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const Win
   }
   smRt.erase(id);
   if (notify) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
+}
+
+void Engine::Impl::UpdatePropDebris(float dt) {
+  if (propDebris.empty()) return;
+  for (auto& p : propDebris) {
+    // The snow top under the piece: the highest surface holding its x, so a
+    // piece lands on the drift instead of sinking through it.
+    float floorY = 1e9f;
+    for (const auto& w : inputs) {
+      if (!w.isTaskbar && !w.holdsSnow) continue;
+      if (p.pos.x < static_cast<float>(w.rect.left) || p.pos.x > static_cast<float>(w.rect.right)) continue;
+      const Surface* s = world.surface(w.id);
+      if (!s || !s->active) continue;
+      const float top = World::SurfaceY(*s, p.pos.x);
+      if (top >= p.pos.y - 2.f) floorY = std::min(floorY, top);
+    }
+    if (floorY > 1e8f) floorY = p.pos.y + 4000.f;  // nothing below: it falls away
+    AdvanceSnowmanProp(p, dt, floorY);
+  }
+  std::erase_if(propDebris, [](const SnowmanProp& p) { return p.life >= p.maxLife; });
+}
+
+bool Engine::Impl::DrawPropDebris(const Overlay& ov, const gfx::DecorFrame& f) {
+  bool any = false;
+  const float l = static_cast<float>(ov.rect.left) - 40.f, t = static_cast<float>(ov.rect.top) - 40.f;
+  const float r = static_cast<float>(ov.rect.right) + 40.f, b = static_cast<float>(ov.rect.bottom) + 40.f;
+  for (const auto& p : propDebris) {
+    if (p.pos.x < l || p.pos.x > r || p.pos.y < t || p.pos.y > b) continue;
+    decorR.DrawSnowmanProp(f, p);
+    any = true;
+  }
+  return any;
 }
 
 Vec2 Engine::Impl::DrawBallPosition(const Ball& b, double now) const {
@@ -2569,6 +2608,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         if (sp.surface == w.id) content = DrawSparkle(sp, ov.rect, now) || content;
     }
     if (DrawParticles(ov)) content = true;
+    if (DrawPropDebris(ov, f)) content = true;
     int idx = static_cast<int>(&ov - overlays.data());
     if (actors.train().active && actors.train().monitor == idx) {
       const TrainState& tr = actors.train();
@@ -3328,6 +3368,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
   }
   if (pointerX) MoveTowerPress(*pointerX);
   UpdateSnowmanCarry(dt, cursor);
+  UpdatePropDebris(dt);
 
   // Advance only existing particles. New impacts get a full first frame.
   for (auto& d : ballDebris) AdvanceDebris(d, dt);

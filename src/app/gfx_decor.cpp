@@ -819,6 +819,83 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   });
 }
 
+// One physical piece thrown off a shattered snowman: identical shapes, sizes
+// and colours to the part it was on the snowman, with its own pose.
+void DecorRenderer::DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p) {
+  (void)f;
+  if (!dc_ || p.size <= 0.01f) return;
+  ensureGeometry();
+  const float alpha = PropAlpha(p);
+  if (alpha <= 0.01f) return;
+  TransformScope ts(dc_);
+  ts.set(Xf(p.size, p.size, p.rot, p.pos.x, p.pos.y));
+  const Painter pt(dc_, brush_, roundCap_.Get());
+  const float px = 1.f / p.size;
+  const D2D1_COLOR_F hatCol = Hex(DecorColorRgb(ModIdx(p.palette, kDecorColorCount)));
+  const D2D1_COLOR_F scarfCol = Hex(DecorColorRgb(ModIdx(p.palette, kDecorColorCount)));
+  switch (p.kind) {
+    case SnowmanPropKind::Hat: {  // top hat with the coloured band and buckle
+      pt.ellipse(0.f, 0.f, 0.108f, 0.017f, Hex(0x2F2F38, alpha));
+      pt.rounded(-0.063f, -0.133f, 0.063f, -0.004f, 0.012f, Hex(0x25252D, alpha));
+      pt.rect(-0.063f, -0.034f, 0.063f, -0.010f, Fade(hatCol, alpha));
+      pt.rect(-0.014f, -0.034f, 0.014f, -0.010f, Hex(0xE8B93E, alpha));
+      pt.ellipse(0.f, -0.133f, 0.063f, 0.011f, Hex(0x383842, alpha));
+      break;
+    }
+    case SnowmanPropKind::Carrot: {
+      if (!carrot_) break;
+      pt.fill(carrot_.Get(), Hex(0xF28A25, alpha));
+      pt.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f * alpha), 0.035f);
+      pt.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f * alpha), 0.03f);
+      pt.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f * alpha), 1.f * px);
+      break;
+    }
+    case SnowmanPropKind::Scarf: {
+      const D2D1_COLOR_F sc = Fade(scarfCol, alpha);
+      const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f * alpha);
+      pt.rounded(-0.115f, -0.025f, 0.115f, 0.025f, 0.025f, sc);  // the neck ring
+      pt.rounded(-0.115f, -0.025f, 0.115f, -0.007f, 0.018f, Hex(0xFFFFFF, 0.14f * alpha));
+      pt.line(-0.05f, -0.017f, -0.05f, 0.017f, Fade(Lighten(scarfCol, 0.5f), alpha), 0.011f);
+      pt.line(0.012f, -0.017f, 0.012f, 0.017f, Fade(Lighten(scarfCol, 0.5f), alpha), 0.011f);
+      pt.roundedStroke(-0.115f, -0.025f, 0.115f, 0.025f, 0.025f, edge, 1.f * px);
+      pt.rounded(0.04f, 0.02f, 0.10f, 0.16f, 0.014f, sc);  // the hanging tail
+      pt.roundedStroke(0.04f, 0.02f, 0.10f, 0.16f, 0.014f, edge, 1.f * px);
+      for (int i = 0; i < 4; ++i) {
+        const float fx = 0.05f + 0.014f * static_cast<float>(i);
+        pt.line(fx, 0.158f, fx, 0.172f, Fade(Darken(scarfCol, 0.8f), alpha), 0.006f);
+      }
+      break;
+    }
+    case SnowmanPropKind::ArmLeft:
+    case SnowmanPropKind::ArmRight: {
+      const float dir = p.kind == SnowmanPropKind::ArmLeft ? -1.f : 1.f;
+      const D2D1_COLOR_F wood = Fade(Hex(0x6A4426), alpha);
+      const float w = std::max(0.014f, 1.7f * px);
+      const float x1 = dir * 0.115f;
+      const float y1 = p.kind == SnowmanPropKind::ArmLeft ? -0.075f : -0.115f;
+      pt.line(0.f, 0.f, x1, y1, wood, w);
+      const float dx = x1, dy = y1;
+      const float len = std::sqrt(dx * dx + dy * dy);
+      if (len > 1e-4f) {
+        const float ux = dx / len, uy = dy / len;
+        auto twig = [&](float sx, float sy, float ang, float l) {
+          const float c = std::cos(ang), sn = std::sin(ang);
+          pt.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+        };
+        twig(dx * 0.55f, dy * 0.55f, -0.8f, 0.05f);
+        twig(x1, y1, 0.55f, 0.032f);
+        twig(x1, y1, -0.45f, 0.032f);
+      }
+      break;
+    }
+    case SnowmanPropKind::Coal: {
+      pt.circle(0.f, 0.f, 1.f, Hex(0x24242C, alpha));
+      pt.circle(-0.25f, -0.25f, 0.3f, Hex(0xFFFFFF, 0.45f * alpha));
+      break;
+    }
+  }
+}
+
 void DecorRenderer::DrawSnowmanBroken(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,
                                       float height, double t, int dir, uint32_t seed) {
   (void)f;

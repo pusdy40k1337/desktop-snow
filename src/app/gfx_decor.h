@@ -46,6 +46,9 @@ class DecorRenderer {
   // Snowman assembled from rolled balls: keeps the user's actual radii.
   void DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
                          float wobble, bool highlight, float dressSeconds = 99.f);
+  // One physical piece thrown off a shattered snowman: the same shape, size and
+  // colours it had on the snowman, at its own position and tumble angle.
+  void DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
   static float TrainHeight(const TrainState& train);
