@@ -1598,14 +1598,21 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         changed = true;
       }
       for (const auto& up : ups) {
+        if (up.removed) {  // shattered on the drift or fell off the screen
+          const auto before = state_.decor.snowmen.size();
+          std::erase_if(state_.decor.snowmen, [&](const SnowmanDecor& s) { return s.id == up.id; });
+          changed = changed || state_.decor.snowmen.size() != before;
+          continue;
+        }
         for (auto& s : state_.decor.snowmen) {
           if (s.id != up.id) continue;
           if (std::fabs(s.relX - up.relX) > 1e-4f) {
             s.relX = up.relX;
             changed = true;
           }
-          if (up.anchorChanged && !s.anchor.taskbar &&
-              (s.anchor.hwnd != up.anchor.hwnd || s.anchor.title != up.anchor.title)) {
+          if (up.anchorChanged && (s.anchor.taskbar != up.anchor.taskbar ||
+                                   s.anchor.hwnd != up.anchor.hwnd || s.anchor.title != up.anchor.title)) {
+            s.anchor.taskbar = up.anchor.taskbar;
             s.anchor.hwnd = up.anchor.hwnd;
             s.anchor.title = up.anchor.title;
             changed = true;

@@ -477,3 +477,99 @@ TEST(grabbed_tower_ball_stays_airborne_instead_of_snapping_to_the_edge) {
   CHECK(!ball.lifted);
   CHECK_NEAR(ball.y, top - ball.radius, 1e-3f);
 }
+
+// ---- finished snowmen: dressing, carrying, scattering ------------------------
+
+TEST(snowman_dress_animation_stages_appear_in_order) {
+  const SnowmanDress start = SnowmanDressAt(0.f);
+  CHECK(start.settle <= 0.001f && start.face <= 0.001f && start.hat <= 0.001f);
+  CHECK(!start.done());
+  // The balls settle first, then the face/buttons, the nose, the arms, the
+  // scarf, and the hat lands last.
+  const SnowmanDress early = SnowmanDressAt(0.2f);
+  CHECK(early.settle > 0.2f);
+  const SnowmanDress mid = SnowmanDressAt(0.45f);
+  CHECK(mid.face > 0.9f);
+  CHECK(mid.nose > 0.4f && mid.nose < 1.f);
+  CHECK(mid.arms > 0.2f && mid.arms < 0.9f);
+  CHECK(mid.scarf < 0.2f);
+  CHECK(mid.hat <= 0.001f);
+  const SnowmanDress late = SnowmanDressAt(0.75f);
+  CHECK(late.scarf > 0.8f);
+  CHECK(late.hat > 0.3f && late.hat < 1.f);
+  // Everything is on after kSnowmanDressSeconds and stays on.
+  const SnowmanDress end = SnowmanDressAt(kSnowmanDressSeconds);
+  CHECK(end.done());
+  CHECK(end.face >= 1.f && end.nose >= 1.f && end.arms >= 1.f && end.scarf >= 1.f && end.hat >= 1.f);
+  const SnowmanDress later = SnowmanDressAt(5.f);
+  CHECK(later.done() && later.settle >= 1.f);
+  // Except for the springy settle, every weight only grows with time.
+  float prevFace = -1.f, prevNose = -1.f, prevArms = -1.f, prevScarf = -1.f, prevHat = -1.f;
+  float settlePeak = 0.f;
+  for (int i = 0; i <= 100; ++i) {
+    const SnowmanDress d = SnowmanDressAt(static_cast<float>(i) / 100.f);
+    CHECK(d.face >= prevFace - 1e-4f && d.nose >= prevNose - 1e-4f && d.arms >= prevArms - 1e-4f &&
+          d.scarf >= prevScarf - 1e-4f && d.hat >= prevHat - 1e-4f);
+    prevFace = d.face;
+    prevNose = d.nose;
+    prevArms = d.arms;
+    prevScarf = d.scarf;
+    prevHat = d.hat;
+    settlePeak = std::max(settlePeak, d.settle);
+  }
+  CHECK(settlePeak > 1.02f);  // the balls land with a small springy bounce
+}
+
+TEST(snowman_carry_grabs_follows_and_throws) {
+  SnowmanCarry c;
+  c.grab({400.f, 500.f}, {420.f, 460.f});  // grabbed 20 px right, 40 px above the base
+  CHECK(c.held && !c.flying);
+  c.drag({460.f, 430.f});  // the snowman follows the pointer, keeping the offset
+  CHECK_NEAR(c.pos.x, 440.f, 1e-4f);
+  CHECK_NEAR(c.pos.y, 470.f, 1e-4f);
+  // A gentle release just falls and lands back on the edge, still whole.
+  c.release({0.f, 0.f});
+  CHECK(!c.held && c.flying);
+  float landingVy = 0.f;
+  for (int i = 0; i < 240 && c.flying; ++i) {
+    c.step(1.f / 120.f);
+    if (c.pos.y >= 500.f) {
+      landingVy = c.vy;
+      c.land({c.pos.x, 500.f});
+    }
+  }
+  CHECK(!c.flying);
+  CHECK(landingVy > 0.f);
+  CHECK(!SnowmanShatters(landingVy));
+  // A throw keeps the pointer impulse and then pulls down under gravity.
+  SnowmanCarry t;
+  t.grab({300.f, 500.f}, {300.f, 500.f});
+  t.release({900.f, -300.f});
+  CHECK(t.vx == 900.f && t.vy == -300.f);
+  for (int i = 0; i < 4; ++i) t.step(1.f / 120.f);
+  CHECK(t.pos.x > 300.f);
+  CHECK(t.vy > -300.f);
+  // A short drop stays whole; a long fall or a hard throw scatters the balls.
+  const float gentle = std::sqrt(2.f * kSnowmanGravity * 60.f);    // ~537 px/s
+  const float hard = std::sqrt(2.f * kSnowmanGravity * 300.f);     // ~1200 px/s
+  CHECK(!SnowmanShatters(gentle));
+  CHECK(SnowmanShatters(hard));
+  CHECK(SnowmanShatters(2000.f));  // a violent throw always breaks it
+}
+
+TEST(snowman_scatters_into_three_rolled_balls) {
+  // The balls keep the radii the user rolled: a 60 px snowman from 12 / 9 / 7 px balls.
+  const SnowmanDecor sm = MakeSnowmanFromBalls(3, 1.f, 0.5f, 12.f / 60.f, 9.f / 60.f, 7.f / 60.f, 3, 1, 1);
+  const SnowmanBalls b = SnowmanBallSizes(sm, 60.f);
+  CHECK(b.count == 3);
+  CHECK_NEAR(b.radius[0], 12.f, 1e-3f);
+  CHECK_NEAR(b.radius[1], 9.f, 1e-3f);
+  CHECK_NEAR(b.radius[2], 7.f, 1e-3f);
+  // A two-tier snowman scatters into two balls.
+  const SnowmanDecor two = MakeSnowmanFromBalls(4, 1.f, 0.5f, 0.2f, 0.f, 0.12f, 2, 1, 1);
+  const SnowmanBalls t = SnowmanBallSizes(two, 92.f);
+  CHECK(t.count == 2);
+  CHECK(t.radius[1] == 0.f);
+  CHECK_NEAR(t.radius[0], 0.2f * 92.f, 1e-3f);
+  CHECK_NEAR(t.radius[2], 0.12f * 92.f, 1e-3f);
+}

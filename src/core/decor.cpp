@@ -237,4 +237,69 @@ bool ColorPickerUiHit(const ColorPickerLayout& layout, int x, int y, int margin)
          y < layout.bar.bottom + margin;
 }
 
+// ---- dressing, carrying and scattering a finished snowman --------------------
+
+SnowmanDress SnowmanDressAt(float seconds) {
+  const float t = std::max(0.f, seconds);
+  auto easeOut = [](float u) {
+    u = clampf(u, 0.f, 1.f);
+    const float f = 1.f - u;
+    return 1.f - f * f * f;
+  };
+  auto spring = [](float u) {
+    u = clampf(u, 0.f, 1.f);
+    constexpr float c1 = 1.70158f;
+    constexpr float c3 = c1 + 1.f;
+    const float f = u - 1.f;
+    return 1.f + c3 * f * f * f + c1 * f * f;
+  };
+  auto stage = [&](float start, float dur, auto easing) { return easing((t - start) / dur); };
+  SnowmanDress d;
+  d.settle = stage(0.00f, 0.30f, spring);  // the balls drop into place with a small bounce
+  d.face = stage(0.12f, 0.30f, easeOut);   // eyes, smile and buttons
+  d.nose = stage(0.26f, 0.24f, easeOut);   // the carrot
+  d.arms = stage(0.36f, 0.26f, easeOut);   // the twig arms
+  d.scarf = stage(0.50f, 0.22f, easeOut);  // the scarf wraps the neck
+  d.hat = stage(0.58f, kSnowmanDressSeconds - 0.58f, easeOut);  // the hat lands last
+  return d;
+}
+
+void SnowmanCarry::grab(Vec2 base, Vec2 pointer) {
+  held = true;
+  flying = false;
+  pos = base;
+  offset = base - pointer;
+  vx = vy = 0.f;
+}
+
+void SnowmanCarry::drag(Vec2 pointer) {
+  if (!held) return;
+  pos = pointer + offset;
+}
+
+void SnowmanCarry::release(Vec2 impulse) {
+  if (!held) return;
+  held = false;
+  flying = true;
+  vx = impulse.x;
+  vy = impulse.y;
+}
+
+void SnowmanCarry::step(float dt) {
+  if (!flying || dt <= 0.f) return;
+  vy += kSnowmanGravity * dt;
+  pos.x += vx * dt;
+  pos.y += vy * dt;
+}
+
+SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height) {
+  const SnowmanParts p = SnowmanProportions(sm);
+  SnowmanBalls b;
+  b.count = p.layers;
+  b.radius[0] = p.rb * height;
+  b.radius[1] = p.layers == 3 ? p.rm * height : 0.f;
+  b.radius[2] = p.rh * height;
+  return b;
+}
+
 }  // namespace snow

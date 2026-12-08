@@ -484,12 +484,12 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
 // Snowman
 
 void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                                float build, float wobble, bool highlight) {
+                                float build, float wobble, bool highlight, float dressSeconds) {
   if (!dc_ || height < 4.f) return;
   build = clampf(build, 0.f, 1.f);
   if (build <= 0.001f) return;
   if (sm.rBottom > 0.01f) {  // rolled from real snowballs: keep their radii
-    DrawSnowmanCustom(f, sm, base, height, wobble, highlight);
+    DrawSnowmanCustom(f, sm, base, height, wobble, highlight, dressSeconds);
     return;
   }
   ensureGeometry();
@@ -666,9 +666,10 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
 // Snowman built from rolled balls: the balls keep the radii the user made,
 // stacked without gaps, and every accessory scales with the ball it sits on.
 void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,
-                                      float height, float wobble, bool highlight) {
+                                      float height, float wobble, bool highlight, float dressSeconds) {
   if (!dc_ || height < 4.f) return;
   ensureGeometry();
+  const SnowmanDress dress = SnowmanDressAt(dressSeconds);
   const SnowmanParts pr = SnowmanProportions(sm);
   const float px = 1.f / height;
   const float wob = f.reducedMotion ? 0.f : wobble;
@@ -681,6 +682,10 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   const float kM = pr.layers == 3 ? pr.rm / 0.150f : pr.rb / 0.200f;
   const float kT = pr.rh / 0.112f;
   const float kS = 0.5f * (kM + kT);
+  // The three balls drop into place one after another with a small overshoot.
+  auto lag = [&](float delay) { return clampf((dress.settle - delay) / (1.f - delay), 0.f, 1.f); };
+  const float ballScale[3] = {0.86f + 0.14f * lag(0.f), 0.86f + 0.14f * lag(0.14f),
+                              0.86f + 0.14f * lag(0.28f)};
 
   TransformScope ts(dc_);
   ts.set(Xf(height, height, wob, base.x, base.y));
@@ -708,9 +713,9 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
     shadedEllipse(GradKind::Snow, Hex(0xF4F8FF), 0.f, -0.03f * (pr.rb / 0.20f), 0.255f * (pr.rb / 0.20f),
                   0.032f * (pr.rb / 0.20f), -0.05f, -0.01f);
   }
-  ball(pr.cbY, pr.rb);
-  if (pr.layers == 3) ball(pr.cmY, pr.rm);
-  ball(pr.chY, pr.rh);
+  ball(pr.cbY, pr.rb * ballScale[0]);
+  if (pr.layers == 3) ball(pr.cmY, pr.rm * ballScale[1]);
+  ball(pr.chY, pr.rh * ballScale[2]);
 
   // Accessories keep their original geometry but are scaled/placed with the
   // ball they belong to.
@@ -721,89 +726,107 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   };
 
   withAcc(kM, -0.515f, midY, [&]() {
-    const D2D1_COLOR_F wood = Hex(0x6A4426);
-    const float w = std::max(0.014f, 1.7f * px);
-    auto stick = [&](float x0, float y0, float x1, float y1) {
-      p.line(x0, y0, x1, y1, wood, w);
-      const float dx = x1 - x0, dy = y1 - y0;
-      const float len = std::sqrt(dx * dx + dy * dy);
-      if (len < 1e-4f) return;
-      const float ux = dx / len, uy = dy / len;
-      auto twig = [&](float sx, float sy, float ang, float l) {
-        const float c = std::cos(ang), sn = std::sin(ang);
-        p.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+    if (dress.arms > 0.005f) {  // twig arms grow out of the middle ball
+      const D2D1_COLOR_F wood = Fade(Hex(0x6A4426), dress.arms);
+      const float ext = dress.arms;
+      const float w = std::max(0.014f, 1.7f * px);
+      auto stick = [&](float x0, float y0, float x1, float y1) {
+        x1 = x0 + (x1 - x0) * ext;
+        y1 = y0 + (y1 - y0) * ext;
+        p.line(x0, y0, x1, y1, wood, w);
+        const float dx = x1 - x0, dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-4f) return;
+        const float ux = dx / len, uy = dy / len;
+        auto twig = [&](float sx, float sy, float ang, float l) {
+          const float c = std::cos(ang), sn = std::sin(ang);
+          p.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+        };
+        twig(x0 + dx * 0.55f, y0 + dy * 0.55f, -0.8f, 0.05f);
+        twig(x1, y1, 0.55f, 0.032f);
+        twig(x1, y1, -0.45f, 0.032f);
       };
-      twig(x0 + dx * 0.55f, y0 + dy * 0.55f, -0.8f, 0.05f);
-      twig(x1, y1, 0.55f, 0.032f);
-      twig(x1, y1, -0.45f, 0.032f);
-    };
-    stick(-0.135f, -0.520f, -0.250f, -0.595f);
-    stick(0.135f, -0.520f, 0.250f, -0.635f);
-    for (int i = -1; i <= 1; ++i) {
-      const float by = -0.515f + 0.047f * static_cast<float>(i);
-      const float r = 0.0155f;
-      p.circle(0.f, by, r, coal);
-      p.circle(-0.004f, by - 0.004f, r * 0.3f, Hex(0xFFFFFF, 0.45f));
+      stick(-0.135f, -0.520f, -0.250f, -0.595f);
+      stick(0.135f, -0.520f, 0.250f, -0.635f);
+    }
+    if (dress.face > 0.005f) {  // coal buttons pop in with the face
+      for (int i = -1; i <= 1; ++i) {
+        const float by = -0.515f + 0.047f * static_cast<float>(i);
+        const float r = 0.0155f * (0.55f + 0.45f * dress.face);
+        p.circle(0.f, by, r, Fade(coal, dress.face));
+        p.circle(-0.004f, by - 0.004f, r * 0.3f, Hex(0xFFFFFF, 0.45f * dress.face));
+      }
     }
   });
 
   withAcc(kS, -0.64f, pr.chY + pr.rh, [&]() {
-    const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f);
-    p.rounded(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, scarfCol);
+    if (dress.scarf <= 0.005f) return;  // the scarf wraps the neck late
+    const D2D1_COLOR_F sc = Fade(scarfCol, dress.scarf);
+    const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f * dress.scarf);
+    p.rounded(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, sc);
     p.roundedStroke(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, edge, 1.f * px);
-    p.line(0.045f, -0.508f, 0.095f, -0.508f, Lighten(scarfCol, 0.5f), 0.012f);
+    p.line(0.045f, -0.508f, 0.095f, -0.508f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.012f);
     for (int i = 0; i < 4; ++i) {
       const float fx = 0.05f + 0.014f * static_cast<float>(i);
-      p.line(fx, -0.502f, fx, -0.488f, Darken(scarfCol, 0.8f), 0.006f);
+      p.line(fx, -0.502f, fx, -0.488f, Fade(Darken(scarfCol, 0.8f), dress.scarf), 0.006f);
     }
-    p.rounded(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, scarfCol);
-    p.rounded(-0.115f, -0.676f, 0.115f, -0.658f, 0.018f, Hex(0xFFFFFF, 0.14f));
-    p.line(-0.05f, -0.668f, -0.05f, -0.634f, Lighten(scarfCol, 0.5f), 0.011f);
-    p.line(0.012f, -0.668f, 0.012f, -0.634f, Lighten(scarfCol, 0.5f), 0.011f);
+    p.rounded(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, sc);
+    p.rounded(-0.115f, -0.676f, 0.115f, -0.658f, 0.018f, Hex(0xFFFFFF, 0.14f * dress.scarf));
+    p.line(-0.05f, -0.668f, -0.05f, -0.634f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.011f);
+    p.line(0.012f, -0.668f, 0.012f, -0.634f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.011f);
     p.roundedStroke(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, edge, 1.f * px);
   });
 
   withAcc(kT, -0.747f, pr.chY, [&]() {
-    glow(Hex(0xFF8DA0), -0.066f, -0.721f, 0.032f, 0.026f, 0.5f);
-    glow(Hex(0xFF8DA0), 0.066f, -0.721f, 0.032f, 0.026f, 0.5f);
-    for (int side = -1; side <= 1; side += 2) {
-      const float ex = 0.04f * static_cast<float>(side);
-      p.circle(ex, -0.763f, 0.0125f, coal);
-      p.circle(ex - 0.003f, -0.767f, 0.004f, Hex(0xFFFFFF, 0.6f));
-    }
-    for (int i = 0; i < 5; ++i) {
-      const float u = (static_cast<float>(i) - 2.f) / 2.f;
-      p.circle(0.0225f * (static_cast<float>(i) - 2.f), -0.703f + 0.013f * (1.f - u * u), 0.0075f, coal);
-    }
-    if (carrot_) {
-      TransformScope ns(dc_);
-      ns.set(Xf(0.09f, 0.09f, 0.12f, -0.004f, -0.735f));
-      p.fill(carrot_.Get(), Hex(0xF28A25));
-      p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f), 0.035f);
-      p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f), 0.03f);
-      p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f), 1.f * px / 0.09f);
-    }
-    // Hat, drawn in the same scaled space.
-    if (sm.hat == 1) {
-      p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38));
-      p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, Hex(0x25252D));
-      p.rect(-0.063f, -0.896f, 0.063f, -0.872f, hatCol);
-      p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E));
-      p.ellipse(0.f, -0.995f, 0.063f, 0.011f, Hex(0x383842));
-    } else if (sm.hat == 2) {
-      const D2D1_COLOR_F edge = Fade(Darken(hatCol, 0.55f), 0.9f);
-      {
-        TransformScope ds(dc_);
-        ds.set(MakeM(0.105f, 0.f, 0.f, 0.09f, 0.f, -0.85f));
-        p.fill(beanie_.Get(), hatCol);
-        p.stroke(beanie_.Get(), edge, 1.f * px);
+    if (dress.face > 0.005f) {  // eyes with rosy cheeks and the smile
+      glow(Hex(0xFF8DA0), -0.066f, -0.721f, 0.032f, 0.026f, 0.5f * dress.face);
+      glow(Hex(0xFF8DA0), 0.066f, -0.721f, 0.032f, 0.026f, 0.5f * dress.face);
+      for (int side = -1; side <= 1; side += 2) {
+        const float ex = 0.04f * static_cast<float>(side);
+        p.circle(ex, -0.763f, 0.0125f, Fade(coal, dress.face));
+        p.circle(ex - 0.003f, -0.767f, 0.004f, Hex(0xFFFFFF, 0.6f * dress.face));
       }
-      p.rounded(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, Lighten(hatCol, 0.35f));
-      p.roundedStroke(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, edge, 1.f * px);
-    } else if (sm.hat == 3) {
-      p.fill(bucket_.Get(), Hex(0x8E9AAA));
-      p.rect(-0.062f, -0.925f, 0.062f, -0.905f, hatCol);
-      p.stroke(bucket_.Get(), Hex(0x3E4756, 0.9f), 1.1f * px);
+      for (int i = 0; i < 5; ++i) {
+        const float u = (static_cast<float>(i) - 2.f) / 2.f;
+        p.circle(0.0225f * (static_cast<float>(i) - 2.f), -0.703f + 0.013f * (1.f - u * u), 0.0075f,
+                 Fade(coal, dress.face));
+      }
+    }
+    if (carrot_ && dress.nose > 0.005f) {  // the carrot grows out and forward
+      TransformScope ns(dc_);
+      const float cs = 0.09f * (0.25f + 0.75f * dress.nose);
+      ns.set(Xf(cs, cs, 0.12f, -0.004f, -0.735f));
+      p.fill(carrot_.Get(), Fade(Hex(0xF28A25), dress.nose));
+      p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f * dress.nose), 0.035f);
+      p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f * dress.nose), 0.03f);
+      p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f * dress.nose), 1.f * px / 0.09f);
+    }
+    // Hat, drawn in the same scaled space; it descends onto the head last.
+    if (sm.hat != 0 && dress.hat > 0.005f) {
+      TransformScope hs(dc_);
+      hs.set(D2D1::Matrix3x2F::Translation(0.f, -(1.f - dress.hat) * 0.22f));
+      const float ha = dress.hat;
+      if (sm.hat == 1) {
+        p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38, ha));
+        p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, Hex(0x25252D, ha));
+        p.rect(-0.063f, -0.896f, 0.063f, -0.872f, Fade(hatCol, ha));
+        p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E, ha));
+        p.ellipse(0.f, -0.995f, 0.063f, 0.011f, Hex(0x383842, ha));
+      } else if (sm.hat == 2) {
+        const D2D1_COLOR_F edge = Fade(Darken(hatCol, 0.55f), 0.9f * ha);
+        {
+          TransformScope ds(dc_);
+          ds.set(MakeM(0.105f, 0.f, 0.f, 0.09f, 0.f, -0.85f));
+          p.fill(beanie_.Get(), Fade(hatCol, ha));
+          p.stroke(beanie_.Get(), edge, 1.f * px);
+        }
+        p.rounded(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, Fade(Lighten(hatCol, 0.35f), ha));
+        p.roundedStroke(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, edge, 1.f * px);
+      } else if (sm.hat == 3) {
+        p.fill(bucket_.Get(), Hex(0x8E9AAA, ha));
+        p.rect(-0.062f, -0.925f, 0.062f, -0.905f, Fade(hatCol, ha));
+        p.stroke(bucket_.Get(), Hex(0x3E4756, 0.9f * ha), 1.1f * px);
+      }
     }
   });
 }

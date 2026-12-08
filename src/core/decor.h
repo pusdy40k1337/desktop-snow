@@ -101,6 +101,51 @@ inline SnowmanDecor MakeSnowmanFromBalls(uint32_t id, float scale, float relX, f
   return s;
 }
 
+// ---- dressing after the third ball -----------------------------------------
+// The finished tower dresses in stages: the three balls settle first, then the
+// buttons and the face, the carrot nose, the twig arms, the scarf, and finally
+// the hat drops onto the head. The weights ease out and slightly overlap.
+struct SnowmanDress {
+  float settle = 0.f;  // balls drop into place (springy scale)
+  float face = 0.f;    // eyes, smile, buttons
+  float nose = 0.f;
+  float arms = 0.f;
+  float scarf = 0.f;
+  float hat = 0.f;     // the hat descends in the last step
+  bool done() const { return hat >= 1.f; }
+};
+inline constexpr float kSnowmanDressSeconds = 0.9f;
+SnowmanDress SnowmanDressAt(float seconds);
+
+// ---- carrying and throwing a finished snowman -------------------------------
+// Grabbing lifts the snowman off its edge into the hand; releasing lets it fall
+// under gravity or throws it with the pointer impulse. Portable, so the carry
+// rules are unit-tested on Linux.
+inline constexpr float kSnowmanGravity = 2400.f;  // px/s², the same pull the snowballs feel
+
+struct SnowmanCarry {
+  bool held = false, flying = false;
+  Vec2 pos;     // base point (feet) in screen space
+  Vec2 offset;  // pointer -> base offset fixed at the grab
+  float vx = 0.f, vy = 0.f;
+  void grab(Vec2 base, Vec2 pointer);
+  void drag(Vec2 pointer);
+  void release(Vec2 impulse);
+  void step(float dt);                              // gravity while flying
+  void land(Vec2 base) { pos = base; vx = vy = 0.f; flying = held = false; }
+};
+
+// A gentle lowering stays whole; a hard hit scatters the balls again.
+inline constexpr float kSnowmanShatterSpeed = 980.f;  // px/s at the landing
+inline bool SnowmanShatters(float impactSpeed) { return impactSpeed >= kSnowmanShatterSpeed; }
+
+// The real ball radii (px) a snowman scatters into, bottom first.
+struct SnowmanBalls {
+  int count = 3;
+  float radius[3] = {0.f, 0.f, 0.f};  // bottom, middle (0 when two tiers), top
+};
+SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height);
+
 struct DecorState {
   std::vector<TreeDecor> trees;
   std::vector<SnowmanDecor> snowmen;

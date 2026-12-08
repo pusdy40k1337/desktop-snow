@@ -72,6 +72,7 @@ struct SnowmanUpdate {
   float relX = 0.5f;
   bool anchorChanged = false;
   WindowAnchor anchor;
+  bool removed = false;  // the snowman shattered or fell off: drop it from decor
 };
 
 // A tower of snowballs rolled into a snowman: the app turns it into a real

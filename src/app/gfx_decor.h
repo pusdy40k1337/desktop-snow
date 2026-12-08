@@ -33,9 +33,11 @@ class DecorRenderer {
 
   // base = point between the snowman's "feet" (on the window's top edge).
   // build: 0..1 build-up animation (bottom ball, middle, head, then accessories).
+  // dressSeconds: seconds since the tower was assembled; the rolled snowman
+  // dresses in stages (see core/decor.h SnowmanDressAt).
   // wobble: lean angle in radians (window jolts, yeti scares).
   void DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                   float build, float wobble, bool highlight);
+                   float build, float wobble, bool highlight, float dressSeconds = 99.f);
   // A snowman hit by the train: every piece (three balls, stick arms, coal
   // buttons, scarf, face with the carrot, hat) flies on its own pose from
   // core/knock.h and is rebuilt on the spot when the tumble ends.
@@ -43,7 +45,7 @@ class DecorRenderer {
                          double t, int dir, uint32_t seed);
   // Snowman assembled from rolled balls: keeps the user's actual radii.
   void DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                         float wobble, bool highlight);
+                         float wobble, bool highlight, float dressSeconds = 99.f);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
   static float TrainHeight(const TrainState& train);
