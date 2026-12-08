@@ -9,40 +9,66 @@
 #include <memory>
 #include <stdexcept>
 
+#ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 4  // Windows 8.1+; keep old MinGW compiling.
+#endif
+
 namespace snow::win {
 namespace {
 namespace fs = std::filesystem;
 using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
 
-void Require(bool ok, const char* why) {
+void Require(bool ok, const std::string& why) {
   if (!ok) throw std::runtime_error(why);
 }
 
-std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, bool allowMissing = false) {
-  Internet session(WinHttpOpen(L"DesktopSnow-Updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), WinHttpCloseHandle);
-  Require(session && WinHttpSetTimeouts(session.get(), 8000, 10000, 15000, 30000), "WinHTTP initialization");
+// GitHub answers 403 to requests without a User-Agent; WinHTTP sends none by
+// default, so every request names the app explicitly.
+constexpr wchar_t kAgent[] = L"DesktopSnow-Updater/1.2.37 (github.com/pusdy40k1337/desktop-snow)";
+
+Internet OpenSession() {
+  Internet session(WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                               WINHTTP_NO_PROXY_BYPASS, 0),
+                   WinHttpCloseHandle);
+  // AUTOMATIC_PROXY needs Windows 8.1+; fall back to the legacy default proxy.
+  if (!session)
+    session.reset(WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                              WINHTTP_NO_PROXY_BYPASS, 0));
+  return session;
+}
+
+std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, UpdateStage stage,
+                  bool allowMissing = false) {
+  Internet session = OpenSession();
+  Require(!!session && WinHttpSetTimeouts(session.get(), 8000, 10000, 15000, 30000),
+          UpdateErrorText(stage, "WinHTTP session"));
   Internet connection(WinHttpConnect(session.get(), host, INTERNET_DEFAULT_HTTPS_PORT, 0), WinHttpCloseHandle);
-  Require(!!connection, "GitHub connection");
+  Require(!!connection, UpdateErrorText(stage, "cannot connect to " + Narrow(host)));
   Internet request(WinHttpOpenRequest(connection.get(), L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE), WinHttpCloseHandle);
-  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
+                                      WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE),
+                   WinHttpCloseHandle);
+  DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;  // github.com -> objects.githubusercontent.com
   Require(request && WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)),
-          "HTTPS redirect policy");
+          UpdateErrorText(stage, "redirect policy"));
+  const std::wstring agentHeader = L"User-Agent: " + std::wstring(kAgent);
+  Require(WinHttpAddRequestHeaders(request.get(), agentHeader.c_str(), static_cast<DWORD>(-1),
+                                   WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE),
+          UpdateErrorText(stage, "request headers"));
   Require(WinHttpSendRequest(request.get(), WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-          WinHttpReceiveResponse(request.get(), nullptr), "GitHub request");
+          WinHttpReceiveResponse(request.get(), nullptr), UpdateErrorText(stage, "network request"));
   DWORD status = 0, size = sizeof(status);
   Require(WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                              nullptr, &status, &size, nullptr) != FALSE, "HTTP status");
+                              nullptr, &status, &size, nullptr) != FALSE, UpdateErrorText(stage, "HTTP status"));
   if (allowMissing && status == 404) return {};
-  if (status != 200) throw std::runtime_error("GitHub HTTP " + std::to_string(status));
+  if (status != 200) throw std::runtime_error(UpdateErrorText(stage, "HTTP " + std::to_string(status)));
   std::string bytes;
   char buffer[32768];
   for (;;) {
     DWORD n = 0;
-    Require(WinHttpReadData(request.get(), buffer, sizeof(buffer), &n) != FALSE, "download interrupted");
+    Require(WinHttpReadData(request.get(), buffer, sizeof(buffer), &n) != FALSE,
+            UpdateErrorText(stage, "download interrupted"));
     if (!n) break;
-    Require(bytes.size() + n <= limit, "download too large");
+    Require(bytes.size() + n <= limit, UpdateErrorText(stage, "response too large"));
     bytes.append(buffer, n);
   }
   return bytes;
@@ -51,20 +77,49 @@ std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, b
 fs::path SystemTool(const wchar_t* name) {
   wchar_t dir[MAX_PATH]{};
   const auto n = GetSystemDirectoryW(dir, MAX_PATH);
-  Require(n && n < MAX_PATH, "Windows system directory");
+  Require(n && n < MAX_PATH, UpdateErrorText(UpdateStage::Install, "Windows system directory"));
   return fs::path(dir) / name;
 }
 
-void Run(const fs::path& exe, std::wstring args, const fs::path& cwd, bool wait) {
+std::string Tail(const fs::path& log) {
+  std::ifstream in(log, std::ios::binary);
+  if (!in) return {};
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  std::replace(text.begin(), text.end(), '\r', ' ');
+  std::replace(text.begin(), text.end(), '\n', ' ');
+  while (!text.empty() && text.back() == ' ') text.pop_back();
+  if (text.size() > 300) text = text.substr(text.size() - 300);
+  return text;
+}
+
+// Runs a system tool. With `wait` the helper's stdout/stderr go to `log`, so a
+// failed verification or extraction can name its own reason in the dialog.
+void Run(const fs::path& exe, std::wstring args, const fs::path& cwd, bool wait, UpdateStage stage,
+         const fs::path& log = {}) {
   std::wstring cmd = L"\"" + exe.wstring() + L"\" " + args;
   STARTUPINFOW si{};
   si.cb = sizeof(si);
   si.dwFlags = STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
+  HANDLE out = INVALID_HANDLE_VALUE;
+  SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+  if (wait && !log.empty()) {
+    out = CreateFileW(log.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
+                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out != INVALID_HANDLE_VALUE) {
+      si.dwFlags |= STARTF_USESTDHANDLES;
+      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      si.hStdOutput = out;
+      si.hStdError = out;
+    }
+  }
   PROCESS_INFORMATION pi{};
   const DWORD flags = wait ? CREATE_NO_WINDOW : DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-  Require(CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, flags, nullptr, cwd.c_str(), &si, &pi)
-              != FALSE, "starting update helper");
+  const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr,
+                                      out != INVALID_HANDLE_VALUE, flags, nullptr, cwd.c_str(), &si, &pi);
+  if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+  Require(started != FALSE, UpdateErrorText(stage, "cannot start update helper"));
   CloseHandle(pi.hThread);
   DWORD code = 0;
   if (wait) {
@@ -75,15 +130,23 @@ void Run(const fs::path& exe, std::wstring args, const fs::path& cwd, bool wait)
     if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
   }
   CloseHandle(pi.hProcess);
-  Require(code == 0, "ZIP verification, extraction or write permission failed");
+  if (code != 0) {
+    std::string why = wait && !log.empty() ? Tail(log) : std::string();
+    throw std::runtime_error(UpdateErrorText(stage, why.empty() ? "helper exited with code " + std::to_string(code)
+                                                                : why));
+  }
 }
 
-void Write(const fs::path& file, const std::string& bytes) {
+void Write(const fs::path& file, const std::string& bytes, UpdateStage stage) {
   std::ofstream out;
   out.exceptions(std::ios::failbit | std::ios::badbit);
-  out.open(file, std::ios::binary);
-  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-  out.close();
+  try {
+    out.open(file, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+  } catch (const std::exception&) {
+    throw std::runtime_error(UpdateErrorText(stage, "cannot write " + Narrow(file.wstring())));
+  }
 }
 
 // PowerShell receives only fixed code. Paths (including %, &, spaces and
@@ -99,14 +162,14 @@ $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json
 $stream=[IO.File]::OpenRead((Join-Path $PWD 'package.zip'));
 $sha=[Security.Cryptography.SHA256]::Create();
 try {$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')} finally {$stream.Dispose(); $sha.Dispose()};
-if ($hash -ne $c.hash) {throw 'Checksum mismatch'};
+if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)};
 Add-Type -AssemblyName System.IO.Compression.FileSystem;
 $zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PWD 'package.zip'));
 try {
   $seen=@{}; $total=0;
   foreach ($e in $zip.Entries) {
-    if ($c.files -notcontains $e.FullName -or $seen.ContainsKey($e.FullName)) {throw 'Unexpected ZIP entry'};
-    if ((($e.ExternalAttributes -shr 16) -band 61440) -eq 40960) {throw 'ZIP link rejected'};
+    if ($c.files -notcontains $e.FullName -or $seen.ContainsKey($e.FullName)) {throw 'Unexpected ZIP entry'} ;
+    if ((($e.ExternalAttributes -shr 16) -band 61440) -eq 40960) {throw 'ZIP link rejected'} ;
     $seen[$e.FullName]=$true; $total+=$e.Length;
     if ($total -gt 268435456) {throw 'Archive too large'}
   };
@@ -114,9 +177,9 @@ try {
 } finally { $zip.Dispose() };
 [void][IO.Directory]::CreateDirectory((Join-Path $PWD 'new'));
 & (Join-Path ([Environment]::SystemDirectory) 'tar.exe') -xf package.zip -C new;
-if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'};
+if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'} ;
 $exe=Join-Path $PWD 'new\DesktopSnow.exe';
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'};
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
 $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
 [IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe);
 )PS";
@@ -126,15 +189,15 @@ $ErrorActionPreference='Stop'; $changed=@(); $stopped=$false;
 try {
   $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
   $old=Get-Process -Id $c.pid -ErrorAction SilentlyContinue;
-  if ($old -and !$old.WaitForExit(60000)) {throw 'Desktop Snow did not exit'};
+  if ($old -and !$old.WaitForExit(60000)) {throw 'Desktop Snow did not exit'} ;
   $stopped=$true;
   $backup=[IO.Directory]::CreateDirectory((Join-Path $PWD 'backup')).FullName;
   foreach ($name in $c.files) {
     $src=Join-Path $PWD ('new\'+$name);
-    if (![IO.File]::Exists($src)) {continue};
+    if (![IO.File]::Exists($src)) {continue} ;
     $dst=Join-Path $c.dest $name;
     $bak=Join-Path $backup $name;
-    if ([IO.File]::Exists($dst)) {[IO.File]::Copy($dst,$bak)};
+    if ([IO.File]::Exists($dst)) {[IO.File]::Copy($dst,$bak)} ;
     $changed+=$name;
     [IO.File]::Copy($src,$dst,$true)
   };
@@ -159,45 +222,56 @@ Release CheckReleases() {
   constexpr auto api = L"api.github.com";
   const std::wstring base = L"/repos/pusdy40k1337/desktop-snow/releases";
   constexpr size_t limit = 4 * 1024 * 1024;
-  auto best = LatestPackage(Fetch(api, base + L"/latest", limit, true));
-  // GitHub excludes previews from /latest and returns 404 for preview-only repositories.
-  const auto recent = LatestPackage(Fetch(api, base + L"?per_page=5", limit));
-  if (recent && (!best || NewerVersion(recent->tag, best->tag))) best = recent;
-  Require(best.has_value(), "no compatible GitHub release");
+  // /latest answers 404 whenever every release is a preview, so the list is
+  // always fetched and the newest release with a Windows .zip asset wins.
+  auto best = PickRelease(Fetch(api, base + L"/latest", limit, UpdateStage::Check, true),
+                          Fetch(api, base + L"?per_page=10", limit, UpdateStage::Check));
+  Require(best.has_value(), UpdateErrorText(UpdateStage::Check, "no release with a Windows .zip asset"));
   return *best;
 }
 
 std::filesystem::path StageRelease(const Release& release) {
   constexpr std::string_view prefix = "https://github.com";
-  Require(release.url.starts_with("https://github.com/pusdy40k1337/desktop-snow/releases/download/"), "asset origin");
-  Require(release.digest.starts_with("sha256:") && release.digest.size() == 71 &&
-          release.digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos, "missing SHA-256");
+  Require(release.url.starts_with("https://github.com/pusdy40k1337/desktop-snow/releases/download/"),
+          UpdateErrorText(UpdateStage::Download, "asset origin"));
+  std::string hash;
+  if (!release.digest.empty()) {
+    Require(release.digest.starts_with("sha256:") && release.digest.size() == 71 &&
+                release.digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos,
+            UpdateErrorText(UpdateStage::Checksum, "malformed sha256 digest"));
+    hash = release.digest.substr(7);
+  }
   GUID id{};
   wchar_t name[40]{};
-  Require(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, 40), "temporary name");
+  Require(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, 40),
+          UpdateErrorText(UpdateStage::Extract, "temporary name"));
   const auto stage = fs::temp_directory_path() / L"DesktopSnowUpdate" / name;
   fs::create_directories(stage.parent_path());
-  Require(fs::create_directory(stage), "temporary folder");
+  Require(fs::create_directory(stage), UpdateErrorText(UpdateStage::Extract, "temporary folder"));
   try {
     const fs::path original(ExePath());
-    Require(original.is_absolute(), "application path");
+    Require(original.is_absolute(), UpdateErrorText(UpdateStage::Extract, "application path"));
     auto data = json::Value::object();
     data.set("dest", Narrow(original.parent_path().wstring()));
     data.set("original", Narrow(original.wstring()));
     data.set("pid", static_cast<unsigned>(GetCurrentProcessId()));
-    data.set("hash", release.digest.substr(7));
+    data.set("hash", hash);
     auto files = json::Value::array();
     for (auto file : {"START.cmd", "TEST.cmd", "FULLSCREEN-CHECK.cmd", "run.cmd", "harness.cmd",
                       "README.txt", "SnowHarness.exe", "DesktopSnow.exe"}) files.push(file);
     data.set("files", files);
-    Write(stage / L"update.json", json::dump(data));
-    Write(stage / L"package.zip", Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024));
+    Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
+    Write(stage / L"package.zip", Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024,
+                                        UpdateStage::Download),
+          UpdateStage::Download);
     Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
-        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepare)) + L"\"", stage, true);
+        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepare)) + L"\"", stage, true,
+        UpdateStage::Extract, stage / L"prepare-log.txt");
     Write(stage / L"update.cmd",
           "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
           "-NoProfile -NonInteractive -Command \"" + OneLine(install) +
-          "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n");
+          "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n",
+          UpdateStage::Install);
     return stage;
   } catch (...) {
     std::error_code ignored;
@@ -207,6 +281,6 @@ std::filesystem::path StageRelease(const Release& release) {
 }
 
 void LaunchInstaller(const std::filesystem::path& stage) {
-  Run(SystemTool(L"cmd.exe"), L"/d /v:off /c update.cmd", stage, false);
+  Run(SystemTool(L"cmd.exe"), L"/d /v:off /c update.cmd", stage, false, UpdateStage::Install);
 }
 }  // namespace snow::win

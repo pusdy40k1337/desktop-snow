@@ -26,6 +26,76 @@ TEST(update_parses_latest_and_preview_list_and_rejects_foreign_assets) {
   CHECK(!LatestPackage(bad));
 }
 
+TEST(update_falls_back_to_the_release_list_when_latest_is_missing) {
+  const std::string bright = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const std::string bdent = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const std::string list = R"([{"tag_name":"v1.2.37-pre","prerelease":true,"assets":[{"name":"DesktopSnow-1.2.37-pre-win64.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.37-pre/DesktopSnow-1.2.37-pre-win64.zip","digest":")" + bright +
+                           R"("}]},{"tag_name":"v1.2.36-dent-pre","prerelease":true,"assets":[{"name":"DesktopSnow-1.2.36-dent-pre-win64.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.36-dent-pre/DesktopSnow-1.2.36-dent-pre-win64.zip","digest":")" + bdent + R"("}]}])";
+  // GitHub answers 404 to /releases/latest when every release is a preview;
+  // the list alone must still find the newest .zip release.
+  const auto only = PickRelease("", list);
+  CHECK(only && only->tag == "v1.2.37-pre" && only->digest == bright);
+  // A stale stable release from /latest never beats the preview list.
+  const std::string stable = R"({"tag_name":"v1.1.11","prerelease":false,"assets":[{"name":"DesktopSnow-portable-1.1.11.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.1.11/DesktopSnow-portable-1.1.11.zip","digest":"sha256:ccc"}]})";
+  const auto merged = PickRelease(stable, list);
+  CHECK(merged && merged->tag == "v1.2.37-pre");
+  CHECK(!PickRelease("", "[{\"tag_name\":\"broken\",\"assets\":[]}]"));
+}
+
+TEST(update_digest_comes_from_the_asset_or_the_release_body) {
+  const std::string hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const std::string url = "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.37-pre/a.zip";
+  // GitHub fills "digest" for every new asset: sha256:<64 hex>.
+  auto fromAsset = LatestPackage(R"({"tag_name":"v1.2.37-pre","assets":[{"name":"a.zip","browser_download_url":")" +
+                                  url + R"(","digest":"sha256:)" + hex + R"("}]})");
+  CHECK(fromAsset && fromAsset->digest == "sha256:" + hex);
+  // Older assets carry no digest: an optional SHA-256 line in the body counts.
+  auto fromBody = LatestPackage(R"({"tag_name":"v1.2.37-pre","body":"sha256: )" + hex +
+                                 R"(  DesktopSnow-1.2.37-pre-win64.zip","assets":[{"name":"a.zip","browser_download_url":")" +
+                                 url + R"("}]})");
+  CHECK(fromBody && fromBody->digest == "sha256:" + hex);
+  // Neither: the release still resolves; staging then installs unverified.
+  auto none = LatestPackage(R"({"tag_name":"v1.2.37-pre","assets":[{"name":"a.zip","browser_download_url":")" +
+                               url + R"("}]})");
+  CHECK(none && none->digest.empty());
+}
+
+TEST(update_same_number_rebuild_tags_are_a_new_build) {
+  CHECK(SameVersionNumber("v1.2.37-dent-pre", "1.2.37-pre"));
+  CHECK(SameVersionNumber("v1.2.36", "v1.2.36-pre"));
+  CHECK(!SameVersionNumber("v1.2.36", "v1.2.37-pre"));
+  CHECK(!SameVersionNumber("garbage", "v1.2.37-pre"));
+  // GitHub really lists v1.2.36-pre before the later v1.2.36-dent-pre rebuild,
+  // so equal numbers must be decided by publication time, never by position.
+  const std::string list = R"json([
+    {"tag_name":"v1.2.36-pre","published_at":"2026-12-08T08:32:45Z","assets":[{"name":"a.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.36-pre/a.zip"}]},
+    {"tag_name":"v1.2.36-dent-pre","published_at":"2026-12-08T10:13:14Z","assets":[{"name":"b.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.36-dent-pre/b.zip"}]}
+  ])json";
+  const auto r = LatestPackage(list);
+  CHECK(r && r->tag == "v1.2.36-dent-pre");
+  // published_at falls back to created_at when the earlier field is absent.
+  const std::string created = R"json([
+    {"tag_name":"v1.2.37-pre","created_at":"2026-12-08T10:00:00Z","assets":[{"name":"a.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.37-pre/a.zip"}]},
+    {"tag_name":"v1.2.37-dent-pre","created_at":"2026-12-08T11:00:00Z","assets":[{"name":"b.zip","browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.37-dent-pre/b.zip"}]}
+  ])json";
+  const auto c = LatestPackage(created);
+  CHECK(c && c->tag == "v1.2.37-dent-pre");
+}
+
+TEST(update_errors_name_the_failed_stage_and_code) {
+  CHECK(UpdateErrorText(UpdateStage::Check, "HTTP 403") == "Update check failed: HTTP 403");
+  CHECK(UpdateErrorText(UpdateStage::Download, "HTTP 404") == "Download failed: HTTP 404");
+  CHECK(UpdateErrorText(UpdateStage::Checksum, "Checksum mismatch: expected a, got b") ==
+        "SHA-256 verification failed: Checksum mismatch: expected a, got b");
+  CHECK(UpdateErrorText(UpdateStage::Extract, "Extraction failed") == "Extraction failed: Extraction failed");
+  CHECK(UpdateErrorText(UpdateStage::Install, "helper exited with code 1") == "Install failed: helper exited with code 1");
+  CHECK(!UpdateErrorText(UpdateStage::Check, "").empty());
+  // No stage leaves an empty or code-less dialog line.
+  for (auto stage : {UpdateStage::Check, UpdateStage::Download, UpdateStage::Checksum, UpdateStage::Extract,
+                     UpdateStage::Install})
+    CHECK(UpdateErrorText(stage, "HTTP 500").find("HTTP 500") != std::string::npos);
+}
+
 TEST(startup_command_and_offline_modes) {
   CHECK(StartupCommand(LR"(C:\Snow & Ice\DesktopSnow.exe)") == LR"("C:\Snow & Ice\DesktopSnow.exe")");
   CHECK(StartupCommand(L"bad\"path").empty());

@@ -674,7 +674,10 @@ void App::CheckUpdates(bool manual) {
     SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
   } catch (const std::exception& e) {
     Log("update: %s", e.what());
-    if (manual) Balloon(UiTr(UiStr::UpdateError, lang_));
+    if (manual) {
+      const std::wstring message = W(UiStr::UpdateError, lang_) + L"\n\n" + Widen(e.what());
+      MessageBoxW(hwnd_, message.c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
   }
 }
 
@@ -695,7 +698,11 @@ void App::PollUpdate() {
     const auto release = checking_.get();
     if (!manualCheck_ && !state_.settings.autoUpdate) return;
     const HWND owner = settingsWnd_.IsOpen() ? settingsWnd_.Hwnd() : hwnd_;
-    if (!NewerVersion(release.tag, SNOW_VERSION)) {
+    // A rebuild keeps the number but changes the tag (v1.2.37-dent-pre after
+    // v1.2.37-pre), so a same-number tag different from ours is an update.
+    const bool newer = NewerVersion(release.tag, SNOW_VERSION) ||
+                       (SameVersionNumber(release.tag, SNOW_VERSION) && release.tag != SNOW_VERSION);
+    if (!newer) {
       if (manualCheck_) MessageBoxW(owner, W(UiStr::UpToDate, lang_).c_str(), L"Desktop Snow",
                                     MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
       return;
@@ -712,8 +719,10 @@ void App::PollUpdate() {
   } catch (const std::exception& e) {
     KillTimer(hwnd_, T_UPDATE_POLL);
     Log("update: %s", e.what());
-    if (manualCheck_ || installing)
-      MessageBoxW(hwnd_, W(UiStr::UpdateError, lang_).c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    if (manualCheck_ || installing) {
+      const std::wstring message = W(UiStr::UpdateError, lang_) + L"\n\n" + Widen(e.what());
+      MessageBoxW(hwnd_, message.c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
   }
 }
 

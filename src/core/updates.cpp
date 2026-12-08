@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <vector>
 
@@ -42,6 +43,28 @@ std::optional<Version> Parse(std::string_view s) {
   } while (!s.empty());
   return v;
 }
+
+bool NumberGreater(std::string_view candidate, std::string_view current) {
+  const auto a = Parse(candidate), b = Parse(current);
+  return a && b && a->number > b->number;
+}
+
+// A release body may publish "SHA-256: <64 hex>" when the asset itself has no
+// digest (uploads made before GitHub added the field).
+std::string BodyDigest(std::string_view body) {
+  std::string lower(body);
+  std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  for (auto at = lower.find("sha256"); at != std::string::npos; at = lower.find("sha256", at + 1)) {
+    size_t p = at + 6;
+    while (p < lower.size() && (lower[p] == ':' || lower[p] == ' ' || lower[p] == '=' || lower[p] == '-')) ++p;
+    if (p + 64 <= lower.size()) {
+      const auto hex = std::string_view(body).substr(p, 64);
+      if (hex.find_first_not_of("0123456789abcdefABCDEF") == std::string_view::npos)
+        return "sha256:" + std::string(hex);
+    }
+  }
+  return {};
+}
 }  // namespace
 
 bool NewerVersion(std::string_view candidate, std::string_view current) {
@@ -59,19 +82,49 @@ bool NewerVersion(std::string_view candidate, std::string_view current) {
   return a->suffix.size() > b->suffix.size();
 }
 
+bool SameVersionNumber(std::string_view a, std::string_view b) {
+  const auto x = Parse(a), y = Parse(b);
+  return x && y && x->number == y->number;
+}
+
+std::string UpdateErrorText(UpdateStage stage, std::string_view detail) {
+  std::string text = stage == UpdateStage::Check      ? "Update check failed"
+                     : stage == UpdateStage::Download ? "Download failed"
+                     : stage == UpdateStage::Checksum ? "SHA-256 verification failed"
+                     : stage == UpdateStage::Extract  ? "Extraction failed"
+                                                      : "Install failed";
+  if (!detail.empty()) {
+    text += ": ";
+    text += detail;
+  }
+  return text;
+}
+
 std::optional<Release> LatestPackage(std::string_view text) {
   json::Value root;
   if (!json::parse(text, root)) return {};
   std::optional<Release> best;
+  auto better = [&](std::string_view tag, std::string_view published) {
+    if (!best) return true;
+    if (NumberGreater(tag, best->tag)) return true;
+    // Same number: the later publication wins. The list endpoint does not
+    // guarantee chronological order for rebuilds, so position proves nothing.
+    return SameVersionNumber(tag, best->tag) && published > best->published;
+  };
   auto inspect = [&](const json::Value& item) {
     const auto tag = item["tag_name"].asString();
-    if (item["draft"].asBool() || !Parse(tag) || (best && !NewerVersion(tag, best->tag))) return;
+    if (item["draft"].asBool() || !Parse(tag)) return;
+    auto published = item["published_at"].asString();
+    if (published.empty()) published = item["created_at"].asString();
+    if (!better(tag, published)) return;
     const auto prefix = "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + tag + "/";
     for (const auto& asset : item["assets"].elements()) {
       const auto name = asset["name"].asString(), url = asset["browser_download_url"].asString();
       if (!name.ends_with(".zip") || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos ||
           url != prefix + name) continue;
-      best = Release{tag, url, asset["digest"].asString()};
+      auto digest = asset["digest"].asString();
+      if (digest.empty()) digest = BodyDigest(item["body"].asString());
+      best = Release{tag, url, digest, published};
       if (name.find("win64") != name.npos) break;
     }
   };
@@ -79,6 +132,16 @@ std::optional<Release> LatestPackage(std::string_view text) {
     for (const auto& item : root.elements()) inspect(item);
   } else inspect(root);
   return best;
+}
+
+std::optional<Release> PickRelease(std::string_view latestJson, std::string_view listJson) {
+  const auto latest = LatestPackage(latestJson);
+  const auto recent = LatestPackage(listJson);
+  if (!latest) return recent;
+  if (!recent) return latest;
+  if (NumberGreater(recent->tag, latest->tag)) return recent;
+  if (SameVersionNumber(recent->tag, latest->tag) && recent->published > latest->published) return recent;
+  return latest;
 }
 
 std::wstring StartupCommand(std::wstring_view exe) {
