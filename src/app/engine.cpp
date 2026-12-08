@@ -294,14 +294,12 @@ struct Engine::Impl {
     float vx = 0;       // horizontal speed in flight / sliding after a landing
     bool falling = false;
     bool held = false;
-    uint32_t atopOf = 0;  // ball id this one rests on (0 = on the edge)
-    int stack = 0;        // how many balls rest on this one
-    int tierIndex = 0;    // 1 = middle ball, 2 = top ball of the tower
     double hitT0 = -1;    // train knock start time, < 0 = not hit
     int hitDir = 1;
     float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
   };
   std::vector<Ball> balls;
+  SnowballTower tower;  // links of the resting stacks (parent/tier per ball id)
   uint32_t nextBallId = 1;
   std::vector<SnowballSnowmanSpawn> spawns;
   Ball* FindBall(uint32_t id);
@@ -1020,6 +1018,7 @@ void Engine::Impl::PullShared() {
       case EngineCommand::ClearSnowballs:
         // Rolled snowballs (and any pending "three balls -> snowman" spawn).
         balls.clear();
+        tower.clear();
         ballDebris.clear();
         {
           std::lock_guard<std::mutex> lock(mu);
@@ -2727,15 +2726,15 @@ const Engine::Impl::Ball* Engine::Impl::FindBall(uint32_t id) const {
 }
 
 uint64_t Engine::Impl::BallCanvasHost(const Ball& b) const {
-  if (b.atopOf) {
-    if (const Ball* parent = FindBall(b.atopOf)) return BallCanvasHost(*parent);
+  if (const uint32_t parentId = tower.parent(b.id)) {
+    if (const Ball* parent = FindBall(parentId)) return BallCanvasHost(*parent);
   }
   return BallLayer(b.surface, b.held && b.lifted, b.falling);
 }
 
 Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) const {
-  if (b.atopOf) {
-    if (const Ball* parent = FindBall(b.atopOf)) {
+  if (const uint32_t parentId = tower.parent(b.id)) {
+    if (const Ball* parent = FindBall(parentId)) {
       const Vec2 p = RestingBallOffset(*parent, surface);
       return Vec2(p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f);
     }
@@ -2746,8 +2745,8 @@ Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) cons
 }
 
 Vec2 Engine::Impl::BallPos(const Ball& b) const {
-  if (b.atopOf) {
-    if (const Ball* parent = FindBall(b.atopOf)) {
+  if (const uint32_t parentId = tower.parent(b.id)) {
+    if (const Ball* parent = FindBall(parentId)) {
       const Vec2 p = BallPos(*parent);
       return {p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f};
     }
@@ -2762,16 +2761,25 @@ Vec2 Engine::Impl::BallPos(const Ball& b) const {
 bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float pointerY) {
   const Surface* support = world.surface(b.surface);
   const Vec2 grabbedPos = BallPos(b);
-  const bool airborne = b.falling || b.lifted || b.atopOf != 0 || b.held || !support || !support->active ||
-                        b.hitT0 >= 0;
-  if (Ball* parent = FindBall(b.atopOf)) {
-    b.localX = parent->localX;
-    --parent->stack;
-    for (auto& sibling : balls)
-      if (sibling.atopOf == parent->id && sibling.tierIndex > b.tierIndex) --sibling.tierIndex;
+  const bool airborne = b.falling || b.lifted || tower.parent(b.id) != 0 || b.held || !support ||
+                        !support->active || b.hitT0 >= 0;
+  if (const uint32_t parentId = tower.parent(b.id)) b.localX = tower.localX(parentId);
+  // Grabbing detaches the ball completely: nothing anchors it to the tower any
+  // more, and every ball that rested above it drops straight down instead of
+  // following the hand (or snapping back to the stack afterwards).
+  std::vector<std::pair<Ball*, Vec2>> dropped;
+  for (uint32_t aboveId : tower.above(b.id))
+    if (Ball* child = FindBall(aboveId)) dropped.emplace_back(child, BallPos(*child));
+  tower.detach(b.id);
+  for (auto& [child, pos] : dropped) {
+    child->falling = true;
+    child->held = false;
+    child->flightX = pos.x;
+    child->y = pos.y;
+    child->vx = child->vy = 0.f;
+    child->sinkOffset = 0.f;
+    child->hitT0 = -1;
   }
-  b.atopOf = 0;
-  b.tierIndex = 0;
   b.held = true;
   b.falling = false;
   b.vx = b.vy = b.sinkOffset = 0.f;
@@ -2846,11 +2854,13 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
     b.grabOffsetY = b.y - static_cast<float>(pt->y);
     b.lifted = false;
     balls.push_back(b);
+    tower.ensure(b.id, b.localX, b.radius);
     sculpting = true;
     // Keep the desk tidy: drop the oldest resting ball once there are too many.
     while (balls.size() > 32) {
       auto it = std::find_if(balls.begin(), balls.end(), [](const Ball& x) { return !x.held; });
       if (it == balls.end()) break;
+      tower.forget(it->id);
       balls.erase(it);
     }
     return true;
@@ -2884,15 +2894,27 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
   }
   held->held = false;
   const float traveledX = pointerX ? *pointerX - pressPoint.x : 0.f;
-  if (std::fabs(traveledX) >= 4.f && !held->stack) {
+  if (std::fabs(traveledX) >= 4.f && tower.children(held->id) == 0) {
+    // Rest the ball on the highest ball it hovers over: a tower grows upward,
+    // so the drop lands on the top ball, never squeezed onto the base.
+    Ball* best = nullptr;
+    float bestY = 0.f;
     for (auto& host : balls) {
       if (&host == &*held || host.held || host.falling || host.hitT0 >= 0 ||
-          host.surface != held->surface || host.atopOf || host.stack >= 2 ||
+          host.surface != held->surface || tower.children(host.id) >= 2 ||
           !BallCanStackOnRoll(held->localX, held->radius, host.localX, host.radius)) continue;
-      held->atopOf = host.id;
-      held->localX = host.localX;
-      held->tierIndex = ++host.stack;
-      if (host.stack >= 2) SpawnSnowmanFromTower(host, ballLastNow);
+      const float hostY = BallPos(host).y;
+      if (!best || hostY < bestY) {
+        best = &host;
+        bestY = hostY;
+      }
+    }
+    if (best && tower.attach(best->id, held->id, held->localX, held->radius)) {
+      held->localX = best->localX;
+      // The third ball completes the tower: turn it into a dressed snowman.
+      if (tower.completesSnowman(best->id)) {
+        if (Ball* root = TowerRoot(best)) SpawnSnowmanFromTower(*root, ballLastNow);
+      }
       return true;
     }
   }
@@ -2907,14 +2929,15 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   if (!s) return;
   float midR = 0.f, topR = 0.f;
   uint32_t midId = 0, topId = 0;
-  for (const auto& b : balls) {
-    if (b.atopOf != base.id) continue;
-    if (b.tierIndex == 1) {
-      midR = b.radius;
-      midId = b.id;
-    } else if (b.tierIndex == 2) {
-      topR = b.radius;
-      topId = b.id;
+  for (const auto& node : tower.nodes()) {
+    if (node.parent != base.id) continue;
+    const int tier = tower.tier(node.id);
+    if (tier == 1) {
+      midR = node.radius;
+      midId = node.id;
+    } else if (tier == 2) {
+      topR = node.radius;
+      topId = node.id;
     }
   }
   const int layers = topId != 0 ? 3 : 2;
@@ -2934,6 +2957,9 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   }
   if (notify) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
   const uint32_t bId = base.id, mId = midId, tId = topId;
+  for (uint32_t gone : {bId, mId, tId}) {
+    if (gone) tower.forget(gone);
+  }
   balls.erase(std::remove_if(balls.begin(), balls.end(),
                              [&](const Ball& b) { return b.id == bId || b.id == mId || b.id == tId; }),
               balls.end());
@@ -2961,12 +2987,9 @@ bool Engine::Impl::ForeignPopupAt(POINT pt, uint64_t support) const {
 
 Engine::Impl::Ball* Engine::Impl::TowerRoot(Ball* b) {
   if (!b) return nullptr;
-  while (b->atopOf) {
-    Ball* parent = FindBall(b->atopOf);
-    if (!parent) break;
-    b = parent;
-  }
-  return b->stack >= 1 ? b : nullptr;
+  const uint32_t rootId = tower.root(b->id);
+  if (!rootId || tower.children(rootId) == 0) return nullptr;
+  return FindBall(rootId);
 }
 
 void Engine::Impl::EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling) {
@@ -3046,14 +3069,16 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
   for (auto& d : ballDebris) AdvanceDebris(d, dt);
   std::erase_if(ballDebris, [](const BallDebris& d) { return d.life >= d.maxLife; });
   goneBalls.clear();
+  uint32_t towerSpawn = 0;  // deferred: erasing balls inside the loop is unsafe
   for (auto& b : balls) {
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
+    if (tower.holds(b.id)) tower.ensure(b.id, b.localX, b.radius);  // rolling moves the anchor
     if (b.held) {
       UpdateHeldSnowball(b, cursor);
       continue;
     }
     const Surface* s = world.surface(b.surface);
-    if (b.atopOf) continue;  // position comes from the ball underneath
+    if (tower.parent(b.id)) continue;  // position comes from the ball underneath
 
     // A resting ball whose window vanished, minimised, slid away or no longer
     // holds its centre (narrow window / corner) falls again.
@@ -3105,21 +3130,22 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
         if (b.vy > 0.f && !BallShatters(b.vy)) {
           for (auto& host : balls) {
             if (&host == &b || host.held || host.falling ||
-                host.hitT0 >= 0 || host.stack >= 2) continue;
+                host.hitT0 >= 0 || tower.children(host.id) >= 2) continue;
             const Vec2 hp = BallPos(host);
-            if (std::fabs(pos.x - hp.x) > host.radius * 0.9f ||
-                old.y + b.radius > hp.y - host.radius || pos.y + b.radius < hp.y - host.radius) continue;
+            if (old.y + b.radius > hp.y - host.radius || pos.y + b.radius < hp.y - host.radius) continue;
             const Surface* support = world.surface(host.surface);
             if (!support || !support->active || std::any_of(inputs.begin(), inputs.end(), [&](const WindowInput& w) {
                   return w.z < support->z && w.rect.containsF(hp.x, hp.y - host.radius);
                 })) continue;
-            b.atopOf = host.id;
+            if (!tower.attach(host.id, b.id, pos.x - static_cast<float>(support->rect.left), b.radius)) continue;
             b.surface = host.surface;
             b.localX = host.localX;
-            b.tierIndex = ++host.stack;
             b.flightX = hp.x;
             b.falling = false;
             b.vx = b.vy = 0.f;
+            // The third ball completes the tower; spawn after the loop (the
+            // spawn erases these balls and would invalidate the iterators).
+            if (tower.completesSnowman(host.id)) towerSpawn = tower.root(host.id);
             break;
           }
         }
@@ -3169,11 +3195,16 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
     }
   }
   if (!goneBalls.empty()) {
+    for (uint32_t gone : goneBalls) tower.forget(gone);
     balls.erase(std::remove_if(balls.begin(), balls.end(),
                                [&](const Ball& b) {
                                  return std::find(goneBalls.begin(), goneBalls.end(), b.id) != goneBalls.end();
                                }),
                 balls.end());
+  }
+  // The deferred third-ball spawn runs once no iterator points into `balls`.
+  if (towerSpawn) {
+    if (Ball* base = FindBall(towerSpawn)) SpawnSnowmanFromTower(*base, now);
   }
 }
 

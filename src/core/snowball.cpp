@@ -37,9 +37,10 @@ SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& b, std::optional<
   const float top = static_cast<float>(s->rect.top);
   const float x = pointer ? pointer->x + b.grabOffsetX : left + b.localX;
   const float desiredY = pointer ? pointer->y + b.grabOffsetY : b.y;
-  if (!b.lifted && pointer && desiredY + b.radius < top - 14.f) b.lifted = true;
+  const float cushion = BallSurfaceCushion(b.radius);
+  if (!b.lifted && pointer && desiredY + b.radius < top - cushion) b.lifted = true;
   if (b.lifted && pointer) {
-    const bool backOnSurface = desiredY + b.radius >= top - 14.f && x >= left && x <= right;
+    const bool backOnSurface = desiredY + b.radius >= top - cushion && x >= left && x <= right;
     if (!backOnSurface) {
       // Airborne hold: the ball follows the cursor exactly, no surface snapping.
       b.flightX = x;
@@ -68,6 +69,141 @@ const SnowballSphere* SnowballAt(std::span<const SnowballSphere> balls, Vec2 poi
     if (BallHitTest(point.x, point.y, it->center.x, it->center.y, it->radius)) return &*it;
   }
   return nullptr;
+}
+
+// ---- towers ------------------------------------------------------------------
+
+SnowballTower::Node* SnowballTower::find(uint32_t id) {
+  for (auto& n : nodes_)
+    if (n.id == id) return &n;
+  return nullptr;
+}
+
+const SnowballTower::Node* SnowballTower::find(uint32_t id) const {
+  for (const auto& n : nodes_)
+    if (n.id == id) return &n;
+  return nullptr;
+}
+
+void SnowballTower::ensure(uint32_t id, float localX, float radius) {
+  if (Node* n = find(id)) {
+    n->localX = localX;
+    n->radius = radius;
+    return;
+  }
+  nodes_.push_back({id, 0, localX, radius});
+}
+
+void SnowballTower::forget(uint32_t id) {
+  // Children of a forgotten ball lose their support rather than dangling.
+  for (auto& n : nodes_)
+    if (n.parent == id) n.parent = 0;
+  nodes_.erase(std::remove_if(nodes_.begin(), nodes_.end(), [&](const Node& n) { return n.id == id; }),
+               nodes_.end());
+}
+
+bool SnowballTower::holds(uint32_t id) const { return find(id) != nullptr; }
+
+uint32_t SnowballTower::parent(uint32_t id) const {
+  const Node* n = find(id);
+  return n ? n->parent : 0;
+}
+
+float SnowballTower::localX(uint32_t id) const {
+  const Node* n = find(id);
+  return n ? n->localX : 0.f;
+}
+
+float SnowballTower::radius(uint32_t id) const {
+  const Node* n = find(id);
+  return n ? n->radius : 0.f;
+}
+
+int SnowballTower::children(uint32_t id) const {
+  int count = 0;
+  for (const auto& n : nodes_)
+    if (n.parent == id) ++count;
+  return count;
+}
+
+int SnowballTower::tier(uint32_t id) const {
+  // 1 = the first ball rested on the base, 2 = the next one, whichever ball it
+  // sits on (the top usually rests on the middle, giving the same numbers).
+  int level = 0;
+  const Node* n = find(id);
+  for (int guard = 0; n && n->parent && guard < 8; ++guard) {
+    int order = 0;
+    for (const auto& sib : nodes_) {
+      if (sib.parent != n->parent) continue;
+      if (sib.id == n->id) break;
+      ++order;
+    }
+    level += order + 1;
+    n = find(n->parent);
+  }
+  return n ? level : 0;
+}
+
+uint32_t SnowballTower::root(uint32_t id) const {
+  const Node* n = find(id);
+  if (!n) return 0;
+  for (int guard = 0; n->parent && guard < 8; ++guard) {
+    const Node* up = find(n->parent);
+    if (!up) break;
+    n = up;
+  }
+  return n->id;
+}
+
+std::vector<uint32_t> SnowballTower::above(uint32_t id) const {
+  // Everything whose parent chain runs through `id`, deepest (top) first.
+  std::vector<std::pair<int, uint32_t>> found;
+  for (const auto& n : nodes_) {
+    int depth = 0;
+    const Node* up = &n;
+    for (int guard = 0; up && up->parent && guard < 8; ++guard) {
+      ++depth;
+      if (up->parent == id) {
+        found.push_back({depth, n.id});
+        break;
+      }
+      up = find(up->parent);
+    }
+  }
+  std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::vector<uint32_t> out;
+  out.reserve(found.size());
+  for (const auto& entry : found) out.push_back(entry.second);
+  return out;
+}
+
+bool SnowballTower::attach(uint32_t host, uint32_t drop, float dropX, float dropR) {
+  Node* h = find(host);
+  Node* d = find(drop);
+  if (!h || !d || h == d || d->parent) return false;
+  if (children(host) >= kTowerMaxChildren) return false;
+  // A tower never grows past three balls: the third one becomes a snowman.
+  const uint32_t rootId = root(host);
+  if (rootId && static_cast<int>(above(rootId).size()) + 1 > kTowerMaxChildren) return false;
+  if (!BallCanStackOnRoll(dropX, dropR, h->localX, h->radius)) return false;
+  d->parent = host;
+  d->localX = h->localX;
+  d->radius = dropR;
+  return true;
+}
+
+bool SnowballTower::completesSnowman(uint32_t id) const {
+  const uint32_t rootId = root(id);
+  return rootId != 0 && static_cast<int>(above(rootId).size()) + 1 >= 3;
+}
+
+std::vector<uint32_t> SnowballTower::detach(uint32_t id) {
+  std::vector<uint32_t> out = above(id);
+  for (auto aboveId : out) {
+    if (Node* n = find(aboveId)) n->parent = 0;
+  }
+  if (Node* n = find(id)) n->parent = 0;
+  return out;
 }
 
 void SnowballButton::capture(uint32_t time) {

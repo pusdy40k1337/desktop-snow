@@ -1,8 +1,10 @@
 #include "test.h"
 
+#include "../src/core/decor.h"
 #include "../src/core/pile.h"
 #include "../src/core/resize.h"
 #include "../src/core/snowball.h"
+#include "../src/core/world.h"
 
 using namespace snow;
 
@@ -309,4 +311,169 @@ TEST(throw_breaks_on_every_top_contact_and_bounces_off_soft_side_hits) {
   CHECK(ResolveContact(v, false) == BallResponse::Break);
   v = {0, 900};
   CHECK(ResolveContact(v, false) == BallResponse::Break);
+}
+
+// ---- towers of stacked balls -------------------------------------------------
+
+namespace {
+std::vector<MonitorInfo> TowerMonitor() {
+  MonitorInfo m;
+  m.id = "M1";
+  m.rect = RectI(0, 0, 1920, 1080);
+  m.work = RectI(0, 0, 1920, 1040);
+  m.scale = 1;
+  m.primary = true;
+  return {m};
+}
+
+WindowInput TowerWin(uint64_t id, RectI r, int z) {
+  WindowInput w;
+  w.id = id;
+  w.rect = r;
+  w.z = z;
+  w.holdsSnow = true;
+  return w;
+}
+
+SimSettings TowerQuiet() {
+  SimSettings s;
+  s.windGusts = false;
+  s.sparkle = false;
+  s.cursorSweep = false;
+  s.initialDusting = 0;
+  return s;
+}
+
+SnowballTower ThreeBallTower(float localX, float radius = 6.f) {
+  SnowballTower t;
+  for (uint32_t id : {1u, 2u, 3u}) t.ensure(id, localX, radius);
+  t.attach(1, 2, localX, radius);  // middle on the base
+  t.attach(2, 3, localX, radius);  // top on the middle
+  return t;
+}
+}  // namespace
+
+TEST(tower_three_stacked_balls_become_a_snowman) {
+  SnowballTower tower;
+  for (uint32_t id : {1u, 2u, 3u}) tower.ensure(id, 100.f, 6.f);
+  // Two balls are only a tower; the third one completes it.
+  CHECK(tower.attach(1, 2, 104.f, 6.f));  // 4 px off: inside the 60 % tolerance
+  CHECK(!tower.completesSnowman(1));
+  CHECK(tower.attach(2, 3, 102.f, 6.f));  // the top rests on the middle
+  CHECK(tower.completesSnowman(3));
+  CHECK(tower.tier(2) == 1 && tower.tier(3) == 2);
+  CHECK(tower.root(3) == 1 && tower.children(1) == 1 && tower.children(2) == 1);
+  // The tower's real radii become a dressed snowman, stacked without gaps.
+  const float H = 5.f * 6.f;  // the engine keeps the base at 0.2 of the height
+  const SnowmanDecor sm = MakeSnowmanFromBalls(9, H / 92.f, 0.5f, 6.f / H, 6.f / H, 6.f / H, 3, 2, 3);
+  CHECK(sm.layers == 3 && sm.hat == 1 && sm.scarf == 3 && sm.hatColor == 2);
+  const SnowmanParts parts = SnowmanProportions(sm);
+  CHECK(parts.layers == 3);
+  CHECK_NEAR(parts.rb, 0.2f, 1e-4f);
+  CHECK_NEAR(parts.rm, 0.2f, 1e-4f);
+  CHECK_NEAR(parts.rh, 0.2f, 1e-4f);
+  CHECK(parts.cmY < parts.cbY && parts.chY < parts.cmY);  // each tier sits higher
+  // A full tower refuses a fourth ball.
+  tower.ensure(4, 100.f, 6.f);
+  CHECK(!tower.attach(3, 4, 100.f, 6.f));
+  // The horizontal tolerance is 60 % of the summed radii, and a bigger ball
+  // can only be the base, never rest on a smaller one.
+  SnowballTower loose;
+  loose.ensure(10, 50.f, 6.f);
+  loose.ensure(11, 50.f, 6.f);
+  loose.ensure(12, 50.f, 9.f);
+  CHECK(!loose.attach(10, 11, 50.f + 8.f, 6.f));
+  CHECK(loose.attach(10, 11, 50.f + 7.f, 6.f));
+  CHECK(!loose.attach(10, 11, 50.f, 6.f));  // already linked
+  CHECK(!loose.attach(10, 12, 50.f, 9.f));
+}
+
+TEST(tower_grab_frees_every_ball_above_and_never_restores_the_stack) {
+  // Grab the base: both balls above come free, top-down.
+  {
+    SnowballTower t = ThreeBallTower(200.f);
+    const auto dropped = t.detach(1);
+    CHECK(dropped.size() == 2 && dropped[0] == 3 && dropped[1] == 2);
+    CHECK(t.parent(1) == 0 && t.parent(2) == 0 && t.parent(3) == 0);
+    CHECK(t.children(1) == 0 && t.children(2) == 0);
+  }
+  // Grab the middle: only the top falls; the base keeps no invisible child.
+  {
+    SnowballTower t = ThreeBallTower(200.f);
+    const auto dropped = t.detach(2);
+    CHECK(dropped.size() == 1 && dropped[0] == 3);
+    CHECK(t.parent(1) == 0 && t.parent(2) == 0 && t.parent(3) == 0);
+    CHECK(t.children(1) == 0 && t.children(2) == 0);
+  }
+  // Grab the top: nothing above it, the tower below stays intact.
+  {
+    SnowballTower t = ThreeBallTower(200.f);
+    CHECK(t.detach(3).empty());
+    CHECK(t.tier(2) == 1 && t.children(1) == 1);
+  }
+  // The freed balls fall under gravity to the edge, well below the stack.
+  float y = 500.f - 4.f * 6.f;  // the top ball's centre in the tower
+  const float start = y;
+  float vy = 0.f;
+  for (int i = 0; i < 240; ++i) BallFallStep(y, vy, 500.f, 6.f, 1.f / 120.f);
+  CHECK(y > start);
+  CHECK_NEAR(y, BallFloorY(500.f, 6.f), 1e-4f);
+  CHECK(vy == 0.f);
+}
+
+TEST(tower_thrown_ball_dents_the_drift_and_leaves_no_stack_behind) {
+  World w;
+  w.configure(TowerQuiet());
+  w.setMonitors(TowerMonitor());
+  auto edge = TowerWin(1, {0, 1040, 600, 1080}, 0);
+  edge.isTaskbar = true;
+  w.update(0, 0, {edge});
+  const auto& pile = w.surface(1)->pile;
+  const float x = pile.columnCenter(100);
+  for (int i = 80; i <= 120; ++i) w.depositPile(1, pile.columnCenter(i), 15);
+  const float before = pile.heightAt(x);
+  // Pull the middle ball out of a tower: the top falls free, the thrown ball
+  // keeps no link that could drag it (or the tower) back into place.
+  SnowballTower t = ThreeBallTower(x);
+  const auto dropped = t.detach(2);
+  CHECK(dropped.size() == 1 && dropped[0] == 3);
+  CHECK(t.parent(2) == 0 && t.parent(3) == 0);
+  SnowballRollState ball;
+  ball.surface = 1;
+  ball.radius = ball.radius0 = 6.f;
+  ball.localX = x;
+  ball.collectedVolume = 40;
+  ball.sweptVolume = 40 * pile.step();
+  std::vector<BallDebris> debris;
+  w.breakSnowball(ball, {x, 1030.f}, {0, 900}, 7, debris);
+  CHECK(before - pile.heightAt(x) > 8.f);  // the crater follows the impact speed
+  CHECK(!debris.empty());                   // the ball bursts into particles
+  CHECK(t.parent(2) == 0);                  // nothing re-anchors it to the stack
+}
+
+TEST(grabbed_tower_ball_stays_airborne_instead_of_snapping_to_the_edge) {
+  World w;
+  w.configure(TowerQuiet());
+  w.setMonitors(TowerMonitor());
+  auto edge = TowerWin(1, {0, 1040, 600, 1080}, 0);
+  edge.isTaskbar = true;
+  w.update(0, 0, {edge});
+  const float top = 1040.f;
+  SnowballRollState ball;
+  ball.surface = 1;
+  ball.radius = ball.radius0 = 6.f;
+  ball.localX = 100.f;
+  ball.lifted = true;
+  // A ball grabbed from the middle of a tower hangs ~2r above the edge: the
+  // cursor holding it there must not snap it down onto the drift.
+  const float y = top - 2.f * ball.radius;
+  ball.y = y;
+  CHECK(MoveHeldSnowball(w, ball, Vec2(100.f, y)) == SnowballRoll::Held);
+  CHECK(ball.lifted);
+  CHECK_NEAR(ball.y, y, 1e-3f);
+  CHECK(ball.y < top - ball.radius - 4.f);
+  // Lowering the cursor onto the edge resumes rolling instead of hovering.
+  CHECK(MoveHeldSnowball(w, ball, Vec2(100.f, top - ball.radius)) == SnowballRoll::Held);
+  CHECK(!ball.lifted);
+  CHECK_NEAR(ball.y, top - ball.radius, 1e-3f);
 }

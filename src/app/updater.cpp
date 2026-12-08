@@ -24,7 +24,7 @@ void Require(bool ok, const std::string& why) {
 
 // GitHub answers 403 to requests without a User-Agent; WinHTTP sends none by
 // default, so every request names the app explicitly.
-constexpr wchar_t kAgent[] = L"DesktopSnow-Updater/1.2.37 (github.com/pusdy40k1337/desktop-snow)";
+constexpr wchar_t kAgent[] = L"DesktopSnow-Updater/1.2.38 (github.com/pusdy40k1337/desktop-snow)";
 
 Internet OpenSession() {
   Internet session(WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,

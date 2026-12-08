@@ -262,6 +262,54 @@ inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, flo
   return BallCanStackOnRoll(dropX, dropR, hostX, hostR) && dropY <= hostY - hostR * 0.40f;
 }
 
+// ---- towers of stacked balls ------------------------------------------------
+// A tower is a base ball plus at most two balls resting on it; stacking the
+// third ball turns the tower into a snowman. The engine keeps the physics;
+// this class keeps the links, so the attach/grab/drop rules are portable and
+// unit-tested on Linux.
+inline constexpr int kTowerMaxChildren = 2;  // at most 3 balls in a tower
+
+class SnowballTower {
+ public:
+  struct Node {
+    uint32_t id = 0;
+    uint32_t parent = 0;  // ball this one rests on (0 = resting on the edge)
+    float localX = 0.f;
+    float radius = 6.f;
+  };
+
+  void ensure(uint32_t id, float localX, float radius);  // (re)register a ball
+  void forget(uint32_t id);                              // ball vanished
+  void clear() { nodes_.clear(); }
+  bool holds(uint32_t id) const;
+  uint32_t parent(uint32_t id) const;
+  uint32_t root(uint32_t id) const;  // base of the chain, 0 when unknown
+  int children(uint32_t id) const;   // balls resting directly on it
+  int tier(uint32_t id) const;       // 0 = base on the edge, 1, 2
+  float localX(uint32_t id) const;
+  float radius(uint32_t id) const;
+  // Every ball resting above `id`, top-down (grabbing `id` drops them free).
+  std::vector<uint32_t> above(uint32_t id) const;
+  // Rests `drop` on `host`: false when the tower is full or the ball is too
+  // far sideways. On success the caller re-reads localX(host) for the drop.
+  bool attach(uint32_t host, uint32_t drop, float dropX, float dropR);
+  // True when this tower holds three balls and must become a snowman.
+  bool completesSnowman(uint32_t host) const;
+  // Pulls `id` out; every ball above it comes free (returns them top-down).
+  std::vector<uint32_t> detach(uint32_t id);
+  const std::vector<Node>& nodes() const { return nodes_; }
+
+ private:
+  Node* find(uint32_t id);
+  const Node* find(uint32_t id) const;
+  std::vector<Node> nodes_;
+};
+
+// A held ball only settles back into rolling when its bottom is this close to
+// the edge; anything higher is airborne. The small, radius-aware cushion keeps
+// a ball grabbed from the middle of a tower from snapping down onto the edge.
+inline float BallSurfaceCushion(float radius) { return std::max(4.f, radius * 0.5f); }
+
 // A flying chunk sheds 1-2 grains every 25-35 ms: a live snow trail behind it.
 inline int BallChunkShedPieces(uint32_t seed) { return 1 + static_cast<int>(seed % 2u); }
 
