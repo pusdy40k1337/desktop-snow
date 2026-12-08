@@ -2930,7 +2930,9 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   float midR = 0.f, topR = 0.f;
   uint32_t midId = 0, topId = 0;
   for (const auto& node : tower.nodes()) {
-    if (node.parent != base.id) continue;
+    if (node.id == base.id || tower.root(node.id) != base.id) continue;
+    // Tier 1 = the middle ball, tier 2 = the top one, wherever it rests
+    // (usually on the middle, sometimes directly on the base).
     const int tier = tower.tier(node.id);
     if (tier == 1) {
       midR = node.radius;
