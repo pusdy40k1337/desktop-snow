@@ -171,6 +171,7 @@ Value ToJson(const AppState& st) {
   set.set("theme", s.theme);
   set.set("fpsCap", s.fpsCap);
   set.set("language", s.language);
+  set.set("autoUpdate", s.autoUpdate);
   set.set("launchAtStartup", s.launchAtStartup);
   set.set("debugOverlay", s.debugOverlay);
   set.set("reducedMotion", s.reducedMotion);
@@ -333,6 +334,7 @@ void FromJson(const Value& root, AppState& st) {
     rd(set, "theme", s.theme);
     rd(set, "fpsCap", s.fpsCap);
     rd(set, "language", s.language);
+    rd(set, "autoUpdate", s.autoUpdate);
     rd(set, "launchAtStartup", s.launchAtStartup);
     rd(set, "debugOverlay", s.debugOverlay);
     rd(set, "reducedMotion", s.reducedMotion);

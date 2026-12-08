@@ -75,26 +75,8 @@ inline bool BallOnEdgeSpan(float centerX, float left, float right, float radius)
   return centerX >= left + margin && centerX <= right - margin;
 }
 
-// Impact squash over ~40 ms: the ball flattens (sy 1 -> 0.45, sx 1 -> 1.45)
-// for 2-3 frames before it bursts.
-struct BallSquash {
-  float sx = 1.f, sy = 1.f;
-};
-inline BallSquash BallSquashScale(float age, float duration = 0.040f) {
-  const float t = std::clamp(duration > 0.f ? age / duration : 1.f, 0.f, 1.f);
-  const float e = t < 0.55f ? t / 0.55f : 1.f;  // ramp in, then hold
-  BallSquash s;
-  s.sx = 1.f + 0.45f * e;
-  s.sy = 1.f - 0.55f * e;
-  return s;
-}
-
-
-
 // ---- flying, landing, bouncing and breaking -------------------------------
 inline constexpr float kBallGravity = 2400.f;
-inline constexpr float kBallRestitution = 0.28f;
-inline constexpr float kBallRestSpeed = 220.f;    // below this the ball just rests
 inline constexpr float kBallShatterSpeed = 450.f;  // hard hit: it breaks apart
 inline constexpr float kBallMaxThrow = 2600.f;
 
@@ -119,7 +101,7 @@ struct BallContact {
 };
 BallContact FindBallContact(const World& world, std::span<const WindowInput> windows,
                             Vec2 from, Vec2 to, float radius);
-enum class BallResponse { Roll, Bounce, Break };
+enum class BallResponse { Bounce, Break };
 BallResponse ResolveContact(Vec2& velocity, bool side);
 struct Spray {
   Vec2 velocity;
@@ -193,11 +175,6 @@ inline int BallLandingEdgeTol(float prevBottom, float currBottom, float centerX,
 }
 
 inline bool BallShatters(float impactSpeed) { return impactSpeed >= kBallShatterSpeed; }
-
-// Vertical speed after a bounce, or 0 when the hit is too soft to bounce.
-inline float BallBounceSpeed(float impactSpeed) {
-  return impactSpeed >= kBallRestSpeed ? -impactSpeed * kBallRestitution : 0.f;
-}
 
 struct BallDebris {
   int kind = 0;  // 0 = rotating chunk, 1 = trail grain, 2 = powder
@@ -320,20 +297,6 @@ inline float ParticleFadeAlpha(float age, float life) {
 inline float ParticleSinkOffset(float settleAge, float depth = 3.f) {
   return std::clamp(settleAge / 0.15f, 0.f, 1.f) * depth;
 }
-
-// The visible window span the ball may roll on (radius*0.35 inset).
-
-// A soft landing still dents the drift: depth grows with the ball radius and
-// the vertical impact speed, then the centre sinks ~28 % of that depth in.
-inline float BallImpactDentDepth(float radius, float impactVy, float localHeight) {
-  // Deep, readable dent: 10-14 px on a soft drop, 20-28 px on a hard throw,
-  // never more than 75 % of the local drift height.
-  const float want = radius * 0.90f + std::fabs(impactVy) / 380.f * 12.f;
-  const float cap = std::max(2.f, localHeight * 0.75f);
-  return std::clamp(want, std::min(10.f, cap), std::min(28.f, cap));
-}
-// The ball sits in its own crater: 45-55 % of the dent depth.
-inline float BallSinkOffset(float dentDepth) { return std::clamp(dentDepth * 0.50f, 0.f, dentDepth * 0.55f); }
 
 // Debris must not fall back into the fresh crater and level it out: landings
 // inside the crater radius are pushed to its rim.

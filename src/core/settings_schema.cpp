@@ -44,6 +44,9 @@ std::vector<SchemaItem> BuildItems() {
   // General
   v.push_back(Make(ItemId::Enabled, S::General, K::Toggle, UiStr::SettingEnabled, UiStr::DescEnabled));
   v.push_back(Make(ItemId::Startup, S::General, K::Toggle, UiStr::SettingStartup, UiStr::DescStartup));
+  v.push_back(Make(ItemId::AutoUpdate, S::General, K::Toggle, UiStr::AutoUpdate, UiStr::AutoUpdateHint));
+  v.push_back(Buttons(ItemId::CheckUpdates, S::General, UiStr::Updates, kNoText,
+                      {{"check-updates", UiStr::CheckUpdates}}));
   v.push_back(Choice(ItemId::Language, S::General, UiStr::SettingLanguage, UiStr::DescLanguage,
                      {{"auto", UiStr::OptAuto},
                       {"en", kNoText, "English"},
@@ -141,6 +144,7 @@ std::vector<SchemaItem> BuildItems() {
 bool* ToggleField(Settings& s, ItemId id) {
   switch (id) {
     case ItemId::Enabled: return &s.enabled;
+    case ItemId::AutoUpdate: return &s.autoUpdate;
     case ItemId::Startup: return &s.launchAtStartup;
     case ItemId::PauseFullscreen: return &s.pauseFullscreen;
     case ItemId::PauseMaximized: return &s.pauseMaximized;

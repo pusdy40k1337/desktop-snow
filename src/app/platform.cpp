@@ -1,4 +1,5 @@
 #include "platform.h"
+#include "../core/updates.h"
 
 #include "../core/fullscreen.h"
 #include "../core/resize.h"
@@ -110,9 +111,13 @@ bool IsWindows11() { return OsBuild() >= 22000; }
 uint16_t UiLanguagePrimaryId() { return static_cast<uint16_t>(PRIMARYLANGID(GetUserDefaultUILanguage())); }
 
 std::wstring ExePath() {
-  wchar_t buf[MAX_PATH * 2];
-  DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-  return std::wstring(buf, n);
+  for (DWORD size = 512; size <= 32768; size *= 2) {
+    std::wstring path(size, L' ');
+    const DWORD n = GetModuleFileNameW(nullptr, path.data(), size);
+    if (!n) return {};
+    if (n < size) return path.substr(0, n);
+  }
+  return {};
 }
 
 std::wstring ExeDir() {
@@ -307,19 +312,29 @@ static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\
 static const wchar_t* kRunValue = L"DesktopSnow";
 
 bool AutostartEnabled() {
-  wchar_t buf[1024];
-  DWORD size = sizeof(buf);
-  return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS;
+  DWORD bytes = 0;
+  return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_ANY, nullptr, nullptr, &bytes) == ERROR_SUCCESS;
 }
 
-bool SetAutostart(bool enable, const std::wstring& args) {
+void RefreshStartupPath() {
+  if (!AutostartEnabled()) return;
+  const auto expected = StartupCommand(ExePath());
+  if (expected.empty()) return;
+  std::wstring value(32770, L' ');
+  DWORD size = static_cast<DWORD>(value.size() * sizeof(wchar_t));
+  const LONG rc = RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, value.data(), &size);
+  if (rc == ERROR_SUCCESS && expected == value.c_str()) return;
+  if (AutostartEnabled() && !SetAutostart(true)) Log("Could not refresh Windows startup path");
+}
+
+bool SetAutostart(bool enable) {
+  const auto cmd = StartupCommand(ExePath());
+  if (enable && cmd.empty()) return false;
   HKEY key = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
     return false;
   LONG rc;
   if (enable) {
-    std::wstring cmd = L"\"" + ExePath() + L"\"";
-    if (!args.empty()) cmd += L" " + args;
     rc = RegSetValueExW(key, kRunValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
                         static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
   } else {

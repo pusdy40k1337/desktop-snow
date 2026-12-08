@@ -27,7 +27,7 @@ enum class ItemKind : int {
 
 enum class ItemId : int {
   // General
-  Enabled, Startup, Language, HotkeyToggle, HotkeyDecorate, PauseFullscreen, PauseMaximized, Battery,
+  Enabled, Startup, AutoUpdate, CheckUpdates, Language, HotkeyToggle, HotkeyDecorate, PauseFullscreen, PauseMaximized, Battery,
   // Snow
   Effect, Intensity, FlakeSize, FallSpeed, Wind, Breeze, WindGusts, SnowColor, Sparkle, Piles, PileHeight, TaskbarPile,
   ShakeOff, CursorSweep, Melt, DayNight, ReducedMotion,

@@ -94,8 +94,7 @@ class PileModel {
   // Scoops the drift with the round underside of a ball across its full width
   // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
   double carveBall(float centerX, float radius, float smoothPx = 5.f);
-  // A local raised cosine. Excess snow disperses instead of filling distant columns.
-  void depositMound(float x, float radius, double budget, const std::vector<uint8_t>& exposed);
+  void impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float rimLimit = 5.f);
   void clear();
   // Hard clamp every column to its visible cap (no invisible stock above the
   // rendered ceiling after relax/resize/DPI scale).

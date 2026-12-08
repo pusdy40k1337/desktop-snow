@@ -15,6 +15,7 @@
 namespace snow::win {
 
 struct LaunchOptions {
+  bool interactive = false;  // registry writes and network checks require a normal user launch
   std::wstring instance = L"main";
   bool harness = false;       // measurement mode for SnowHarness.exe
   bool console = false;

@@ -1,5 +1,6 @@
 // Desktop Snow - entry point.
 #include "app.h"
+#include "../core/updates.h"
 #include "platform.h"
 #include "settings_window.h"
 #include "snapshot.h"
@@ -73,10 +74,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   snow::win::LaunchOptions opts;
+  wchar_t ci[16]{};
+  opts.interactive = argc > 0 && !GetEnvironmentVariableW(L"CI", ci, 16) &&
+                     !GetEnvironmentVariableW(L"GITHUB_ACTIONS", ci, 16);
   bool help = false;
   std::wstring renderDecorDir, renderSettingsDir;
   for (int i = 1; i < argc; ++i) {
     std::wstring a = argv[i];
+    opts.interactive = opts.interactive && snow::InteractiveOption(a);
     auto next = [&]() -> std::wstring { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
     if (a == L"--debug") opts.debug = true;
     else if (a == L"--render-decor") renderDecorDir = next();

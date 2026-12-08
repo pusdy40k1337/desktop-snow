@@ -178,15 +178,9 @@ BallContact FindBallContact(const World& world, std::span<const WindowInput> win
 }
 
 BallResponse ResolveContact(Vec2& v, bool side) {
-  const float normal = std::fabs(side ? v.x : v.y);
-  if (BallShatters(normal)) return BallResponse::Break;
-  if (side) {
-    v.x *= -0.48f;
-    return BallResponse::Bounce;
-  }
-  v.x *= 0.8f;
-  v.y = BallBounceSpeed(normal);
-  return v.y < 0.f ? BallResponse::Bounce : BallResponse::Roll;
+  if (!side || BallShatters(std::fabs(v.x))) return BallResponse::Break;
+  v.x *= -0.48f;
+  return BallResponse::Bounce;
 }
 
 std::vector<RectI> BurstVisibleBands(RectI bounds, uint64_t host, std::span<const WindowInput> windows,

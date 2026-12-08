@@ -499,17 +499,17 @@ void World::scoopSnowball(SnowballRollState& ball, float from, float to) {
   ball.radius = GrowSnowball(ball.area, static_cast<float>(eatenMass), minRadius);
 }
 
-void World::breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, std::vector<BallDebris>& debris) {
+void World::breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed, std::vector<BallDebris>& debris) {
   auto it = surfaces_.find(ball.surface);
   if (it != surfaces_.end() && it->second.active) {
     auto& s = it->second;
     const double budget = std::min(ball.collectedVolume, ball.sweptVolume / s.pile.step());
-    s.pile.depositMound(ball.localX, ball.radius, budget, s.exposed);
+    s.pile.impact(impact.x - s.rect.left, std::hypot(velocity.x, velocity.y), budget, s.exposed, 0.45f * ball.radius);
   }
   ball.collectedVolume = ball.sweptVolume = 0;
 
   Rng rng(seed);
-  const int chunks = rng.rangeInt(14, 24), clouds = rng.rangeInt(10, 16);
+  const int chunks = rng.rangeInt(16, 24), clouds = rng.rangeInt(10, 16);
   const size_t keep = kBallDebrisLimit - chunks - clouds;
   if (debris.size() > keep) debris.erase(debris.begin(), debris.end() - keep);
   // Powder first so the sharper pieces remain visible in front of the cloud.
@@ -517,7 +517,7 @@ void World::breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, s
     BallDebris d;
     d.host = ball.surface;
     d.x = impact.x;
-    d.y = impact.y - rng.range(3.f, 6.f);
+    d.y = impact.y - rng.range(4.f, 6.f);
     if (i < 0) {
       d.kind = 2;
       d.r = rng.range(3.f, 8.f);
@@ -528,8 +528,8 @@ void World::breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, s
     } else {
       // Stratify across the fan so even a small burst always reaches both sides.
       const float u = (i + rng.uniform()) / chunks;
-      d.vx = 720.f * u - 360.f;
-      d.vy = -rng.range(90.f, 320.f);
+      d.vx = 760.f * u - 380.f;
+      d.vy = -rng.range(100.f, 340.f);
       d.r = rng.range(1.5f, 4.f);
       d.rot = rng.range(0.f, 2.f * kPi);
       d.vr = (i % 2 ? 1.f : -1.f) * rng.range(4.f, 13.f);

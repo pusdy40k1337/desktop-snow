@@ -45,6 +45,8 @@ enum class UiStr : int {
   DescEnabled,
   SettingStartup,
   DescStartup,
+  AutoUpdate, AutoUpdateHint, Updates, CheckUpdates, UpToDate, UpdatePrompt, UpdateError,
+  StartupError, UpdateBusy, OfflineMode,
   SettingLanguage,
   DescLanguage,
   SettingHotkeyToggle,

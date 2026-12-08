@@ -25,6 +25,7 @@ enum class UiAction {
   SaveDiagnostics,
   OpenSettingsFolder,
   OpenLogFolder,
+  CheckUpdates,
   ResetDefaults,
 };
 

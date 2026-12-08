@@ -300,7 +300,6 @@ struct Engine::Impl {
     double hitT0 = -1;    // train knock start time, < 0 = not hit
     int hitDir = 1;
     float sinkOffset = 1.5f;  // how deep the ball sits in its own dent
-    double squashT0 = -1;  // impact squash start; burst when it elapses
   };
   std::vector<Ball> balls;
   uint32_t nextBallId = 1;
@@ -1984,7 +1983,7 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
 
 Vec2 Engine::Impl::DrawBallPosition(const Ball& b, double now) const {
   Vec2 offset;
-  if (b.hitT0 >= 0 && b.squashT0 < 0) {
+  if (b.hitT0 >= 0) {
     const KnockPose kp = KnockAt(now - b.hitT0, b.hitDir, b.id);
     offset = {kp.dx, kp.dy};
   }
@@ -1996,12 +1995,7 @@ bool Engine::Impl::DrawBall(const Ball& b, const RectI& viewport, const gfx::Dec
   const float extent = b.radius * 1.5f;
   if (b.radius <= 0.5f || !CanvasObjectBounds(p.x, p.y, extent, extent, extent).intersects(viewport)) return false;
   const auto center = D2D1::Point2F(p.x, p.y);
-  if (b.squashT0 >= 0) {
-    const BallSquash sq = BallSquashScale(static_cast<float>(f.time - b.squashT0));
-    decorR.DrawSnowballSquash(f, center, b.radius, b.spin, sq.sx, sq.sy);
-  } else {
-    decorR.DrawSnowball(f, center, b.radius, b.spin);
-  }
+  decorR.DrawSnowball(f, center, b.radius, b.spin);
   return true;
 }
 
@@ -2041,14 +2035,13 @@ void Engine::Impl::CollectCanvasObjects(const WindowInput& window, double now, C
       const Ball& b = balls[i];
       if (BallCanvasHost(b) != window.id || b.radius <= 0.5f) continue;
       Vec2 p = RestingBallOffset(b, *surface);
-      if (b.hitT0 >= 0 && b.squashT0 < 0) {
+      if (b.hitT0 >= 0) {
         const KnockPose kp = KnockAt(now - b.hitT0, b.hitDir, b.id);
         p = p + Vec2(kp.dx, kp.dy);
       }
       const float extent = std::ceil(b.radius * 1.5f);
       paint.bounds = UnionCanvasBounds(paint.bounds, CanvasObjectBounds(p.x, p.y, extent, extent, extent));
-      paint.objects.push_back({CanvasObject::Kind::Ball, i, b.id, p, b.radius, b.spin, 0.f,
-                               b.squashT0 >= 0 ? now - b.squashT0 : -1.0});
+      paint.objects.push_back({CanvasObject::Kind::Ball, i, b.id, p, b.radius, b.spin, 0.f, -1.0});
     }
   }
   // A glint belongs to its drift and never creates an empty canvas by itself.
@@ -2747,7 +2740,7 @@ Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) cons
       return Vec2(p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f);
     }
   }
-  const float y = b.squashT0 >= 0 ? -b.radius * 0.45f : -b.radius + b.sinkOffset;
+  const float y = -b.radius + b.sinkOffset;
   const float x = std::clamp(b.localX, 0.f, surface.pile.width());
   return {x, y + World::SurfaceY(surface, surface.rect.left + x) - surface.rect.top};
 }
@@ -2770,7 +2763,7 @@ bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float po
   const Surface* support = world.surface(b.surface);
   const Vec2 grabbedPos = BallPos(b);
   const bool airborne = b.falling || b.lifted || b.atopOf != 0 || b.held || !support || !support->active ||
-                        b.squashT0 >= 0 || b.hitT0 >= 0;
+                        b.hitT0 >= 0;
   if (Ball* parent = FindBall(b.atopOf)) {
     b.localX = parent->localX;
     --parent->stack;
@@ -2782,7 +2775,6 @@ bool Engine::Impl::GrabSnowball(Ball& b, float pointerX, float centerX, float po
   b.held = true;
   b.falling = false;
   b.vx = b.vy = b.sinkOffset = 0.f;
-  b.squashT0 = -1;
   b.hitT0 = -1;
   b.grabOffsetX = centerX - pointerX;
   b.flightX = grabbedPos.x;
@@ -2894,7 +2886,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
   const float traveledX = pointerX ? *pointerX - pressPoint.x : 0.f;
   if (std::fabs(traveledX) >= 4.f && !held->stack) {
     for (auto& host : balls) {
-      if (&host == &*held || host.held || host.falling || host.hitT0 >= 0 || host.squashT0 >= 0 ||
+      if (&host == &*held || host.held || host.falling || host.hitT0 >= 0 ||
           host.surface != held->surface || host.atopOf || host.stack >= 2 ||
           !BallCanStackOnRoll(held->localX, held->radius, host.localX, host.radius)) continue;
       held->atopOf = host.id;
@@ -2996,7 +2988,7 @@ void Engine::Impl::EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, boo
 }
 
 void Engine::Impl::BurstBall(Ball& b, Vec2 impact) {
-  world.breakSnowball(b, impact, b.id * 2654435761u, ballDebris);
+  world.breakSnowball(b, impact, {b.vx, b.vy}, b.id * 2654435761u, ballDebris);
   goneBalls.push_back(b.id);
 }
 
@@ -3061,15 +3053,6 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
       continue;
     }
     const Surface* s = world.surface(b.surface);
-    if (b.squashT0 >= 0) {
-      if (now - b.squashT0 >= 0.042) {
-        // Re-read the absolute contact after squash in case the window moved.
-        const float x = s && s->active ? s->rect.left + b.localX : b.flightX;
-        const float y = s && s->active ? World::SurfaceY(*s, x) : b.y + b.radius * 0.45f;
-        BurstBall(b, {x, y});
-      }
-      continue;  // frozen mid-squash
-    }
     if (b.atopOf) continue;  // position comes from the ball underneath
 
     // A resting ball whose window vanished, minimised, slid away or no longer
@@ -3121,7 +3104,7 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
         }
         if (b.vy > 0.f && !BallShatters(b.vy)) {
           for (auto& host : balls) {
-            if (&host == &b || host.held || host.falling || host.squashT0 >= 0 ||
+            if (&host == &b || host.held || host.falling ||
                 host.hitT0 >= 0 || host.stack >= 2) continue;
             const Vec2 hp = BallPos(host);
             if (std::fabs(pos.x - hp.x) > host.radius * 0.9f ||
@@ -3153,21 +3136,9 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
         }
         b.surface = hit.id;
         b.localX = std::clamp(pos.x - ns->rect.left, 0.f, ns->pile.width());
-        b.falling = false;
-        if (response == BallResponse::Break) {
-          b.vx = b.vy = 0.f;
-          if (hit.side) {
-            // Burst at the side contact, without snapping up to the window top.
-            BurstBall(b, {ns->rect.left + b.localX, pos.y});
-          } else {
-            b.squashT0 = now;
-            b.y = hit.top - b.radius * 0.45f;
-          }
-          break;
-        }
-        b.sinkOffset = 1.f;
-        b.y = hit.top - b.radius + b.sinkOffset;
-        b.falling = response == BallResponse::Bounce;
+        // Keep it airborne until removal so another ball cannot stack on it.
+        BurstBall(b, {ns->rect.left + b.localX, hit.side ? pos.y : hit.top});
+        break;
       }
       continue;
     }

@@ -499,31 +499,58 @@ double PileModel::carveBall(float centerX, float radius, float smoothPx) {
   return removed;
 }
 
-void PileModel::depositMound(float x, float radius, double budget, const std::vector<uint8_t>& exposed) {
-  if (budget <= 0 || radius <= 0 || h_.empty()) return;
-  const float span = 3.f * radius;  // full footprint = three diameters
-  const int first = columnAt(x - span), last = columnAt(x + span);
-  auto weight = [&](int i) {
-    const double u = std::fabs(columnCenter(i) - x) / span;
-    return u < 1.0 ? 0.5 + 0.5 * std::cos(kPi * u) : 0.0;
-  };
-  double sum = 0;
-  for (int i = first; i <= last; ++i) sum += weight(i);
-  if (sum <= 0) return;
-  const double peak = std::min({budget / sum, 0.45 * radius, 10.0});
-  bool changed = false;
-  for (int i = first; i <= last && budget > 0; ++i) {
-    if (i < static_cast<int>(exposed.size()) && !exposed[i]) continue;
+void PileModel::impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float rimLimit) {
+  if (h_.empty()) return;
+  // One pixel per 65 px/s, limited only by the available snow. Align the
+  // deepest sample to the struck column, independent of ball size and DPI.
+  const double depth = std::max(0.f, speed) / 65.0;
+  const int center = columnAt(x);
+  const double half = std::max(15.0, 2.0 * step());
+  auto distance = [&](int i) { return std::abs(i - center) * static_cast<double>(step()); };
+  auto visible = [&](int i) { return i >= static_cast<int>(exposed.size()) || exposed[i]; };
+  auto bell = [](double u) { return std::abs(u) < 1 ? 0.5 + 0.5 * std::cos(kPi * u) : 0.0; };
+  double displaced = 0;
+  for (int i = columnAt(x - half); i <= columnAt(x + half); ++i) {
+    if (!visible(i)) continue;
     const double old = h_[i];
-    const double target = std::min<double>(capAt(i), old + std::min(budget, peak * weight(i)));
-    if (target <= old) continue;
-    float next = static_cast<float>(target);
-    if (next > target) next = std::nextafter(next, h_[i]);
-    if (next <= old) continue;
-    budget -= next - old;
-    h_[i] = next;
-    changed = true;
+    h_[i] = static_cast<float>(std::max(0.0, old - depth * bell(distance(i) / half)));
+    displaced += old - h_[i];
   }
+  // Fill smooth shoulders first with displaced snow. Broaden them where
+  // nearby columns are full or masked. Never refill the centre or create a spike.
+  const int extent = static_cast<int>(std::ceil(8 * half / step()));
+  const int first = std::max(0, center - extent), last = std::min(columns() - 1, center + extent);
+  std::vector<double> room(last - first + 1);
+  for (int i = first; i <= last; ++i)
+    room[i - first] = visible(i) ? std::clamp<double>(capAt(i) - h_[i], 0, 10) : 0;
+  bool changed = displaced > 0;
+  auto spread = [&](double& remaining, double width, double maxRise) {
+    if (remaining <= 0) return;
+    auto weight = [&](int i) {
+      const double u = (distance(i) - half) / width;
+      return bell(u - 1);
+    };
+    double sum = 0;
+    for (int i = first; i <= last; ++i)
+      if (room[i - first] > 0) sum += weight(i);
+    if (sum <= 0) return;
+    const double peak = std::min(maxRise, remaining / sum);
+    for (int i = first; i <= last && remaining > 0; ++i) {
+      double& space = room[i - first];
+      const double old = h_[i];
+      const double target = old + std::min({remaining, space, peak * weight(i)});
+      float next = static_cast<float>(target);
+      if (next > target) next = std::nextafter(next, h_[i]);
+      if (next <= old) continue;
+      space -= next - old;
+      remaining -= next - old;
+      h_[i] = next;
+      changed = true;
+    }
+  };
+  for (double width : {half, 2 * half, 3.5 * half})
+    spread(displaced, width, 10);
+  spread(budget, half, std::min(5.f, rimLimit));
   if (changed) ++version_;
 }
 

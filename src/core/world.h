@@ -163,7 +163,7 @@ class World {
   void puff(Vec2 p, int count, float scale);
   // Charge both the initial scoop and later sweeps to the actual height removed.
   void scoopSnowball(SnowballRollState& ball, float from, float to);
-  void breakSnowball(SnowballRollState& ball, Vec2 impact, uint32_t seed, std::vector<BallDebris>& debris);
+  void breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed, std::vector<BallDebris>& debris);
   // A resting snowball presses the drift under it (arc dent, snow to the rim).
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
   // Deposit a small packet of snow at a local position.

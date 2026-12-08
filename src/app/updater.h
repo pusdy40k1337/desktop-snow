@@ -1,0 +1,11 @@
+#pragma once
+#include "../core/updates.h"
+#include <filesystem>
+
+namespace snow::win {
+// Only called from normal interactive launches. Network and extraction run
+// on a worker. The UI starts the installer only after confirmation and staging.
+Release CheckReleases();
+std::filesystem::path StageRelease(const Release& release);
+void LaunchInstaller(const std::filesystem::path& stage);
+}  // namespace snow::win

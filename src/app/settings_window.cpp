@@ -260,6 +260,7 @@ UiAction ActionFor(const std::string& key, bool& ok) {
   if (key == "save-diagnostics") return UiAction::SaveDiagnostics;
   if (key == "open-settings-folder") return UiAction::OpenSettingsFolder;
   if (key == "open-log-folder") return UiAction::OpenLogFolder;
+  if (key == "check-updates") return UiAction::CheckUpdates;
   if (key == "reset") return UiAction::ResetDefaults;
   ok = false;
   return UiAction::Decorate;

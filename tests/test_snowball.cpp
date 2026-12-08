@@ -106,31 +106,19 @@ TEST(flying_ball_lands_on_the_topmost_window_edge) {
   CHECK(BallLandingEdge(310.f, 250.f, 400.f, e, 3) == -1);
 }
 
-TEST(snowball_shatters_on_a_hard_hit_and_survives_a_soft_one) {
+TEST(snowball_side_impact_threshold) {
   CHECK(kBallShatterSpeed == 450.f);
   CHECK(!BallShatters(300.f));
   CHECK(!BallShatters(kBallShatterSpeed - 1.f));
   CHECK(BallShatters(kBallShatterSpeed + 1.f));
-  CHECK(BallBounceSpeed(300.f) < 0.f);
-  CHECK(BallBounceSpeed(300.f) > -300.f);
-  CHECK(BallBounceSpeed(100.f) == 0.f);
 }
 
-TEST(edge_support_stops_at_the_corners_and_the_squash_is_short) {
+TEST(edge_support_stops_at_the_corners) {
   // Centre must sit inside the span with a radius*0.4 margin.
   CHECK(BallOnEdgeSpan(500.f, 100.f, 900.f, 20.f));
   CHECK(BallOnEdgeSpan(108.f, 100.f, 900.f, 20.f));
   CHECK(!BallOnEdgeSpan(104.f, 100.f, 900.f, 20.f));   // sticking in the left corner
   CHECK(!BallOnEdgeSpan(898.f, 100.f, 900.f, 20.f));   // ...or the right one
-  // Squash: starts round, flattens to sy 0.45 / sx 1.45 within ~40 ms.
-  const BallSquash start = BallSquashScale(0.f);
-  CHECK_NEAR(start.sx, 1.0, 1e-6);
-  CHECK_NEAR(start.sy, 1.0, 1e-6);
-  const BallSquash mid = BallSquashScale(0.022f);
-  CHECK(mid.sy < 0.8f && mid.sy > 0.4f);
-  const BallSquash end = BallSquashScale(0.05f);
-  CHECK_NEAR(end.sy, 0.45, 1e-5);
-  CHECK_NEAR(end.sx, 1.45, 1e-5);
 }
 
 TEST(tolerant_landing_catches_a_ball_already_two_pixels_into_the_edge) {
@@ -192,22 +180,6 @@ TEST(chunks_shed_a_trail_and_particles_fade_softly) {
   CHECK_NEAR(ParticleSinkOffset(0.f), 0.f, 1e-4);
   CHECK_NEAR(ParticleSinkOffset(0.075f), 1.5f, 1e-4);
   CHECK_NEAR(ParticleSinkOffset(0.5f), 3.f, 1e-4);
-}
-
-TEST(soft_landing_presses_a_deep_dent_and_sinks_the_ball) {
-  const float slow = BallImpactDentDepth(10.f, 120.f, 42.f);
-  const float fast = BallImpactDentDepth(10.f, 700.f, 42.f);
-  CHECK(fast > slow);
-  CHECK(slow >= 10.f);           // clearly visible in a 30-44 px drift
-  CHECK(fast >= 20.f);
-  CHECK(fast <= 28.f);
-  CHECK(BallImpactDentDepth(10.f, 120.f, 20.f) <= 15.f);  // never > 75 % of the drift
-  // The ball sits 45-55 % deep inside its crater.
-  for (float d : {4.f, 10.f, 20.f}) {
-    const float sink = BallSinkOffset(d);
-    CHECK(sink >= 0.44f * d - 1e-4f && sink <= 0.56f * d + 1e-4f);
-  }
-  CHECK(BallSinkOffset(0.f) == 0.f);
 }
 
 TEST(debris_is_pushed_out_of_the_fresh_crater) {
@@ -328,14 +300,13 @@ TEST(throw_spray_scales_with_distance_and_scrapes_backwards) {
   CHECK(air.velocity.x > 0 && air.velocity.x < 1500 && air.radius > 0);
 }
 
-TEST(throw_grazing_landing_keeps_roll_and_hard_normal_impact_breaks) {
+TEST(throw_breaks_on_every_top_contact_and_bounces_off_soft_side_hits) {
   Vec2 v(1800, 100);
-  CHECK(ResolveContact(v, false) == BallResponse::Roll);
-  CHECK(v.x > 0 && v.x < 1800 && v.y == 0);
+  CHECK(ResolveContact(v, false) == BallResponse::Break);
   CHECK(ResolveContact(v, true) == BallResponse::Break);
   v = {150, 300};
   CHECK(ResolveContact(v, true) == BallResponse::Bounce && v.x < 0);
-  CHECK(ResolveContact(v, false) == BallResponse::Bounce && v.y < 0);
+  CHECK(ResolveContact(v, false) == BallResponse::Break);
   v = {0, 900};
   CHECK(ResolveContact(v, false) == BallResponse::Break);
 }

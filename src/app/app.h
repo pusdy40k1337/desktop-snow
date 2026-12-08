@@ -6,6 +6,8 @@
 #include "tracker.h"
 
 #include <deque>
+#include <future>
+#include "updater.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +39,13 @@ class App {
   LRESULT HandleCatcher(HWND, UINT, WPARAM, LPARAM);
 
   void LoadState();
+  void SyncStartup();
+  void CheckUpdates(bool manual);
+  void PollUpdate();
+  std::future<Release> checking_;
+  std::future<std::filesystem::path> staging_;
+  bool manualCheck_ = false;
+  bool prompting_ = false;
   void ScheduleSave();
   void SaveNow();
   void PushConfig();

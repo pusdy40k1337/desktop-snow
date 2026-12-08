@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -25,12 +26,12 @@ namespace {
 
 enum : UINT {
   ID_ENABLED = 100,
-  ID_SETTINGS,
+  ID_SETTINGS, ID_STARTUP, ID_AUTO_UPDATE, ID_CHECK_UPDATE,
   ID_PAUSE_HOUR,
   ID_QUIT,
 };
 
-enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS };
+enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_START, T_UPDATE_POLL };
 constexpr UINT HK_TOGGLE = 1, HK_DECORATE = 2;
 constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 10;
 constexpr size_t kDiagHistory = 200;  // decision changes kept for "Copy diagnostics"
@@ -78,7 +79,7 @@ void App::LoadState() {
   Log("state: file=%d backup=%d quarantined=%d legacy=%d newer=%d %s", r.fromFile, r.fromBackup,
       r.corruptFileQuarantined, r.migratedLegacy, r.newerVersion, r.message.c_str());
   if (r.corruptFileQuarantined) Balloon(T(Str::TipStateRecovered));
-  // The registry is the source of truth for autostart (users can remove it in Task Manager).
+  if (opts_.interactive) RefreshStartupPath();
   state_.settings.launchAtStartup = AutostartEnabled();
   // The debug layer is opt-in only: a persisted debugOverlay flag is ignored
   // unless this run was started with --debug (TEST.cmd/harness pass it).
@@ -579,6 +580,7 @@ void App::Balloon(const std::string& text) {
 }
 
 void App::ShowMenu(POINT pt) {
+  SyncStartup();
   const Settings& s = state_.settings;
   auto item = [](HMENU m, UINT id, const std::wstring& text, bool checked, bool isDefault = false) {
     MENUITEMINFOW mi{};
@@ -593,6 +595,9 @@ void App::ShowMenu(POINT pt) {
   HMENU menu = CreatePopupMenu();
   item(menu, ID_ENABLED, W(T(Str::MenuEnabled)) + L"\t" + Widen(s.hotkeyToggle), s.enabled);
   item(menu, ID_SETTINGS, W(UiStr::TraySettings, lang_), false, true);
+  item(menu, ID_STARTUP, W(UiStr::SettingStartup, lang_), s.launchAtStartup);
+  item(menu, ID_AUTO_UPDATE, W(UiStr::AutoUpdate, lang_), s.autoUpdate);
+  item(menu, ID_CHECK_UPDATE, W(UiStr::CheckUpdates, lang_), false);
   bool paused = pauseUntil_ > 0;
   item(menu, ID_PAUSE_HOUR, W(paused ? UiStr::TrayResume : UiStr::TrayPauseHour, lang_), false);
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -616,7 +621,17 @@ void App::OnCommand(UINT id) {
       ApplySettings(s);
       break;
     }
-    case ID_SETTINGS: settingsWnd_.Show(); break;
+    case ID_STARTUP:
+    case ID_AUTO_UPDATE: {
+      SyncStartup();
+      Settings s = state_.settings;
+      if (id == ID_STARTUP) s.launchAtStartup = !s.launchAtStartup;
+      else s.autoUpdate = !s.autoUpdate;
+      ApplySettings(s);
+      break;
+    }
+    case ID_CHECK_UPDATE: CheckUpdates(true); break;
+    case ID_SETTINGS: SyncStartup(); settingsWnd_.Show(); break;
     case ID_PAUSE_HOUR: SetPauseHour(pauseUntil_ <= 0); break;
     case ID_QUIT: DestroyWindow(hwnd_); break;
   }
@@ -633,9 +648,81 @@ void App::SetPauseHour(bool on) {
 
 // --------------------------------------------------------- settings window
 
+void App::SyncStartup() {
+  const bool enabled = AutostartEnabled();
+  if (enabled == state_.settings.launchAtStartup) return;
+  state_.settings.launchAtStartup = enabled;
+  if (settingsWnd_.IsOpen()) settingsWnd_.Refresh();
+}
+
+void App::CheckUpdates(bool manual) {
+  if (!opts_.interactive) {
+    if (manual) Balloon(UiTr(UiStr::OfflineMode, lang_));
+    return;
+  }
+  if (checking_.valid() || staging_.valid() || prompting_) {
+    if (manual) {
+      manualCheck_ = true;
+      Balloon(UiTr(UiStr::UpdateBusy, lang_));
+    }
+    return;
+  }
+  KillTimer(hwnd_, T_UPDATE_START);
+  manualCheck_ = manual;
+  try {
+    checking_ = std::async(std::launch::async, CheckReleases);
+    SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
+  } catch (const std::exception& e) {
+    Log("update: %s", e.what());
+    if (manual) Balloon(UiTr(UiStr::UpdateError, lang_));
+  }
+}
+
+void App::PollUpdate() {
+  using namespace std::chrono_literals;
+  if (!opts_.interactive || prompting_) return;
+  const bool installing = staging_.valid();
+  try {
+    if (installing) {
+      if (staging_.wait_for(0ms) != std::future_status::ready) return;
+      KillTimer(hwnd_, T_UPDATE_POLL);
+      LaunchInstaller(staging_.get());
+      DestroyWindow(hwnd_);  // normal WM_DESTROY cleanup posts WM_QUIT
+      return;
+    }
+    if (!checking_.valid() || checking_.wait_for(0ms) != std::future_status::ready) return;
+    KillTimer(hwnd_, T_UPDATE_POLL);
+    const auto release = checking_.get();
+    if (!manualCheck_ && !state_.settings.autoUpdate) return;
+    const HWND owner = settingsWnd_.IsOpen() ? settingsWnd_.Hwnd() : hwnd_;
+    if (!NewerVersion(release.tag, SNOW_VERSION)) {
+      if (manualCheck_) MessageBoxW(owner, W(UiStr::UpToDate, lang_).c_str(), L"Desktop Snow",
+                                    MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+      return;
+    }
+    auto message = W(UiStr::UpdatePrompt, lang_);
+    message.replace(message.find(L"{version}"), 9, Widen(release.tag));
+    prompting_ = true;
+    const int answer = MessageBoxW(owner, message.c_str(), L"Desktop Snow",
+                                   MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST | MB_DEFBUTTON2);
+    prompting_ = false;
+    if (answer != IDYES || !IsWindow(hwnd_)) return;
+    staging_ = std::async(std::launch::async, StageRelease, release);
+    SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
+  } catch (const std::exception& e) {
+    KillTimer(hwnd_, T_UPDATE_POLL);
+    Log("update: %s", e.what());
+    if (manualCheck_ || installing)
+      MessageBoxW(hwnd_, W(UiStr::UpdateError, lang_).c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+  }
+}
+
 void App::InitSettingsWindow() {
   SettingsHost host;
-  host.get = [this] { return state_.settings; };
+  host.get = [this] {
+    state_.settings.launchAtStartup = AutostartEnabled();
+    return state_.settings;
+  };
   host.set = [this](const Settings& s) { ApplySettings(s); };
   host.action = [this](UiAction a) { SettingsAction(a); };
   host.monitors = [] {
@@ -667,10 +754,11 @@ void App::InitSettingsWindow() {
 void App::ApplySettings(Settings s) {
   const Settings old = state_.settings;
   Sanitize(s);
-  if (s.launchAtStartup != old.launchAtStartup && !SetAutostart(s.launchAtStartup, L"")) {
-    Log("autostart: could not %s", s.launchAtStartup ? "enable" : "disable");
-    s.launchAtStartup = old.launchAtStartup;
+  if (s.launchAtStartup != old.launchAtStartup) {
+    if (!opts_.interactive || !SetAutostart(s.launchAtStartup))
+      Balloon(UiTr(opts_.interactive ? UiStr::StartupError : UiStr::OfflineMode, lang_));
   }
+  s.launchAtStartup = AutostartEnabled();
   state_.settings = s;
   RefreshSystemState();
   if (s.language != old.language) AddTrayIcon();  // tooltip language
@@ -684,6 +772,7 @@ void App::ApplySettings(Settings s) {
 
 void App::SettingsAction(UiAction a) {
   switch (a) {
+    case UiAction::CheckUpdates: CheckUpdates(true); break;
     case UiAction::Decorate:
       settingsWnd_.Hide();
       EnterDecorate();
@@ -749,7 +838,7 @@ UiStatus App::Status() {
   st.diagnosticsLogging = DiagnosticsLogging();
   st.pausedForHour = pauseUntil_ > 0;
   st.fps = engine_.Fps();
-  st.build = SNOW_BUILD_ID;
+  st.build = SNOW_VERSION " / " SNOW_BUILD_ID;
   return st;
 }
 
@@ -1529,7 +1618,13 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         case T_FAST_FS:
           QuickForegroundPause();
           break;
+        case T_UPDATE_START:
+          KillTimer(hwnd_, T_UPDATE_START);
+          if (state_.settings.autoUpdate) CheckUpdates(false);
+          break;
+        case T_UPDATE_POLL: PollUpdate(); break;
         case T_FULLSCREEN:
+          if (settingsWnd_.IsOpen()) SyncStartup();
           CheckFullscreen();
           if (DiagnosticsLogging())
             for (const std::string& line : DiagnosticsLines()) Log("diag: %s", line.c_str());
@@ -1716,6 +1811,7 @@ int App::Run(const LaunchOptions& opts) {
   // Fullscreen: WinEvents (foreground, foreground moved/resized, windows shown,
   // hidden, closed) trigger a check; this timer is the fallback.
   CheckFullscreen(true);
+  if (opts_.interactive) SetTimer(hwnd_, T_UPDATE_START, 4000, nullptr);
   SetTimer(hwnd_, T_FULLSCREEN, 500, nullptr);
   SetTimer(hwnd_, T_FAST_FS, 45, nullptr);
   SetTimer(hwnd_, T_SLOW, 30000, nullptr);
@@ -1755,6 +1851,17 @@ int App::Run(const LaunchOptions& opts) {
   }
 
   Log("shutting down");
+  // A normal quit during a confirmed download must not leave an installer
+  // behind or restart an application the user has just closed.
+  if (staging_.valid()) {
+    try {
+      const auto stage = staging_.get();
+      std::error_code ignored;
+      std::filesystem::remove_all(stage, ignored);
+    } catch (const std::exception& e) {
+      Log("update cancelled: %s", e.what());
+    }
+  }
   ExitDecorate();
   SaveNow();
   engine_.Stop();

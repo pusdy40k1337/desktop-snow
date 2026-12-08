@@ -78,7 +78,8 @@ PowerState QueryPower();
 bool SystemAnimationsEnabled();
 
 bool AutostartEnabled();
-bool SetAutostart(bool enable, const std::wstring& args);
+bool SetAutostart(bool enable);
+void RefreshStartupPath();
 
 void LogInit(const std::wstring& instance, bool console, const std::wstring& file = {});
 void Log(const char* fmt, ...);

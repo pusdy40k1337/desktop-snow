@@ -65,6 +65,7 @@ struct Settings {
   int fpsCap = 60;           // 20..240
   std::string language = "auto";  // auto | en | ru | uk
   bool launchAtStartup = false;
+  bool autoUpdate = true;
   bool debugOverlay = false;
   std::string reducedMotion = "auto";  // auto | on | off
   bool batterySaver = true;  // halve intensity on battery / battery saver
