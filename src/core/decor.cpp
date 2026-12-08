@@ -309,6 +309,27 @@ SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height) {
   return b;
 }
 
+int SnowmanScatterBalls(const SnowmanDecor& sm, float height, Vec2 impact, float edgeLeft, float edgeWidth,
+                        ScatteredBall out[3]) {
+  const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
+  const SnowmanParts pr = SnowmanProportions(sm);
+  const float ys[3] = {pr.cbY, pr.cmY, pr.chY};
+  int n = 0;
+  for (int layer = 0; layer < 3; ++layer) {
+    if (layer == 1 && sizes.count == 2) continue;
+    const float r = sizes.radius[layer];
+    if (r <= 1.5f) continue;
+    ScatteredBall& b = out[n++];
+    b.radius = r;
+    b.localX = clampf(impact.x - edgeLeft, r, std::max(r, edgeWidth - r));
+    b.flightX = impact.x + static_cast<float>(layer - 1) * 0.35f * pr.rb * height;
+    b.y = impact.y + ys[layer] * height;
+    b.vx = static_cast<float>(layer - 1) * 130.f;
+    b.vy = -150.f - 40.f * static_cast<float>(layer);
+  }
+  return n;
+}
+
 SnowmanLanding LandFinishedSnowman(const SnowmanDecor& sm, float height, float impactSpeed) {
   SnowmanLanding out;
   if (SnowmanShatters(impactSpeed)) {

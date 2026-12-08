@@ -681,3 +681,32 @@ TEST(snowman_hard_impact_retires_it_in_the_same_tick) {
   const SnowmanLanding pair = LandFinishedSnowman(two, height, kSnowmanShatterSpeed + 400.f);
   CHECK(pair.scattered && pair.ballCount == 2 && pair.ballRadius[1] == 0.f && pair.ballRadius[2] > 0.f);
 }
+
+TEST(snowman_scatter_stays_at_the_impact_point) {
+  const SnowmanDecor sm = MakeSnowmanFromBalls(5, 1.f, 0.5f, 0.2f, 0.15f, 0.112f, 3, 3, 4);
+  const float height = 92.f;
+  const Vec2 impact(650.f, 700.f);  // an arbitrary spot, far away from the origin
+  ScatteredBall balls[3];
+  const int n = SnowmanScatterBalls(sm, height, impact, 0.f, 1920.f, balls);
+  CHECK(n == 3);
+  for (int i = 0; i < n; ++i) {
+    // Every ball appears around the hit point, never in the bottom-left corner.
+    CHECK(balls[i].localX > 600.f && balls[i].localX < 700.f);
+    CHECK(balls[i].flightX > 600.f && balls[i].flightX < 700.f);
+    CHECK(balls[i].y < impact.y + 1.f);  // at its layer's height on the snowman
+    CHECK(balls[i].vx != 0.f || balls[i].vy != 0.f);
+  }
+  // The clothes spawn around the same point too.
+  const auto props = SpawnSnowmanProps(sm, impact, height, 3u);
+  CHECK(props.size() == 10);
+  for (const auto& p : props) {
+    CHECK(p.pos.x > 600.f && p.pos.x < 700.f);
+    CHECK(p.pos.y < impact.y + 1.f);
+  }
+  // A hit near the left edge keeps the balls inside the canvas instead of
+  // clamping them to a corner-like spot.
+  ScatteredBall edgeBalls[3];
+  const int m = SnowmanScatterBalls(sm, height, Vec2(2.f, 700.f), 0.f, 1920.f, edgeBalls);
+  CHECK(m == 3);
+  for (int i = 0; i < m; ++i) CHECK(edgeBalls[i].localX >= edgeBalls[i].radius - 1e-3f);
+}

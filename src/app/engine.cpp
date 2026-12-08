@@ -2097,6 +2097,7 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
     uint32_t id;
     WindowInput edge;
     float impact;
+    Vec2 pos;  // exact world point of the hit, read before anything is erased
   };
   std::vector<Landed> landings;
   std::vector<uint32_t> fallen;
@@ -2124,7 +2125,7 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
         if (prev.y <= topY + 12.f && rt.carry.pos.y >= topY && (!edge || w.z < edge->z)) edge = &w;
       }
       if (edge) {
-        landings.push_back({id, *edge, std::fabs(rt.carry.vy)});
+        landings.push_back({id, *edge, std::fabs(rt.carry.vy), rt.carry.pos});
         rt.carry.flying = false;
         break;
       }
@@ -2139,13 +2140,15 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
     const auto it = std::find_if(d.snowmen.begin(), d.snowmen.end(),
                                  [&](const SnowmanDecor& sm) { return sm.id == landing.id; });
     if (it == d.snowmen.end()) continue;
-    SnowmanRt& rt = smRt[landing.id];
+    // find, never operator[]: a missing entry must not silently become {0, 0}.
+    const auto rtIt = smRt.find(landing.id);
+    if (rtIt == smRt.end()) continue;
     const float h = SnowmanHeightPx(it->scale, landing.edge.scale);
     // One tick decides: a hard impact retires the snowman in this very step, a
     // soft one lands it upright. It never spends a tick in a landed pose first.
     const SnowmanLanding outcome = LandFinishedSnowman(*it, h, landing.impact);
-    if (outcome.scattered) ShatterSnowman(landing.id, *it, landing.edge, h, landing.impact);
-    else LandSnowman(landing.id, rt, landing.edge, *it, h, landing.impact);
+    if (outcome.scattered) ShatterSnowman(landing.id, *it, landing.edge, h, landing.impact, landing.pos);
+    else LandSnowman(landing.id, rtIt->second, landing.edge, *it, h, landing.impact);
   }
   for (uint32_t id : fallen) {
     SnowmanUpdate up;
@@ -2196,39 +2199,33 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
 }
 
 void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const WindowInput& edge, float height,
-                                  float impactSpeed) {
-  // The snowman stops existing before the balls and the clothes appear: every
-  // draw list and hit test skips it from this instant, not from the next frame.
-  smRt.erase(id);
-  deadSnowmen.insert(id);
+                                  float impactSpeed, Vec2 impactPos) {
+  // Everything is read from the live snowman first; the caller passes the exact
+  // hit point, so no lookup after the retire can fall back to the canvas origin.
   const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
-  const SnowmanParts pr = SnowmanProportions(sm);
-  Vec2 base(static_cast<float>(edge.rect.left), static_cast<float>(edge.rect.top));
-  if (const auto it = smRt.find(id); it != smRt.end()) base = it->second.carry.pos;
+  const Vec2 base = impactPos;
   // The crater and the splat use the same speed-driven dent as thrown balls.
   SnowballRollState stamp;
   stamp.surface = edge.id;
   stamp.radius = std::max(4.f, sizes.radius[0]);
   stamp.localX = base.x - static_cast<float>(edge.rect.left);
   world.breakSnowball(stamp, base, {0.f, impactSpeed}, id * 2654435761u, ballDebris);
-  // The three rolled balls come back with their real radii and a small spread.
-  const float ys[3] = {pr.cbY, pr.cmY, pr.chY};
-  for (int layer = 0; layer < 3; ++layer) {
-    if (layer == 1 && sizes.count == 2) continue;
-    const float r = sizes.radius[layer];
-    if (r <= 1.5f) continue;
+  // The rolled balls come back with their real radii around the hit point.
+  ScatteredBall scatter[3];
+  const int n = SnowmanScatterBalls(sm, height, base, static_cast<float>(edge.rect.left),
+                                    static_cast<float>(edge.rect.width()), scatter);
+  for (int i = 0; i < n; ++i) {
     Ball b;
     b.id = nextBallId++;
     b.surface = edge.id;
-    b.area = kPi * r * r;
-    b.radius0 = b.radius = r;
-    b.localX = std::clamp(base.x - static_cast<float>(edge.rect.left), r,
-                          std::max(r, static_cast<float>(edge.rect.width()) - r));
-    b.flightX = base.x + static_cast<float>(layer - 1) * 0.35f * pr.rb * height;
-    b.y = base.y + ys[layer] * height;
+    b.area = kPi * scatter[i].radius * scatter[i].radius;
+    b.radius0 = b.radius = scatter[i].radius;
+    b.localX = scatter[i].localX;
+    b.flightX = scatter[i].flightX;
+    b.y = scatter[i].y;
     b.falling = true;
-    b.vx = static_cast<float>(layer - 1) * 130.f;
-    b.vy = -150.f - 40.f * static_cast<float>(layer);
+    b.vx = scatter[i].vx;
+    b.vy = scatter[i].vy;
     b.sinkOffset = 0.f;
     balls.push_back(b);
     tower.ensure(b.id, b.localX, b.radius);
@@ -2245,7 +2242,9 @@ void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const Win
     std::lock_guard<std::mutex> lock(mu);
     updates.push_back(up);
   }
+  // Retire it only now: every position above came from the live snowman.
   smRt.erase(id);
+  deadSnowmen.insert(id);
   if (notify) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
 }
 

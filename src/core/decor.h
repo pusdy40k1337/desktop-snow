@@ -156,6 +156,19 @@ struct SnowmanBalls {
 };
 SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height);
 
+// ---- the landed pieces of a shattered snowman -------------------------------
+// One rolled ball of a shattered snowman: its real radius and the exact spot
+// around the impact point where it starts its spread (never the canvas origin).
+struct ScatteredBall {
+  float radius = 0.f;
+  float localX = 0.f;   // along the edge, from its left, clamped inside the canvas
+  float flightX = 0.f;  // absolute x the ball starts from
+  float y = 0.f;        // absolute y at that layer's height on the snowman
+  float vx = 0.f, vy = 0.f;
+};
+int SnowmanScatterBalls(const SnowmanDecor& sm, float height, Vec2 impact, float edgeLeft, float edgeWidth,
+                        ScatteredBall out[3]);
+
 // ---- the landing tick of a finished snowman ---------------------------------
 // One tick decides everything: above the shatter threshold the snowman is gone
 // in that same tick (retire it from every draw list before any render), and only
