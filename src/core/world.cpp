@@ -504,7 +504,7 @@ void World::breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, u
   if (it != surfaces_.end() && it->second.active) {
     auto& s = it->second;
     const double budget = std::min(ball.collectedVolume, ball.sweptVolume / s.pile.step());
-    s.pile.impact(impact.x - s.rect.left, std::hypot(velocity.x, velocity.y), budget, s.exposed, 0.45f * ball.radius);
+    s.pile.impact(impact.x - s.rect.left, std::hypot(velocity.x, velocity.y), budget, s.exposed, ball.radius);
   }
   ball.collectedVolume = ball.sweptVolume = 0;
 

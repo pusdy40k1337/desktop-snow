@@ -1535,7 +1535,11 @@ TEST(impact_depth_uses_total_speed_only_on_windows_and_taskbar) {
       const float x = pile.columnCenter(100);
       for (int i = 80; i <= 120; ++i) w.depositPile(1, pile.columnCenter(i), 15);
       const double before = pile.mass();
-      const float old = pile.heightAt(x), rim = pile.heightAt(x + 30);
+      const float old = pile.heightAt(x);
+      // The dent is as wide as the ball: dentRadius = max(13, radius*1.35).
+      const float dentRadius = std::max(13.f, radius * 1.35f);
+      const float rim = pile.heightAt(x + 1.3f * dentRadius);
+      const std::vector<float> pre = pile.heights();
       SnowballRollState ball;
       ball.surface = 1;
       ball.radius = radius;
@@ -1543,12 +1547,25 @@ TEST(impact_depth_uses_total_speed_only_on_windows_and_taskbar) {
       ball.sweptVolume = collected * pile.step();
       std::vector<BallDebris> particles;
       w.breakSnowball(ball, {300 + x, top - old}, velocity, 42, particles);
-      CHECK(pile.heightAt(x + 30) > rim && pile.heightAt(x - 30) > rim);
+      // The rim band [dentRadius, 1.65*dentRadius] rises on both sides.
+      CHECK(pile.heightAt(x + 1.3f * dentRadius) > rim);
+      CHECK(pile.heightAt(x - 1.3f * dentRadius) > rim);
+      // Round bowl, not a V: at half the dent radius the cut keeps ~87 % of
+      // the centre depth (a linear slope would keep only 50 %).
+      const float centre = old - pile.heightAt(x);
+      CHECK(old - pile.heightAt(x + 0.5f * dentRadius) >= 0.8f * centre);
+      // Nothing is carved past the dent radius; the shoulder only adds there.
+      CHECK(pile.heightAt(x + dentRadius + 3.f) >= rim);
+      // The carved span matches the dent radius exactly.
+      int carved = 0;
+      for (size_t i = 0; i < pre.size(); ++i)
+        if (pile.height(static_cast<int>(i)) < pre[i] - 0.001f) ++carved;
+      CHECK(carved == 2 * static_cast<int>(std::floor((dentRadius - 0.01f) / pile.step())) + 1);
       CHECK(pile.mass() <= before + collected + 0.001);
       CHECK(pile.mass() >= before - 0.001);
       CHECK(pile.peak() <= old + 10.001f);
       CHECK(!particles.empty() && particles.front().x == 300 + x && particles.front().vy < 0);
-      return old - pile.heightAt(x);
+      return centre;
     };
     const float slow = dent({0, 325}, 5, 0);
     CHECK_NEAR(slow, 5, 0.001);

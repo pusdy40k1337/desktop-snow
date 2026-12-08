@@ -94,7 +94,12 @@ class PileModel {
   // Scoops the drift with the round underside of a ball across its full width
   // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
   double carveBall(float centerX, float radius, float smoothPx = 5.f);
-  void impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float rimLimit = 5.f);
+  // Impact crater from a breaking snowball: a round bowl as wide as the ball
+  // (`ballRadius`, floor 13 px), depth follows the impact speed only. The
+  // displaced snow plus the ball's collected volume are spread into a smooth
+  // apron over [dentRadius, 1.65*dentRadius]. Columns outside `exposed` and
+  // the centre are never touched.
+  void impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float ballRadius = 5.f);
   void clear();
   // Hard clamp every column to its visible cap (no invisible stock above the
   // rendered ceiling after relax/resize/DPI scale).

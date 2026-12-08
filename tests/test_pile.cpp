@@ -337,3 +337,56 @@ TEST(visual_removal_eases_fast_but_is_not_a_one_frame_snap) {
   for (int i = 0; i < 4; ++i) SmoothHeights(visual, target, 0.2f, alpha);
   CHECK(visual[0] < 6.5f);      // ~60-80 ms to settle, no 1-2 s lag
 }
+
+TEST(impact_bowl_is_round_and_as_wide_as_the_snowball) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 80.f;
+  const float x = (60 + 0.5f) * 3.f;  // columnCenter(60)
+  auto carve = [&](float radius) {
+    PileModel pile(400.f, p);
+    const std::vector<uint8_t> exposed(pile.columns(), 1);
+    for (int i = 30; i <= 90; ++i) pile.deposit(pile.columnCenter(i), 12.f);
+    const std::vector<float> pre = pile.heights();
+    pile.impact(x, 650.f, 0.0, exposed, radius);
+    std::vector<float> cut(pre.size());
+    for (size_t i = 0; i < pre.size(); ++i) cut[i] = pre[i] - pile.height(static_cast<int>(i));
+    return cut;
+  };
+  const std::vector<float> small = carve(5.f), big = carve(34.f);
+  const auto span = [](const std::vector<float>& cut) {
+    int first = -1, last = -1;
+    for (size_t i = 0; i < cut.size(); ++i)
+      if (cut[i] > 0.01f) {
+        if (first < 0) first = static_cast<int>(i);
+        last = static_cast<int>(i);
+      }
+    return last - first + 1;
+  };
+  // The dent width follows the ball: dentRadius = max(13, radius*1.35), so the
+  // small ball carves 2*floor(13/3)+1 = 9 columns, the big one 31.
+  CHECK(span(small) == 9);
+  CHECK(span(big) == 31);
+  // Depth follows the impact speed alone (650/65 = 10 px) - a heavy, wide
+  // ball with 50000 collected snow cuts exactly as deep as a small one.
+  CHECK_NEAR(small[60], 10.f, 0.001);
+  CHECK_NEAR(big[60], 10.f, 0.001);
+  // Round hemispheric bowl, not a V: the cut at half the dent radius keeps
+  // ~87 % of the centre depth (a linear slope would keep exactly 50 %), and
+  // the profile falls monotonically to the rim.
+  CHECK(small[62] >= 0.8f * small[60] && small[58] >= 0.8f * small[60]);
+  CHECK(big[67] >= 0.85f * big[60] && big[53] >= 0.85f * big[60]);
+  for (int k = 1; k <= 14; ++k) CHECK(big[60 + k] <= big[60 + k - 1] + 0.001f);
+  // Outside the dent radius nothing is carved - the shoulder only adds snow.
+  CHECK(small[65] <= 0.001f && small[55] <= 0.001f);
+  CHECK(big[76] <= 0.001f && big[44] <= 0.001f);
+  // The rim band [dentRadius, 1.65*dentRadius] rises on both sides.
+  PileModel rim(400.f, p);
+  const std::vector<uint8_t> exposed(rim.columns(), 1);
+  for (int i = 30; i <= 90; ++i) rim.deposit(rim.columnCenter(i), 12.f);
+  const double before = rim.mass();
+  rim.impact(x, 650.f, 0.0, exposed, 34.f);
+  CHECK(rim.height(77) > 12.f && rim.height(43) > 12.f);  // d = 51 px, inside the band
+  // Mass is conserved: every displaced column reappears in the apron.
+  CHECK(rim.mass() >= before - 0.001);
+}

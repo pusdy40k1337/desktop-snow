@@ -499,21 +499,26 @@ double PileModel::carveBall(float centerX, float radius, float smoothPx) {
   return removed;
 }
 
-void PileModel::impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float rimLimit) {
+void PileModel::impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float ballRadius) {
   if (h_.empty()) return;
-  // One pixel per 65 px/s, limited only by the available snow. Align the
-  // deepest sample to the struck column, independent of ball size and DPI.
+  // One pixel per 65 px/s, limited only by the available snow. The depth
+  // depends on impact speed alone - the ball's mass and size never deepen it.
   const double depth = std::max(0.f, speed) / 65.0;
   const int center = columnAt(x);
-  const double half = std::max(15.0, 2.0 * step());
+  // The dent is as wide as the ball that made it (with a floor so even a
+  // flicked crumb leaves a visible bowl), so the hole matches the throw
+  // instead of punching a fixed-width needle slot.
+  const double half = std::max(13.f, ballRadius * 1.35f);
   auto distance = [&](int i) { return std::abs(i - center) * static_cast<double>(step()); };
   auto visible = [&](int i) { return i >= static_cast<int>(exposed.size()) || exposed[i]; };
-  auto bell = [](double u) { return std::abs(u) < 1 ? 0.5 + 0.5 * std::cos(kPi * u) : 0.0; };
+  // Round hemispheric bowl instead of a linear slope: the crater stays wide
+  // and round from rim to rim, without a narrow V cut through the drift.
+  auto bowl = [](double u) { return std::abs(u) < 1 ? std::sqrt(std::max(0.0, 1.0 - u * u)) : 0.0; };
   double displaced = 0;
   for (int i = columnAt(x - half); i <= columnAt(x + half); ++i) {
     if (!visible(i)) continue;
     const double old = h_[i];
-    h_[i] = static_cast<float>(std::max(0.0, old - depth * bell(distance(i) / half)));
+    h_[i] = static_cast<float>(std::max(0.0, old - depth * bowl(distance(i) / half)));
     displaced += old - h_[i];
   }
   // Fill smooth shoulders first with displaced snow. Broaden them where
@@ -524,6 +529,10 @@ void PileModel::impact(float x, float speed, double budget, const std::vector<ui
   for (int i = first; i <= last; ++i)
     room[i - first] = visible(i) ? std::clamp<double>(capAt(i) - h_[i], 0, 10) : 0;
   bool changed = displaced > 0;
+  auto bell = [](double u) { return std::abs(u) < 1 ? 0.5 + 0.5 * std::cos(kPi * u) : 0.0; };
+  // Spreads `remaining` into a bell centred `width` past the rim. Columns whose
+  // head-room is spent drop out of the sum, so `peak` reflects the space that
+  // is actually left and the snow conserves across passes.
   auto spread = [&](double& remaining, double width, double maxRise) {
     if (remaining <= 0) return;
     auto weight = [&](int i) {
@@ -532,7 +541,7 @@ void PileModel::impact(float x, float speed, double budget, const std::vector<ui
     };
     double sum = 0;
     for (int i = first; i <= last; ++i)
-      if (room[i - first] > 0) sum += weight(i);
+      if (room[i - first] > 1e-6) sum += weight(i);
     if (sum <= 0) return;
     const double peak = std::min(maxRise, remaining / sum);
     for (int i = first; i <= last && remaining > 0; ++i) {
@@ -548,9 +557,12 @@ void PileModel::impact(float x, float speed, double budget, const std::vector<ui
       changed = true;
     }
   };
-  for (double width : {half, 2 * half, 3.5 * half})
+  // Displaced snow plus the ball's collected snow land in a smooth apron over
+  // the rim band [dentRadius, 1.65*dentRadius]; the wider passes only catch
+  // what does not fit there (full or masked columns).
+  for (double width : {0.325 * half, 1.3 * half, 2.6 * half, 5.2 * half})
     spread(displaced, width, 10);
-  spread(budget, half, std::min(5.f, rimLimit));
+  spread(budget, 0.325 * half, std::min(5.f, ballRadius * 0.45f));
   if (changed) ++version_;
 }
 
