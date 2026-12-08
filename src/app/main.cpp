@@ -29,10 +29,11 @@ void CleanUpAfterSingleExeUpdate() {
   if (exe.empty()) return;
   const std::wstring old = snow::StaleOldPathW(exe, true);  // <exe>.old
   if (old.empty() || GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
-  if (!DeleteFileW(old.c_str())) {
-    // Still locked by a dying process: retry once after a short wait.
-    Sleep(400);
-    DeleteFileW(old.c_str());
+  // The previous image stays mapped until its process fully exits: retry.
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    if (DeleteFileW(old.c_str())) return;
+    if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    Sleep(300);
   }
 }
 
