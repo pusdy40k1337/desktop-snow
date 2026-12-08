@@ -134,19 +134,57 @@ static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
   return out;
 }
 
+// Reads up to a few KB of a file; empty when it is missing or unreadable.
+static std::string ReadHead(const std::wstring& path, size_t limit) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return {};
+  std::string out;
+  char buf[2048];
+  for (size_t total = 0; total < limit;) {
+    DWORD n = 0;
+    if (!ReadFile(f, buf, sizeof(buf), &n, nullptr) || !n) break;
+    out.append(buf, n);
+    total += n;
+  }
+  CloseHandle(f);
+  return out;
+}
+
+static bool FilePresent(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+AppMode LaunchMode() {
+  static const AppMode mode = [] {
+    const std::wstring dir = ExeDir();
+    // The archive ships an empty marker file; older portable builds only had a
+    // README that names the app, which counts as portable too.
+    const bool marker = FilePresent(dir + L"\\desktop-snow.portable");
+    std::string readme = ReadHead(dir + L"\\README.md", 4096);
+    if (readme.empty()) readme = ReadHead(dir + L"\\README.txt", 4096);
+    return DetectAppMode(marker, readme);
+  }();
+  return mode;
+}
+
 std::wstring AppDataDir() {
-  std::wstring d = KnownFolder(FOLDERID_RoamingAppData);
+  // Portable: the app folder itself holds every file it writes.
+  if (LaunchMode() == AppMode::Portable) return ExeDir();
+  std::wstring d = KnownFolder(FOLDERID_LocalAppData);
   if (d.empty()) d = ExeDir();
   d += L"\\DesktopSnow";
   CreateDirectoryW(d.c_str(), nullptr);
   return d;
 }
 
-std::wstring LogDir() {
-  std::wstring d = KnownFolder(FOLDERID_LocalAppData);
-  if (d.empty()) d = ExeDir();
+std::wstring PreviousRoamingDir() {
+  std::wstring d = KnownFolder(FOLDERID_RoamingAppData);
+  if (d.empty()) return {};
   d += L"\\DesktopSnow";
-  CreateDirectoryW(d.c_str(), nullptr);
+  return d;
+}
+
+std::wstring LogDir() {
+  std::wstring d = AppDataDir();
   d += L"\\logs";
   CreateDirectoryW(d.c_str(), nullptr);
   return d;

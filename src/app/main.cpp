@@ -26,8 +26,8 @@ std::wstring g_dumpDir;
 void CleanUpAfterSingleExeUpdate() {
   const std::wstring exe = snow::win::ExePath();
   if (exe.empty()) return;
-  const std::wstring old = exe + L".old";
-  if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+  const std::wstring old = snow::StaleOldPathW(exe, true);  // <exe>.old
+  if (old.empty() || GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
   if (!DeleteFileW(old.c_str())) {
     // Still locked by a dying process: retry once after a short wait.
     Sleep(400);

@@ -207,6 +207,42 @@ if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.ha
 if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'package.exe')).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
 )PS";
 
+constexpr char installPortable[] = R"PS(
+$ErrorActionPreference='Stop'; $changed=@(); $stopped=$false;
+try {
+  $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
+  $old=Get-Process -Id $c.pid -ErrorAction SilentlyContinue;
+  if ($old -and !$old.WaitForExit(60000)) {throw 'Desktop Snow did not exit'} ;
+  $stopped=$true;
+  $dst=Join-Path $c.dest 'DesktopSnow.exe';
+  $bak=Join-Path $c.dest 'DesktopSnow.exe.old';
+  if ([IO.File]::Exists($bak)) {[IO.File]::Delete($bak)} ;
+  if ([IO.File]::Exists($dst)) {[IO.File]::Move($dst,$bak)} ;
+  try {
+    foreach ($name in $c.files) {
+      $src=Join-Path $PWD ('new\'+$name);
+      if (![IO.File]::Exists($src)) {continue} ;
+      $target=Join-Path $c.dest $name;
+      [IO.File]::Copy($src,$target,$true);
+      $changed+=$name
+    };
+    if (![IO.File]::Exists($dst)) {throw 'Missing application'} ;
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'}
+  } catch {
+    if ([IO.File]::Exists($dst)) {[IO.File]::Delete($dst)} ;
+    if ([IO.File]::Exists($bak)) {[IO.File]::Move($bak,$dst)} ;
+    throw
+  };
+  Start-Process -FilePath $dst -WorkingDirectory $c.dest;
+  if ([IO.File]::Exists($bak)) {[IO.File]::Delete($bak)} ;
+  exit 0
+} catch {
+  Add-Type -AssemblyName System.Windows.Forms;
+  [Windows.Forms.MessageBox]::Show(('Update failed. '+$_.Exception.Message+' Backup folder: '+$PWD),'Desktop Snow');
+  exit 1
+}
+)PS";
+
 constexpr char installExe[] = R"PS(
 $ErrorActionPreference='Stop';
 try {
@@ -242,6 +278,34 @@ try {
   [Windows.Forms.MessageBox]::Show(('Update failed. '+$_.Exception.Message+' Backup folder: '+$PWD),'Desktop Snow');
   exit 1
 }
+)PS";
+
+constexpr char prepareZipToExe[] = R"PS(
+$ErrorActionPreference='Stop';
+$c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
+$stream=[IO.File]::OpenRead((Join-Path $PWD 'package.zip'));
+$sha=[Security.Cryptography.SHA256]::Create();
+try {$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')} finally {$stream.Dispose(); $sha.Dispose()};
+if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
+Add-Type -AssemblyName System.IO.Compression.FileSystem;
+$zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PWD 'package.zip'));
+try {
+  $seen=@{}; $total=0;
+  foreach ($e in $zip.Entries) {
+    if ($c.files -notcontains $e.FullName -or $seen.ContainsKey($e.FullName)) {throw 'Unexpected ZIP entry'} ;
+    if ((($e.ExternalAttributes -shr 16) -band 61440) -eq 40960) {throw 'ZIP link rejected'} ;
+    $seen[$e.FullName]=$true; $total+=$e.Length;
+    if ($total -gt 268435456) {throw 'Archive too large'}
+  };
+  if (!$seen.ContainsKey('DesktopSnow.exe')) {throw 'Missing application'}
+} finally { $zip.Dispose() };
+[void][IO.Directory]::CreateDirectory((Join-Path $PWD 'new'));
+& (Join-Path ([Environment]::SystemDirectory) 'tar.exe') -xf package.zip -C new;
+if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'} ;
+Move-Item -LiteralPath (Join-Path $PWD 'new\DesktopSnow.exe') -Destination (Join-Path $PWD 'package.exe') -Force;
+Remove-Item -LiteralPath (Join-Path $PWD 'package.zip') -Force -ErrorAction SilentlyContinue;
+Remove-Item -LiteralPath (Join-Path $PWD 'new') -Recurse -Force -ErrorAction SilentlyContinue;
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'package.exe')).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
 )PS";
 
 constexpr char install[] = R"PS(
@@ -322,14 +386,21 @@ Release CheckReleases() {
 
 std::filesystem::path StageRelease(const Release& release) {
   constexpr std::string_view prefix = "https://github.com";
-  Require(release.url.starts_with("https://github.com/pusdy40k1337/desktop-snow/releases/download/"),
+  const AppMode mode = LaunchMode();
+  // A lone exe updates through the single-file asset when the release has one;
+  // the archive is used for portable installs and as the fallback, since the
+  // exe can always be taken out of it.
+  const bool singleFile = release.HasExe() && (mode == AppMode::Standalone || !release.HasZip());
+  const std::string& assetUrl = singleFile ? release.url : (release.HasZip() ? release.zipUrl : release.url);
+  const std::string& digest = singleFile ? release.digest : (release.HasZip() ? release.zipDigest : release.digest);
+  Require(assetUrl.starts_with("https://github.com/pusdy40k1337/desktop-snow/releases/download/"),
           UpdateErrorText(UpdateStage::Download, "asset origin"));
   std::string hash;
-  if (!release.digest.empty()) {
-    Require(release.digest.starts_with("sha256:") && release.digest.size() == 71 &&
-                release.digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos,
+  if (!digest.empty()) {
+    Require(digest.starts_with("sha256:") && digest.size() == 71 &&
+                digest.find_first_not_of("0123456789abcdefABCDEF", 7) == std::string::npos,
             UpdateErrorText(UpdateStage::Checksum, "malformed sha256 digest"));
-    hash = release.digest.substr(7);
+    hash = digest.substr(7);
   }
   GUID id{};
   wchar_t name[40]{};
@@ -346,18 +417,18 @@ std::filesystem::path StageRelease(const Release& release) {
     data.set("original", Narrow(original.wstring()));
     data.set("pid", static_cast<unsigned>(GetCurrentProcessId()));
     data.set("hash", hash);
+    // The portable archive ships exactly these three files; the extraction
+    // whitelist rejects anything else.
     auto files = json::Value::array();
-    for (auto file : {"START.cmd", "TEST.cmd", "FULLSCREEN-CHECK.cmd", "run.cmd", "harness.cmd",
-                      "README.txt", "SnowHarness.exe", "DesktopSnow.exe"}) files.push(file);
+    for (auto file : {"DesktopSnow.exe", "README.md", "desktop-snow.portable"}) files.push(file);
     data.set("files", files);
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
-    if (release.exe) {
+    if (singleFile) {
       // The standalone exe: one file to swap. The script waits for this process
       // to exit, checks the digest, replaces DesktopSnow.exe through .old and
       // restarts it; a failed check puts the previous exe back.
       Write(stage / L"package.exe",
-            Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024,
-                  UpdateStage::Download),
+            Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024, UpdateStage::Download),
             UpdateStage::Download);
       Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
           L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareExe)) + L"\"", stage, true,
@@ -369,15 +440,19 @@ std::filesystem::path StageRelease(const Release& release) {
             UpdateStage::Install);
       return stage;
     }
-    Write(stage / L"package.zip", Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024,
+    Write(stage / L"package.zip", Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024,
                                         UpdateStage::Download),
           UpdateStage::Download);
+    // Portable installs unpack the whole archive; a standalone install without
+    // an exe asset takes just DesktopSnow.exe out of it and swaps that file.
+    const char* prepareScript = mode == AppMode::Portable ? prepare : prepareZipToExe;
+    const char* installScript = mode == AppMode::Portable ? installPortable : installExe;
     Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
-        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepare)) + L"\"", stage, true,
+        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareScript)) + L"\"", stage, true,
         UpdateStage::Extract, stage / L"prepare-log.txt");
     Write(stage / L"update.cmd",
           "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
-          "-NoProfile -NonInteractive -Command \"" + OneLine(install) +
+          "-NoProfile -NonInteractive -Command \"" + OneLine(installScript) +
           "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n",
           UpdateStage::Install);
     return stage;

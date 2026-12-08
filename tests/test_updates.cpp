@@ -193,3 +193,38 @@ TEST(update_prefers_the_standalone_exe_asset) {
   const auto newer = PickRelease(std::string(newestZip), std::string(both));
   CHECK(newer.has_value() && !newer->exe && newer->tag == "v1.2.46-pre");
 }
+
+TEST(app_mode_and_both_assets_follow_the_shipment) {
+  // The archive with its marker file is the portable edition.
+  CHECK(DetectAppMode(true, "") == AppMode::Portable);
+  // Older portable builds had no marker; their README names the app.
+  CHECK(DetectAppMode(false, "# Desktop Snow\nSnow on your desktop.") == AppMode::Portable);
+  CHECK(DetectAppMode(false, "") == AppMode::Standalone);
+  CHECK(DetectAppMode(false, "some other readme") == AppMode::Standalone);
+  // Both asset URLs follow the release naming convention.
+  CHECK(AssetUrlForTag("v1.2.45-pre", true) ==
+        "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/DesktopSnow.exe");
+  CHECK(AssetUrlForTag("v1.2.45-pre", false) ==
+        "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/"
+        "DesktopSnow-1.2.45-pre-win64.zip");
+  // The stale file of a single-file update is <exe>.old, and only when it exists.
+  CHECK(snow::StaleOldPathW(L"C:\\Apps\\DesktopSnow.exe", true) == L"C:\\Apps\\DesktopSnow.exe.old");
+  CHECK(snow::StaleOldPathW(L"C:\\Apps\\DesktopSnow.exe", false).empty());
+  // A release with both assets offers both; the exe stays the default choice.
+  const char* both = R"json([
+    {"tag_name":"v1.2.45-pre","draft":false,"published_at":"2026-12-08T16:00:00Z",
+     "assets":[
+       {"name":"DesktopSnow.exe",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/DesktopSnow.exe",
+        "digest":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+       {"name":"DesktopSnow-1.2.45-pre-win64.zip",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/DesktopSnow-1.2.45-pre-win64.zip",
+        "digest":"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}
+     ]}
+  ])json";
+  const auto r = LatestPackage(both);
+  CHECK(r.has_value());
+  CHECK(r->HasExe() && r->exe && r->url.ends_with("/DesktopSnow.exe"));
+  CHECK(r->HasZip() && r->zipUrl.ends_with("/DesktopSnow-1.2.45-pre-win64.zip"));
+  CHECK(r->zipDigest == "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd");
+}

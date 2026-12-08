@@ -73,7 +73,20 @@ const char* App::T(Str s) const { return Tr(s, lang_); }
 
 void App::LoadState() {
   std::wstring dir = AppDataDir();
-  std::wstring file = dir + L"\\" + (opts_.instance == L"main" ? std::wstring(L"state.json") : opts_.instance + L".json");
+  std::wstring name = opts_.instance == L"main" ? std::wstring(L"state.json") : opts_.instance + L".json";
+  std::wstring file = dir + L"\\" + name;
+  // One-time move of the pre-portable roaming state (written by older builds)
+  // into the mode's own folder, so an update never loses the settings.
+  if (LaunchMode() == AppMode::Standalone && !std::filesystem::exists(file)) {
+    const std::wstring roaming = PreviousRoamingDir();
+    if (!roaming.empty()) {
+      std::error_code ec;
+      const auto previous = std::filesystem::path(roaming + L"\\" + name);
+      if (std::filesystem::exists(previous, ec))
+        std::filesystem::copy_file(previous, file, std::filesystem::copy_options::skip_existing, ec);
+      if (!ec) Log("state: moved the roaming settings into %%LOCALAPPDATA%%");
+    }
+  }
   store_ = std::make_unique<StateStore>(std::filesystem::path(file));
   LoadResult r = store_->load(state_, std::filesystem::path(LegacySettingsPath()));
   Log("state: file=%d backup=%d quarantined=%d legacy=%d newer=%d %s", r.fromFile, r.fromBackup,

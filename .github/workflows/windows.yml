@@ -111,6 +111,19 @@ jobs:
           )
           Get-ChildItem package | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 
+      - name: Assemble the portable release folder (three files)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package-portable | Out-Null
+          Copy-Item dist\DesktopSnow.exe package-portable
+          Copy-Item packaging\README.md package-portable
+          New-Item -ItemType File -Force package-portable\desktop-snow.portable | Out-Null
+          Get-ChildItem package-portable | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+          if (@(Get-ChildItem package-portable).Count -ne 3) {
+            "::error::the portable folder must hold exactly DesktopSnow.exe, README.md and desktop-snow.portable"
+            exit 1
+          }
+
       - name: Standalone exe runs from an empty folder (nothing beside it)
         # Nobody will unzip an archive: the single DesktopSnow.exe must work alone
         # and keep every file it writes in %APPDATA% / %LOCALAPPDATA%.
@@ -153,6 +166,33 @@ jobs:
         with:
           name: DesktopSnow-standalone-${{ steps.build.outputs.short }}
           path: dist/DesktopSnow.exe
+          if-no-files-found: error
+
+      - name: Portable folder runs beside its marker and keeps data inside
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'portable-copy'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item package-portable\* $dir
+          Get-ChildItem $dir | Select-Object Name | Out-String | Write-Host
+          $log = Join-Path $dir 'logs\portable.log'
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $run = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--instance','portable','--no-persist' -PassThru
+          Start-Sleep 12
+          $run.Refresh()
+          if ($run.HasExited) { "::error::the portable copy exited on its own (code $($run.ExitCode))"; exit 1 }
+          [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.portable.Quit').Set() | Out-Null
+          if (-not $run.WaitForExit(15000)) { Stop-Process $run; "::error::the portable copy did not quit"; exit 1 }
+          if (-not (Test-Path $log)) { "::error::portable mode did not write its log beside the exe"; exit 1 }
+          Get-Content $log -Tail 6
+          "OK: portable mode keeps its settings and logs in the app folder."
+
+      - name: Upload the portable folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-portable-${{ steps.build.outputs.short }}
+          path: package-portable/
           if-no-files-found: error
 
       - name: Unzip the package into a fresh folder (path with a space)

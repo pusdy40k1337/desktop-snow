@@ -1,5 +1,6 @@
 // Windows platform helpers: clocks, monitors, DPI, paths, power, autostart, logging.
 #pragma once
+#include "../core/updates.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -47,8 +48,13 @@ uint16_t UiLanguagePrimaryId();
 
 std::wstring ExePath();
 std::wstring ExeDir();
-std::wstring AppDataDir();    // %APPDATA%\DesktopSnow (created)
-std::wstring LogDir();        // %LOCALAPPDATA%\DesktopSnow\logs (created)
+// How the app was delivered: the archive with the marker file is portable and
+// keeps settings and logs beside the exe; a lone exe keeps them in
+// %LOCALAPPDATA%\DesktopSnow and leaves its own folder untouched.
+AppMode LaunchMode();
+std::wstring AppDataDir();          // data folder for the current mode (created)
+std::wstring PreviousRoamingDir();  // the pre-portable %APPDATA%\DesktopSnow
+std::wstring LogDir();              // <data>\logs (created)
 std::wstring LegacySettingsPath();  // the Electron app's settings.json
 
 // Visible frame bounds (no invisible resize borders). Falls back to GetWindowRect.
