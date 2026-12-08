@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DesktopSnow VERSION 1.2.43 LANGUAGES CXX)
+project(DesktopSnow VERSION 1.2.44 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -69,7 +69,9 @@ if(WIN32)
     target_link_options(DesktopSnow PRIVATE /MANIFEST:NO)
   endif()
   if(MINGW)
-    target_link_options(DesktopSnow PRIVATE -municode -static)
+    # Fully static: the exe must run on any Windows box with no libgcc,
+    # libstdc++ or winpthread DLLs beside it.
+    target_link_options(DesktopSnow PRIVATE -municode -static -static-libgcc -static-libstdc++)
   endif()
 
   file(GLOB HARNESS_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/harness/*.cpp)
@@ -78,7 +80,7 @@ if(WIN32)
     target_include_directories(SnowHarness PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(SnowHarness PRIVATE d3d11 dxgi dwmapi user32 gdi32 winmm shcore ole32 uuid)
     if(MINGW)
-      target_link_options(SnowHarness PRIVATE -municode -static)
+      target_link_options(SnowHarness PRIVATE -municode -static -static-libgcc -static-libstdc++)
     endif()
   endif()
 

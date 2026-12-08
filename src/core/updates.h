@@ -7,6 +7,9 @@ namespace snow {
 struct Release {
   std::string tag, url, digest;
   std::string published;  // ISO-8601 UTC from the API, empty when absent
+  // True when the release offers the standalone DesktopSnow.exe: it replaces the
+  // running file in place, the .zip stays the fallback for older releases.
+  bool exe = false;
 };
 bool NewerVersion(std::string_view candidate, std::string_view current);
 // True when both tags parse and carry the same major.minor.patch, whatever

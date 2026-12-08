@@ -118,15 +118,27 @@ std::optional<Release> LatestPackage(std::string_view text) {
     if (published.empty()) published = item["created_at"].asString();
     if (!better(tag, published)) return;
     const auto prefix = "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + tag + "/";
+    // The standalone DesktopSnow.exe wins; a win64 .zip is the compatibility
+    // fallback for releases published before the single-file build.
+    std::optional<Release> chosen;
     for (const auto& asset : item["assets"].elements()) {
       const auto name = asset["name"].asString(), url = asset["browser_download_url"].asString();
-      if (!name.ends_with(".zip") || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos ||
+      if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos ||
           url != prefix + name) continue;
+      const bool exe = name == "DesktopSnow.exe";
+      const bool zip = name.ends_with(".zip");
+      if (!exe && !zip) continue;
       auto digest = asset["digest"].asString();
       if (digest.empty()) digest = BodyDigest(item["body"].asString());
-      best = Release{tag, url, digest, published};
-      if (name.find("win64") != name.npos) break;
+      Release candidate{tag, url, digest, published, exe};
+      if (exe) {
+        chosen = candidate;  // the best possible asset: stop looking
+        break;
+      }
+      if (!chosen || (chosen->url.find("win64") == std::string::npos && name.find("win64") != name.npos))
+        chosen = candidate;
     }
+    if (chosen) best = chosen;
   };
   if (root.isArray()) {
     for (const auto& item : root.elements()) inspect(item);

@@ -21,6 +21,20 @@ namespace {
 
 std::wstring g_dumpDir;
 
+// A single-exe update swaps the running file through DesktopSnow.exe.old; if the
+// process was killed in the middle, the leftover is deleted on the next start.
+void CleanUpAfterSingleExeUpdate() {
+  const std::wstring exe = snow::win::ExePath();
+  if (exe.empty()) return;
+  const std::wstring old = exe + L".old";
+  if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+  if (!DeleteFileW(old.c_str())) {
+    // Still locked by a dying process: retry once after a short wait.
+    Sleep(400);
+    DeleteFileW(old.c_str());
+  }
+}
+
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
   // Best effort minidump. WinEvent hooks, hotkeys and the tray icon are owned by
   // the process and are released by the OS when it terminates.
@@ -71,6 +85,7 @@ void PrintUsage() {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   EnablePerMonitorV2();
+  CleanUpAfterSingleExeUpdate();
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   snow::win::LaunchOptions opts;

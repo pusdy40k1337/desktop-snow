@@ -47,11 +47,11 @@ jobs:
             $deps = & $dumpbin.FullName /nologo /dependents $exe |
               Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim().ToLowerInvariant() }
             "$exe imports: $($deps -join ', ')"
-            $crt = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib|vcomp|ucrtbase|api-ms-win-crt-)' }
-            if ($crt) { "::error::$exe needs the Visual C++ runtime: $($crt -join ', ')"; $bad = $true }
+            $crt = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib|vcomp|ucrtbase|api-ms-win-crt-|libgcc|libstdc\+\+|winpthread)' }
+            if ($crt) { "::error::$exe needs a C/C++ runtime DLL: $($crt -join ', ')"; $bad = $true }
           }
           if ($bad) { exit 1 }
-          "OK: no Visual C++ runtime DLLs imported; only DLLs that ship with Windows."
+          "OK: no C/C++ runtime DLLs imported; only DLLs that ship with Windows."
 
       - name: Render the decorations with Direct2D (one PNG per theme)
         # The real artwork code (gfx_decor.cpp) on Direct2D; the VM has no GPU, so WARP.
@@ -111,11 +111,48 @@ jobs:
           )
           Get-ChildItem package | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 
+      - name: Standalone exe runs from an empty folder (nothing beside it)
+        # Nobody will unzip an archive: the single DesktopSnow.exe must work alone
+        # and keep every file it writes in %APPDATA% / %LOCALAPPDATA%.
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'lone-exe'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist\DesktopSnow.exe $dir
+          $out = Join-Path $dir 'rendered'
+          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--render-settings', "`"$out`"" -Wait -PassThru
+          "render exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { "::error::the lone exe failed to render settings"; exit 1 }
+          $pngs = @(Get-ChildItem $out -Filter *.png -ErrorAction SilentlyContinue)
+          "rendered pages: $($pngs.Count)"
+          if ($pngs.Count -lt 14) { "::error::the lone exe rendered too few pages"; exit 1 }
+          $log = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\lone.log'
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $run = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--instance','lone','--no-persist' -PassThru
+          Start-Sleep 15
+          $run.Refresh()
+          if ($run.HasExited) { "::error::the lone exe exited on its own (code $($run.ExitCode))"; exit 1 }
+          [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.lone.Quit').Set() | Out-Null
+          if (-not $run.WaitForExit(15000)) { Stop-Process $run; "::error::the lone exe did not quit"; exit 1 }
+          if (-not (Test-Path $log)) { "::error::no log in $env:LOCALAPPDATA\DesktopSnow\logs"; exit 1 }
+          Get-Content $log -Tail 8
+          $junk = @(Get-ChildItem $dir | Where-Object { $_.Name -notin @('DesktopSnow.exe', 'rendered') })
+          if ($junk.Count) { "::error::files appeared beside the lone exe: $($junk.Name -join ', ')"; exit 1 }
+          "OK: the lone exe runs from an empty folder and keeps its files in %LOCALAPPDATA%."
+
       - name: Upload the ready-to-run package
         uses: actions/upload-artifact@v4
         with:
           name: DesktopSnow-win64-${{ steps.build.outputs.short }}
           path: package/
+          if-no-files-found: error
+
+      - name: Upload the standalone exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-standalone-${{ steps.build.outputs.short }}
+          path: dist/DesktopSnow.exe
           if-no-files-found: error
 
       - name: Unzip the package into a fresh folder (path with a space)

@@ -199,6 +199,51 @@ $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
 [IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe);
 )PS";
 
+constexpr char prepareExe[] = R"PS(
+$ErrorActionPreference='Stop';
+$c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
+$hash=(Get-FileHash -LiteralPath .\package.exe -Algorithm SHA256).Hash.ToLower();
+if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'package.exe')).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
+)PS";
+
+constexpr char installExe[] = R"PS(
+$ErrorActionPreference='Stop';
+try {
+  $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
+  # Wait for the running app to release its own file (60 s is plenty).
+  $deadline=(Get-Date).AddSeconds(60);
+  while (Get-Process -Id $c.pid -ErrorAction SilentlyContinue) {
+    if ((Get-Date) -gt $deadline) {throw 'Desktop Snow did not exit'}
+    Start-Sleep -Milliseconds 300
+  };
+  $hash=(Get-FileHash -LiteralPath .\package.exe -Algorithm SHA256).Hash.ToLower();
+  if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
+  $dst=Join-Path $c.dest 'DesktopSnow.exe';
+  $old=Join-Path $c.dest 'DesktopSnow.exe.old';
+  if ([IO.File]::Exists($old)) {[IO.File]::Delete($old)} ;
+  $had=[IO.File]::Exists($dst);
+  if ($had) {[IO.File]::Move($dst,$old)} ;
+  try {
+    [IO.File]::Copy((Join-Path $PWD 'package.exe'),$dst,$true);
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
+    $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
+    [IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe)
+  } catch {
+    if ([IO.File]::Exists($dst)) {[IO.File]::Delete($dst)} ;
+    if ($had -and [IO.File]::Exists($old)) {[IO.File]::Move($old,$dst)} ;
+    throw
+  };
+  Start-Process -FilePath $dst -WorkingDirectory $c.dest;
+  if ([IO.File]::Exists($old)) {[IO.File]::Delete($old)} ;
+  exit 0
+} catch {
+  Add-Type -AssemblyName System.Windows.Forms;
+  [Windows.Forms.MessageBox]::Show(('Update failed. '+$_.Exception.Message+' Backup folder: '+$PWD),'Desktop Snow');
+  exit 1
+}
+)PS";
+
 constexpr char install[] = R"PS(
 $ErrorActionPreference='Stop'; $changed=@(); $stopped=$false;
 try {
@@ -306,6 +351,24 @@ std::filesystem::path StageRelease(const Release& release) {
                       "README.txt", "SnowHarness.exe", "DesktopSnow.exe"}) files.push(file);
     data.set("files", files);
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
+    if (release.exe) {
+      // The standalone exe: one file to swap. The script waits for this process
+      // to exit, checks the digest, replaces DesktopSnow.exe through .old and
+      // restarts it; a failed check puts the previous exe back.
+      Write(stage / L"package.exe",
+            Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024,
+                  UpdateStage::Download),
+            UpdateStage::Download);
+      Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
+          L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareExe)) + L"\"", stage, true,
+          UpdateStage::Extract, stage / L"prepare-log.txt");
+      Write(stage / L"update.cmd",
+            "@echo off\r\n\"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" "
+            "-NoProfile -NonInteractive -Command \"" + OneLine(installExe) +
+            "\"\r\nif errorlevel 1 exit /b 1\r\ncd .. && rmdir /s /q \"" + Narrow(name) + "\"\r\n",
+            UpdateStage::Install);
+      return stage;
+    }
     Write(stage / L"package.zip", Fetch(L"github.com", Widen(release.url.substr(prefix.size())), 128 * 1024 * 1024,
                                         UpdateStage::Download),
           UpdateStage::Download);

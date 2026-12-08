@@ -150,3 +150,46 @@ TEST(update_rate_limited_statuses_fall_back_to_the_feed) {
   CHECK(text.find("HTTP 403") != std::string::npos);
   CHECK(text.find("release feed") != std::string::npos);
 }
+
+TEST(update_prefers_the_standalone_exe_asset) {
+  const char* both = R"json([
+    {"tag_name":"v1.2.44-pre","draft":false,"published_at":"2026-12-08T15:00:00Z",
+     "assets":[
+       {"name":"DesktopSnow-1.2.44-pre-win64.zip",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.44-pre/DesktopSnow-1.2.44-pre-win64.zip",
+        "digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+       {"name":"DesktopSnow.exe",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.44-pre/DesktopSnow.exe",
+        "digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+     ]}
+  ])json";
+  const auto exe = LatestPackage(both);
+  CHECK(exe.has_value());
+  CHECK(exe->exe);  // the single-file build wins over the archive
+  CHECK(exe->url.ends_with("/v1.2.44-pre/DesktopSnow.exe"));
+  CHECK(exe->digest == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  // Releases published before the single-file build keep updating through the zip.
+  const char* zipOnly = R"json([
+    {"tag_name":"v1.2.43-pre","draft":false,"published_at":"2026-12-08T14:20:00Z",
+     "assets":[
+       {"name":"DesktopSnow-1.2.43-pre-win64.zip",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.43-pre/DesktopSnow-1.2.43-pre-win64.zip","digest":""}
+     ]}
+  ])json";
+  const auto zip = LatestPackage(zipOnly);
+  CHECK(zip.has_value());
+  CHECK(!zip->exe);
+  CHECK(zip->url.ends_with("/v1.2.43-pre/DesktopSnow-1.2.43-pre-win64.zip"));
+  // Newer archive-only rebuild beats an older exe: the newest release always wins.
+  const char* newestZip = R"json([
+    {"tag_name":"v1.2.46-pre","draft":false,"published_at":"2026-12-09T09:00:00Z",
+     "assets":[
+       {"name":"DesktopSnow-1.2.46-pre-win64.zip",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.46-pre/DesktopSnow-1.2.46-pre-win64.zip","digest":""}
+     ]}
+  ])json";
+  const auto pick = PickRelease(std::string{}, std::string(both));
+  CHECK(pick.has_value() && pick->exe);
+  const auto newer = PickRelease(std::string(newestZip), std::string(both));
+  CHECK(newer.has_value() && !newer->exe && newer->tag == "v1.2.46-pre");
+}

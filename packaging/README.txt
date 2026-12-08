@@ -141,3 +141,10 @@ Where things are stored
   To remove everything: Quit, turn off "Launch at Windows startup" in
   Settings > General first if you turned it on, then delete this folder,
   %APPDATA%\DesktopSnow and %LOCALAPPDATA%\DesktopSnow.
+
+A single file
+-------------
+You only need DesktopSnow.exe: copy it anywhere (for example into Downloads) and
+run it - no unzipping and no other files required. Settings live in
+%APPDATA%\DesktopSnow, logs and crash dumps in %LOCALAPPDATA%\DesktopSnow\logs.
+The updater can replace that one file in place when a new version is published.
