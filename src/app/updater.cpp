@@ -63,10 +63,8 @@ std::string Fetch(const wchar_t* host, const std::wstring& path, size_t limit, U
   Require(request && WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)),
           UpdateErrorText(stage, "redirect policy"));
   const std::wstring headers = L"User-Agent: " + Agent() +
-                               L"
-Accept: application/vnd.github+json"
-                               L"
-X-GitHub-Api-Version: 2022-11-28";
+                               L"\r\nAccept: application/vnd.github+json"
+                               L"\r\nX-GitHub-Api-Version: 2022-11-28";
   Require(WinHttpAddRequestHeaders(request.get(), headers.c_str(), static_cast<DWORD>(-1),
                                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE),
           UpdateErrorText(stage, "request headers"));
