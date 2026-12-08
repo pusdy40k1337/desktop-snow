@@ -468,7 +468,7 @@ struct Engine::Impl {
   void LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& edge, const SnowmanDecor& sm, float height,
                    float impactSpeed);
   void ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const WindowInput& edge, float height,
-                      float impactSpeed);
+                      float impactSpeed, Vec2 impactPos);
   void UpdatePropDebris(float dt);
   bool DrawPropDebris(const Overlay& ov, const gfx::DecorFrame& f);
   Vec2 DrawBallPosition(const Ball& b, double now) const;
