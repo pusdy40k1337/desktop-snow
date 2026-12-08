@@ -156,6 +156,18 @@ struct SnowmanBalls {
 };
 SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height);
 
+// ---- the landing tick of a finished snowman ---------------------------------
+// One tick decides everything: above the shatter threshold the snowman is gone
+// in that same tick (retire it from every draw list before any render), and only
+// its rolled balls and clothes remain; below it the snowman lands upright.
+struct SnowmanLanding {
+  bool scattered = false;  // gone now: it must never be drawn standing again
+  bool landed = false;     // soft landing: it stands on the drift
+  int ballCount = 0;       // the balls it left behind when it scatters
+  float ballRadius[3] = {};
+};
+SnowmanLanding LandFinishedSnowman(const SnowmanDecor& sm, float height, float impactSpeed);
+
 // ---- clothes and parts thrown off a shattered snowman -----------------------
 // Every accessory becomes its own physical piece: it keeps the snowman's look
 // (shape, size, colours), flies off with a spin, lands on the snow instead of

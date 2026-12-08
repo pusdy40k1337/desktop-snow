@@ -654,3 +654,30 @@ TEST(snowman_shatter_scatters_its_clothes_physics) {
     CHECK(PropAlpha(p) <= 0.f);
   }
 }
+
+TEST(snowman_hard_impact_retires_it_in_the_same_tick) {
+  const SnowmanDecor sm = MakeSnowmanFromBalls(5, 1.f, 0.5f, 0.2f, 0.15f, 0.112f, 3, 3, 4);
+  const float height = 92.f;
+  // Above the shatter threshold the landing tick scatters the snowman: it is
+  // gone in that same tick and never spends a frame standing on the drift, so
+  // no render can show a one-frame ghost of it.
+  const SnowmanLanding hard = LandFinishedSnowman(sm, height, kSnowmanShatterSpeed + 50.f);
+  CHECK(hard.scattered && !hard.landed);
+  CHECK(hard.ballCount == 3);
+  CHECK(hard.ballRadius[0] > hard.ballRadius[1] && hard.ballRadius[1] > hard.ballRadius[2]);
+  // The clothes leave on that very tick too: the full ten props appear at once.
+  const auto props = SpawnSnowmanProps(sm, {400.f, 500.f}, height, 9u);
+  CHECK(props.size() == 10);
+  // A gentle landing is the other half of the same decision: it stays upright.
+  const SnowmanLanding soft = LandFinishedSnowman(sm, height, kSnowmanShatterSpeed - 50.f);
+  CHECK(soft.landed && !soft.scattered);
+  CHECK(soft.ballCount == 0);
+  // Exactly at the threshold the snowman already scatters (a "shards" boundary,
+  // never an ambiguous frame where both outcomes are possible).
+  const SnowmanLanding edge = LandFinishedSnowman(sm, height, kSnowmanShatterSpeed);
+  CHECK(edge.scattered && !edge.landed);
+  // A two-tier snowman scatters into its two real balls, never into three.
+  const SnowmanDecor two = MakeSnowmanFromBalls(5, 1.f, 0.5f, 0.2f, 0.f, 0.16f, 2, 3, 4);
+  const SnowmanLanding pair = LandFinishedSnowman(two, height, kSnowmanShatterSpeed + 400.f);
+  CHECK(pair.scattered && pair.ballCount == 2 && pair.ballRadius[1] == 0.f && pair.ballRadius[2] > 0.f);
+}

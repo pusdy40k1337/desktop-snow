@@ -309,6 +309,19 @@ SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height) {
   return b;
 }
 
+SnowmanLanding LandFinishedSnowman(const SnowmanDecor& sm, float height, float impactSpeed) {
+  SnowmanLanding out;
+  if (SnowmanShatters(impactSpeed)) {
+    out.scattered = true;
+    const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
+    out.ballCount = sizes.count;
+    for (int i = 0; i < 3; ++i) out.ballRadius[i] = sizes.radius[i];
+  } else {
+    out.landed = true;
+  }
+  return out;
+}
+
 std::vector<SnowmanProp> SpawnSnowmanProps(const SnowmanDecor& sm, Vec2 base, float height, uint32_t seed) {
   const SnowmanParts pr = SnowmanProportions(sm);
   const float kM = pr.layers == 3 ? pr.rm / 0.150f : pr.rb / 0.200f;

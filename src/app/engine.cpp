@@ -382,6 +382,9 @@ struct Engine::Impl {
   bool sculpting = false;
   std::vector<BallDebris> ballDebris;
   std::vector<SnowmanProp> propDebris;  // clothes and parts of shattered snowmen
+  // Snowmen that shattered this tick: they are gone from every draw list and hit
+  // test immediately, even though the roster update to the app is asynchronous.
+  std::unordered_set<uint32_t> deadSnowmen;
   uint32_t spraySeed = 1;
   void EmitSpray(Ball& b, Vec2 start, Vec2 delta, Vec2 velocity, bool rolling);
   void BurstBall(Ball& b, Vec2 impact);
@@ -1306,6 +1309,12 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
 void Engine::Impl::UpdateDecor(double now) {
   snowmenDraw.clear();
   layoutLocal.clear();
+  // A shattered snowman stays dead only until the app confirms it left the
+  // roster; the id cannot come back, so the tombstone can go.
+  std::erase_if(deadSnowmen, [&](uint32_t id) {
+    return std::none_of(d.snowmen.begin(), d.snowmen.end(),
+                        [&](const SnowmanDecor& sm) { return sm.id == id; });
+  });
   if (opts.harness) return;
   // Every snowman rocks on its own spring: a click or a landing on one of them
   // never tilts the others.
@@ -1369,6 +1378,9 @@ void Engine::Impl::UpdateDecor(double now) {
     if (w.isTaskbar && w.holdsSnow && (!taskbar || (!monitors.empty() && w.rect.left == monitors.front().rect.left)))
       taskbar = &w;
   for (const auto& sm : d.snowmen) {
+    // Shattered in this very tick: it must not be built into the frame the
+    // scatter happens on, or a standing ghost flashes for one frame.
+    if (deadSnowmen.count(sm.id)) continue;
     SnowmanRt& rt = smRt[sm.id];
     // Carried in the hand or flying: the base comes from the carry state and
     // ignores the edge it used to stand on.
@@ -2034,6 +2046,9 @@ RectI Engine::Impl::SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flyi
 }
 
 bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, const gfx::DecorFrame& f) {
+  // The draw list is built before the physics tick: a snowman shattered later in
+  // that frame is already dead here and must not be painted standing once.
+  if (deadSnowmen.count(dr.sm->id)) return false;
   const auto knock = knockedAt.find(dr.sm->id);
   const double age = knock == knockedAt.end() ? kKnockDuration : f.time - knock->second.t0;
   const bool flying = age < kKnockDuration;
@@ -2055,7 +2070,7 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
 bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   SnowmanRt& rt = smRt[id];
   for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->id != id) continue;
+    if (!dr.sm || dr.sm->id != id || deadSnowmen.count(id)) continue;
     rt.carry.grab(dr.base, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
     rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
     rt.hopStart = -100;
@@ -2126,7 +2141,10 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
     if (it == d.snowmen.end()) continue;
     SnowmanRt& rt = smRt[landing.id];
     const float h = SnowmanHeightPx(it->scale, landing.edge.scale);
-    if (SnowmanShatters(landing.impact)) ShatterSnowman(landing.id, *it, landing.edge, h, landing.impact);
+    // One tick decides: a hard impact retires the snowman in this very step, a
+    // soft one lands it upright. It never spends a tick in a landed pose first.
+    const SnowmanLanding outcome = LandFinishedSnowman(*it, h, landing.impact);
+    if (outcome.scattered) ShatterSnowman(landing.id, *it, landing.edge, h, landing.impact);
     else LandSnowman(landing.id, rt, landing.edge, *it, h, landing.impact);
   }
   for (uint32_t id : fallen) {
@@ -2179,6 +2197,10 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
 
 void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const WindowInput& edge, float height,
                                   float impactSpeed) {
+  // The snowman stops existing before the balls and the clothes appear: every
+  // draw list and hit test skips it from this instant, not from the next frame.
+  smRt.erase(id);
+  deadSnowmen.insert(id);
   const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
   const SnowmanParts pr = SnowmanProportions(sm);
   Vec2 base(static_cast<float>(edge.rect.left), static_cast<float>(edge.rect.top));
@@ -2902,6 +2924,7 @@ void Engine::Impl::PublishSnowballHits() {
   }
   for (const auto& dr : snowmenDraw) {
     if (!dr.sm || dr.sm->free) continue;  // free decor pieces are placed in decorate mode
+    if (deadSnowmen.count(dr.sm->id)) continue;  // shattered this tick: no clickable ghost
     // The tight body box: the throwing margin would eat clicks all around it.
     const RectI box = SnowmanFootprint(dr, dr.base, false);
     hits->snowmen.push_back({dr.sm->id, box});
