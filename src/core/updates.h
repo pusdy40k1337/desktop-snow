@@ -52,9 +52,18 @@ struct AtomRelease {
 };
 // The newest <entry> of a releases.atom document.
 bool ParseAtomLatest(std::string_view xml, AtomRelease* out);
+// The asset a mode must download: a standalone install takes the single-file
+// exe when the release has one (the archive is only a fallback to extract it
+// from), a portable install needs the archive.
+enum class UpdateAsset { Exe, Zip };
+UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasExe, bool hasZip);
+// <exe>.new: the verified package is staged beside the exe, so the swap is a
+// same-volume rename, never a cross-drive copy that could fail.
+std::wstring NewExePathW(std::wstring_view exe);
+
 // The asset URL for a tag, following the release naming convention:
 //   v1.2.41-pre, exe=false -> .../download/v1.2.41-pre/DesktopSnow-1.2.41-pre-win64.zip
-//   v1.2.44-pre, exe=true  -> .../download/v1.2.44-pre/DesktopSnow.exe
+//   v1.2.47-pre, exe=true  -> .../download/v1.2.47-pre/DesktopSnow-1.2.47-pre-win64.exe
 std::string AssetUrlForTag(std::string_view tag, bool exe = false);
 
 std::wstring StartupCommand(std::wstring_view exe);

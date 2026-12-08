@@ -120,7 +120,7 @@ std::optional<Release> LatestPackage(std::string_view text) {
     const auto prefix = "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + tag + "/";
     // Both assets travel together: a lone exe updates standalone installs, the
     // archive serves portable ones (and older releases without an exe).
-    std::string exeUrl, exeDigest, zipUrl, zipDigest;
+    std::string exeUrl, exeDigest, versionedExeUrl, versionedExeDigest, zipUrl, zipDigest;
     for (const auto& asset : item["assets"].elements()) {
       const auto name = asset["name"].asString(), url = asset["browser_download_url"].asString();
       if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos ||
@@ -130,11 +130,19 @@ std::optional<Release> LatestPackage(std::string_view text) {
       if (name == "DesktopSnow.exe") {
         exeUrl = url;
         exeDigest = digest;
+      } else if (name.starts_with("DesktopSnow-") && name.ends_with(".exe")) {
+        // The versioned single-file asset; the plain name wins when both exist.
+        versionedExeUrl = url;
+        versionedExeDigest = digest;
       } else if (name.ends_with(".zip") &&
                  (zipUrl.empty() || (name.find("win64") != name.npos && zipUrl.find("win64") == std::string::npos))) {
         zipUrl = url;
         zipDigest = digest;
       }
+    }
+    if (exeUrl.empty() && !versionedExeUrl.empty()) {
+      exeUrl = versionedExeUrl;
+      exeDigest = versionedExeDigest;
     }
     if (exeUrl.empty() && zipUrl.empty()) return;
     Release candidate{tag, exeUrl.empty() ? zipUrl : exeUrl, exeUrl.empty() ? zipDigest : exeDigest, published,
@@ -203,11 +211,21 @@ std::wstring StaleOldPathW(std::wstring_view exe, bool oldExists) {
   return std::wstring(exe) + L".old";
 }
 
+UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasExe, bool hasZip) {
+  if (mode == AppMode::Standalone) return hasExe || !hasZip ? UpdateAsset::Exe : UpdateAsset::Zip;
+  return hasZip || !hasExe ? UpdateAsset::Zip : UpdateAsset::Exe;
+}
+
+std::wstring NewExePathW(std::wstring_view exe) {
+  if (exe.empty()) return {};
+  return std::wstring(exe) + L".new";
+}
+
 std::string AssetUrlForTag(std::string_view tag, bool exe) {
   const std::string base = "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + std::string(tag) + "/";
-  if (exe) return base + "DesktopSnow.exe";
   std::string ver(tag);
   if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
+  if (exe) return base + "DesktopSnow-" + ver + "-win64.exe";
   return base + "DesktopSnow-" + ver + "-win64.zip";
 }
 

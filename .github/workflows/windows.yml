@@ -211,7 +211,9 @@ jobs:
           $want = (Get-FileHash $new -Algorithm SHA256).Hash
           # -Wait would follow the whole process tree, and the restarted app lives
           # on: wait only for the swapper itself.
-          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--apply-update', "`"$new`"", '--instance','uptest','--no-persist' -PassThru
+          # Launch as the main instance: the successor must take the single
+          # instance mutex over from the dying process, not bow out.
+          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--apply-update', "`"$new`"", '--no-persist' -PassThru
           if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; "::error::the swap did not finish"; exit 1 }
           "apply exit: $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { "::error::the native swap failed (exit $($p.ExitCode))"; exit 1 }

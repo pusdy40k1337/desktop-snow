@@ -1785,16 +1785,50 @@ int App::Run(const LaunchOptions& opts) {
   Log("Desktop Snow %s starting (instance %s, Windows build %lu, harness %d)", SNOW_BUILD_ID,
       Narrow(opts_.instance).c_str(), OsBuild(), opts_.harness);
 
-  // Single instance per instance name.
+  // Single instance per instance name. An updater-started successor must take
+  // over: the previous process still holds the mutex while it shuts down, so
+  // when the update signal is present, wait a couple of seconds for it.
   std::wstring mutexName = L"Local\\DesktopSnow." + opts_.instance;
   HANDLE mutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
   std::wstring ctlClass = L"DesktopSnowControl." + opts_.instance;
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    HWND other = FindWindowW(ctlClass.c_str(), nullptr);
-    if (other) PostMessageW(other, WM_APP_SECOND_INSTANCE, 0, 0);
-    Log("another instance is running; exiting");
-    if (mutex) CloseHandle(mutex);
-    return 0;
+    const HANDLE takeover = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\DesktopSnow.Updating");
+    bool acquired = false;
+    if (takeover) {
+      Log("update handover: waiting for the previous instance to release the mutex");
+      for (int attempt = 0; attempt < 30; ++attempt) {
+        if (mutex) CloseHandle(mutex);
+        Sleep(100);
+        mutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
+        if (GetLastError() != ERROR_ALREADY_EXISTS) {
+          acquired = true;
+          break;
+        }
+      }
+      Log(acquired ? "update handover: the new instance is taking over" : "update handover: the mutex stayed busy");
+      CloseHandle(takeover);
+    }
+    if (!acquired) {
+      HWND other = FindWindowW(ctlClass.c_str(), nullptr);
+      if (other) PostMessageW(other, WM_APP_SECOND_INSTANCE, 0, 0);
+      Log("another instance is running; exiting");
+      if (mutex) CloseHandle(mutex);
+      return 0;
+    }
+  }
+
+  // --apply-update: a locally supplied package (CI update test) goes through the
+  // very same native swap the updater uses. This process owns the mutex like a
+  // normal instance, so the successor exercises the handover above.
+  if (!opts_.applyUpdate.empty()) {
+    std::string why;
+    if (!snow::win::ApplySingleExeUpdate(std::filesystem::path(opts_.applyUpdate), &why)) {
+      Log("update: apply failed: %s", why.c_str());
+      const std::wstring message = snow::win::Widen("Update failed: " + why);
+      MessageBoxW(nullptr, message.c_str(), L"Desktop Snow", MB_ICONERROR);
+      return 2;
+    }
+    ExitProcess(0);
   }
 
   HINSTANCE hinst = GetModuleHandleW(nullptr);

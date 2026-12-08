@@ -212,7 +212,13 @@ constexpr char installPortable[] = R"PS(
 $ErrorActionPreference='Stop'; $changed=@(); $stopped=$false;
 $logDir=$env:DSNOW_LOG_DIR;
 if ($logDir) {[void][IO.Directory]::CreateDirectory($logDir); $log=Join-Path $logDir 'updater.log'} else {$log=$null};
-function Step([string]$m) { if ($log) {Add-Content -LiteralPath $log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')+' '+$m)} };
+function Step([string]$m) {
+  $line=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss')+' '+$m;
+  if ($log) {Add-Content -LiteralPath $log -Value $line};
+  try { $tmpLog=Join-Path (Join-Path $env:TEMP 'DesktopSnowUpdate') 'update.log';
+        [void][IO.Directory]::CreateDirectory((Split-Path $tmpLog));
+        Add-Content -LiteralPath $tmpLog -Value $line } catch {};
+};
 try {
   Step 'portable: reading the update plan';
   $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
@@ -230,12 +236,21 @@ try {
       $src=Join-Path $PWD ('new\'+$name);
       if (![IO.File]::Exists($src)) {continue} ;
       $target=Join-Path $c.dest $name;
-      [IO.File]::Copy($src,$target,$true);
+      $done=$false;
+      for ($try=1; $try -le 20 -and !$done; ++$try) {
+        try { [IO.File]::Copy($src,$target,$true); $done=$true }
+        catch { Step ('portable: copy retry '+$try+' for '+$name+' ('+$_.Exception.Message+')'); Start-Sleep -Milliseconds 250 }
+      };
+      if (!$done) {throw ('Cannot write '+$name)};
       Step ('portable: wrote '+$target);
       $changed+=$name
     };
     if (![IO.File]::Exists($dst)) {throw 'Missing application'} ;
-    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'}
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($dst).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
+    $wantVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'new\DesktopSnow.exe')).FileVersion;
+    $haveVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo($dst).FileVersion;
+    if ($wantVersion -ne $haveVersion) {throw ('The exe was not replaced: '+$haveVersion+' instead of '+$wantVersion)} ;
+    Step ('portable: the exe is now '+$haveVersion)
   } catch {
     Step ('portable: failed ('+$_.Exception.Message+'), restoring the previous exe');
     if ([IO.File]::Exists($dst)) {[IO.File]::Delete($dst)} ;
@@ -409,7 +424,12 @@ bool ApplySingleExeUpdate(const std::filesystem::path& staged, std::string* why)
     MoveFileExW(old.c_str(), exe.c_str(), MOVEFILE_REPLACE_EXISTING);  // rollback
     return fail(L"cannot move the new exe into place (error " + std::to_wstring(error) + L")");
   }
-  // 4. Start the new version detached, from its own folder, and leave.
+  // 4. The new instance checks the single-instance mutex: tell it this is a
+  // takeover (not a second launch), so it waits for this process to finish
+  // instead of signalling us and exiting.
+  HANDLE updating = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DesktopSnow.Updating");
+  if (updating) SetEvent(updating);
+  // Start the new version detached, from its own folder, and leave.
   std::wstring cmd = L"\"" + exe.wstring() + L"\"";
   STARTUPINFOW si{};
   si.cb = sizeof(si);
@@ -472,16 +492,26 @@ std::filesystem::path StageRelease(const Release& release) {
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
     if (singleFile) {
       // The standalone exe: verify the digest natively and swap in-process. No
-      // PowerShell, no console window, no helper process.
+      // PowerShell, no console window, no helper process. The package is
+      // written beside the exe (DesktopSnow.exe.new) so both renames stay on
+      // one volume and can never fail with a cross-drive copy.
+      const fs::path exe(ExePath());
+      Require(!exe.empty(), UpdateErrorText(UpdateStage::Extract, "application path"));
+      const fs::path package(NewExePathW(exe.wstring()));
       const std::string bytes =
           Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024, UpdateStage::Download);
       if (!hash.empty()) {
         Require(SameHex(Sha256Hex(bytes), hash), UpdateErrorText(UpdateStage::Checksum, "sha256 mismatch"));
       }
-      const fs::path package = stage / L"package.exe";
+      std::error_code prepared;
+      DeleteFileW(package.c_str());
       Write(package, bytes, UpdateStage::Download);
       std::string why;
-      Require(ApplySingleExeUpdate(package, &why), UpdateErrorText(UpdateStage::Install, why));
+      if (!ApplySingleExeUpdate(package, &why)) {
+        std::error_code cleanup;
+        fs::remove(package, cleanup);  // never leave a .new beside the exe
+        throw std::runtime_error(UpdateErrorText(UpdateStage::Install, why));
+      }
       // The new version is running: clean the stage and leave this process.
       std::error_code ignored;
       fs::remove_all(stage, ignored);
