@@ -202,6 +202,11 @@ TEST(app_mode_and_both_assets_follow_the_shipment) {
   CHECK(DetectAppMode(false, "# Desktop Snow\nSnow on your desktop.") == AppMode::Portable);
   CHECK(DetectAppMode(false, "") == AppMode::Standalone);
   CHECK(DetectAppMode(false, "some other readme") == AppMode::Standalone);
+  // Packaging scripts mark a portable copy; an installed build (unins000.exe)
+  // is never portable, whatever lies beside it.
+  CHECK(DetectAppMode(false, "", false, true) == AppMode::Portable);
+  CHECK(DetectAppMode(true, "Desktop Snow", true, true) == AppMode::Standalone);
+  CHECK(DetectAppMode(false, "", true, false) == AppMode::Standalone);
   // Both asset URLs follow the release naming convention.
   CHECK(AssetUrlForTag("v1.2.45-pre", true) ==
         "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/"
@@ -245,15 +250,20 @@ TEST(update_digest_is_verified_by_the_core_sha256) {
 }
 
 TEST(update_asset_follows_the_mode_and_staging_names_are_stable) {
-  // A standalone exe always prefers the single-file asset; the archive is only
-  // the fallback when the release has no exe at all.
-  CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, true) == UpdateAsset::Exe);
-  CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, false) == UpdateAsset::Exe);
-  CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true) == UpdateAsset::Zip);
-  // A portable folder needs the archive; an exe-only release replaces the exe.
-  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true) == UpdateAsset::Zip);
-  CHECK(PickUpdateAssetByMode(AppMode::Portable, false, true) == UpdateAsset::Zip);
-  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false) == UpdateAsset::Exe);
+  // A standalone install takes the Setup installer when the release has one:
+  // CloseApplications/RestartApplications deal with the running copy.
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, true, true) == UpdateAsset::Setup);
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, false, false) == UpdateAsset::Setup);
+  // Without a setup the single-file exe wins; the archive is the last resort.
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true, true) == UpdateAsset::Exe);
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true, false) == UpdateAsset::Exe);
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, false, true) == UpdateAsset::Zip);
+  // A portable folder needs the archive; without one it falls back to the exe,
+  // then to the installer.
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true, true) == UpdateAsset::Zip);
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false, true) == UpdateAsset::Zip);
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true, false) == UpdateAsset::Exe);
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false, false) == UpdateAsset::Setup);
   // The package is staged beside the exe (same volume) and the previous image
   // is renamed to .old; both names are fixed and tested.
   CHECK(NewExePathW(L"C:\\Apps\\DesktopSnow.exe") == L"C:\\Apps\\DesktopSnow.exe.new");
@@ -276,4 +286,40 @@ TEST(update_asset_follows_the_mode_and_staging_names_are_stable) {
   CHECK(r.has_value());
   CHECK(r->HasExe() && r->url.ends_with("/DesktopSnow-1.2.47-pre-win64.exe"));
   CHECK(r->HasZip() && r->zipUrl.ends_with("/DesktopSnow-1.2.47-pre-win64.zip"));
+}
+
+TEST(update_prefers_the_setup_installer_asset) {
+  // The setup installer is the primary distribution: a release carrying it is
+  // picked with HasSetup(), the versioned name resolved from the tag.
+  const char* json = R"json([
+    {"tag_name":"v1.2.49-pre","draft":false,"published_at":"2026-12-08T20:00:00Z",
+     "assets":[
+       {"name":"DesktopSnow-Setup-1.2.49-pre.exe",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.49-pre/DesktopSnow-Setup-1.2.49-pre.exe",
+        "digest":"sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+       {"name":"DesktopSnow-1.2.49-pre-win64.zip",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.49-pre/DesktopSnow-1.2.49-pre-win64.zip",
+        "digest":"sha256:2222222222222222222222222222222222222222222222222222222222222222"}
+     ]}
+  ])json";
+  const auto r = LatestPackage(json);
+  CHECK(r.has_value());
+  CHECK(r->HasSetup());
+  CHECK(r->url.ends_with("/DesktopSnow-Setup-1.2.49-pre.exe"));
+  CHECK(r->digest == "sha256:1111111111111111111111111111111111111111111111111111111111111111");
+  CHECK(r->HasZip() && r->zipUrl.ends_with("/DesktopSnow-1.2.49-pre-win64.zip"));
+  CHECK(!r->HasExe());
+  CHECK(SetupUrlForTag("v1.2.49-pre") ==
+        "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.49-pre/"
+        "DesktopSnow-Setup-1.2.49-pre.exe");
+  // A plain exe-only release still updates: setup falls back to the exe asset.
+  const char* exeOnly = R"json([
+    {"tag_name":"v1.2.50-pre","draft":false,"published_at":"2026-12-09T09:00:00Z",
+     "assets":[
+       {"name":"DesktopSnow.exe",
+        "browser_download_url":"https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.50-pre/DesktopSnow.exe","digest":""}
+     ]}
+  ])json";
+  const auto e = LatestPackage(exeOnly);
+  CHECK(e.has_value() && !e->HasSetup() && e->HasExe());
 }

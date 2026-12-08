@@ -159,9 +159,13 @@ AppMode LaunchMode() {
     // The archive ships an empty marker file; older portable builds only had a
     // README that names the app, which counts as portable too.
     const bool marker = FilePresent(dir + L"\\desktop-snow.portable");
+    // unins000.exe proves an Inno Setup install: such a build updates through
+    // the installer and must never be treated as portable.
+    const bool uninstaller = FilePresent(dir + L"\\unins000.exe");
+    const bool scripts = FilePresent(dir + L"\\START.cmd") || FilePresent(dir + L"\\TEST.cmd");
     std::string readme = ReadHead(dir + L"\\README.md", 4096);
     if (readme.empty()) readme = ReadHead(dir + L"\\README.txt", 4096);
-    return DetectAppMode(marker, readme);
+    return DetectAppMode(marker, readme, uninstaller, scripts);
   }();
   return mode;
 }

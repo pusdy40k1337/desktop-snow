@@ -124,6 +124,60 @@ jobs:
             exit 1
           }
 
+      - name: Build the Inno Setup installer
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(DesktopSnow VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          $appVersion = "$ver-pre"
+          "installer version: $appVersion"
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { foreach ($p in 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') { if (Test-Path $p) { $iscc = $p; break } } }
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { "::error::ISCC.exe not found"; exit 1 }
+          "using $iscc"
+          & $iscc "/DAppVersion=$appVersion" installer\DesktopSnow.iss
+          if ($LASTEXITCODE -ne 0) { "::error::Inno Setup failed"; exit 1 }
+          Get-ChildItem dist\installer | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+          $setup = "dist\installer\DesktopSnow-Setup-$appVersion.exe"
+          if (-not (Test-Path $setup)) { "::error::$setup missing"; exit 1 }
+          "SETUP=$setup" >> $env:GITHUB_ENV
+          "APPVERSION=$appVersion" >> $env:GITHUB_ENV
+
+      - name: Silent install, then a silent update over the running app
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:GITHUB_WORKSPACE $env:SETUP
+          $dir = Join-Path $env:RUNNER_TEMP 'Setup Тест'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"" -PassThru
+          if (-not $p.WaitForExit(240000)) { Stop-Process -Id $p.Id -Force; "::error::silent install timed out"; exit 1 }
+          "install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { "::error::silent install failed"; exit 1 }
+          foreach ($f in 'DesktopSnow.exe', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { "::error::$f missing after install"; exit 1 }
+          }
+          "installed: DesktopSnow.exe + unins000.exe"
+          $exe = Join-Path $dir 'DesktopSnow.exe'
+          $run = Start-Process $exe -ArgumentList '--no-persist' -PassThru
+          Start-Sleep 8
+          $run.Refresh()
+          if ($run.HasExited) { "::error::the installed exe exited on its own"; exit 1 }
+          # The app signals this itself before launching an update; the new
+          # instance must take the mutex over instead of bowing out.
+          $ev = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, 'Local\DesktopSnow.Updating')
+          $ev.Set()
+          $p2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS',"/DIR=`"$dir`"" -PassThru
+          if (-not $p2.WaitForExit(240000)) { Stop-Process -Id $p2.Id -Force; "::error::silent update timed out"; exit 1 }
+          "update exit: $($p2.ExitCode)"
+          if ($p2.ExitCode -ne 0) { "::error::silent update failed"; exit 1 }
+          Start-Sleep 8
+          $alive = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+          "running after update: $($alive.Count)"
+          if ($alive.Count -lt 1) { "::error::the installer did not restart the app"; exit 1 }
+          $alive | Stop-Process -Force
+          if (-not (Test-Path (Join-Path $dir 'unins000.exe'))) { "::error::the uninstaller vanished after the update"; exit 1 }
+          "OK: the installer installs silently, updates over the running app and restarts it."
+
       - name: Standalone exe runs from an empty folder (nothing beside it)
         # Nobody will unzip an archive: the single DesktopSnow.exe must work alone
         # and keep every file it writes in %APPDATA% / %LOCALAPPDATA%.
@@ -193,6 +247,13 @@ jobs:
         with:
           name: DesktopSnow-portable-${{ steps.build.outputs.short }}
           path: package-portable/
+          if-no-files-found: error
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-setup-${{ steps.build.outputs.short }}
+          path: dist/installer/DesktopSnow-Setup-*.exe
           if-no-files-found: error
 
       - name: Real single-file update in a Cyrillic folder (versioned file name, native swap)

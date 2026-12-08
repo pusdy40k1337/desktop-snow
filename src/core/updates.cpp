@@ -121,13 +121,17 @@ std::optional<Release> LatestPackage(std::string_view text) {
     // Both assets travel together: a lone exe updates standalone installs, the
     // archive serves portable ones (and older releases without an exe).
     std::string exeUrl, exeDigest, versionedExeUrl, versionedExeDigest, zipUrl, zipDigest;
+    std::string setupUrl, setupDigest;
     for (const auto& asset : item["assets"].elements()) {
       const auto name = asset["name"].asString(), url = asset["browser_download_url"].asString();
       if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos ||
           url != prefix + name) continue;
       auto digest = asset["digest"].asString();
       if (digest.empty()) digest = BodyDigest(item["body"].asString());
-      if (name == "DesktopSnow.exe") {
+      if (name.starts_with("DesktopSnow-Setup-") && name.ends_with(".exe")) {
+        setupUrl = url;
+        setupDigest = digest;
+      } else if (name == "DesktopSnow.exe") {
         exeUrl = url;
         exeDigest = digest;
       } else if (name.starts_with("DesktopSnow-") && name.ends_with(".exe")) {
@@ -144,9 +148,21 @@ std::optional<Release> LatestPackage(std::string_view text) {
       exeUrl = versionedExeUrl;
       exeDigest = versionedExeDigest;
     }
-    if (exeUrl.empty() && zipUrl.empty()) return;
-    Release candidate{tag, exeUrl.empty() ? zipUrl : exeUrl, exeUrl.empty() ? zipDigest : exeDigest, published,
-                      !exeUrl.empty(), zipUrl, zipDigest};
+    if (setupUrl.empty() && exeUrl.empty() && zipUrl.empty()) return;
+    const std::string preferredUrl = !setupUrl.empty() ? setupUrl : (exeUrl.empty() ? zipUrl : exeUrl);
+    const std::string preferredDigest = !setupUrl.empty() ? setupDigest : (exeUrl.empty() ? zipDigest : exeDigest);
+    Release candidate;
+    candidate.tag = tag;
+    candidate.url = preferredUrl;
+    candidate.digest = preferredDigest;
+    candidate.published = published;
+    candidate.exe = setupUrl.empty() && !exeUrl.empty();
+    candidate.setupUrl = setupUrl;
+    candidate.setupDigest = setupDigest;
+    candidate.exeUrl = exeUrl;
+    candidate.exeDigest = exeDigest;
+    candidate.zipUrl = zipUrl;
+    candidate.zipDigest = zipDigest;
     best = candidate;
   };
   if (root.isArray()) {
@@ -199,10 +215,15 @@ bool ParseAtomLatest(std::string_view xml, AtomRelease* out) {
   return true;
 }
 
-AppMode DetectAppMode(bool markerPresent, std::string_view readmeText) {
+AppMode DetectAppMode(bool markerPresent, std::string_view readmeText, bool uninstallerPresent,
+                      bool portableScripts) {
+  // The uninstaller proves a real install; an archive would fight it.
+  if (uninstallerPresent) return AppMode::Standalone;
   if (markerPresent) return AppMode::Portable;
-  // Older portable builds had no marker: their README still names the app.
+  // Older portable builds had no marker: their README still names the app, and
+  // the packaging scripts (START.cmd / TEST.cmd) only ship inside the archive.
   if (readmeText.find("Desktop Snow") != std::string_view::npos) return AppMode::Portable;
+  if (portableScripts) return AppMode::Portable;
   return AppMode::Standalone;
 }
 
@@ -211,9 +232,20 @@ std::wstring StaleOldPathW(std::wstring_view exe, bool oldExists) {
   return std::wstring(exe) + L".old";
 }
 
-UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasExe, bool hasZip) {
-  if (mode == AppMode::Standalone) return hasExe || !hasZip ? UpdateAsset::Exe : UpdateAsset::Zip;
-  return hasZip || !hasExe ? UpdateAsset::Zip : UpdateAsset::Exe;
+UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasSetup, bool hasExe, bool hasZip) {
+  if (mode == AppMode::Standalone) {
+    if (hasSetup) return UpdateAsset::Setup;
+    return hasExe || !hasZip ? UpdateAsset::Exe : UpdateAsset::Zip;
+  }
+  if (hasZip) return UpdateAsset::Zip;
+  return hasExe || !hasSetup ? UpdateAsset::Exe : UpdateAsset::Setup;
+}
+
+std::string SetupUrlForTag(std::string_view tag) {
+  std::string ver(tag);
+  if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
+  return "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + std::string(tag) +
+         "/DesktopSnow-Setup-" + ver + ".exe";
 }
 
 std::wstring NewExePathW(std::wstring_view exe) {

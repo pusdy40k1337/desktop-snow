@@ -342,7 +342,11 @@ Release CheckFeed() {
   Release r;
   r.tag = atom.tag;
   r.published = atom.published;
-  r.url = AssetUrlForTag(atom.tag);
+  // The feed names no assets: the archive URL is the convention, and the bare
+  // exe can always be taken out of it. The setup installer is unknown offline,
+  // so it is not promised here.
+  r.zipUrl = AssetUrlForTag(atom.tag, false);
+  r.url = r.zipUrl;
   // The feed carries no digest: the checksum step is skipped, extraction and the
   // file whitelist still guard the install.
   return r;
@@ -372,6 +376,31 @@ Release CheckReleases() {
   if (best.has_value()) return *best;
   // No usable asset through the API: the feed names the newest tag regardless.
   return CheckFeed();
+}
+
+// Tells a successor instance that this is an update handover, not a second
+// launch: it waits for the dying process instead of bowing out to the mutex.
+void SignalUpdateTakeover() {
+  static HANDLE updating = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DesktopSnow.Updating");
+  if (updating) SetEvent(updating);
+}
+
+// Starts a detached, hidden child from its own folder; the caller exits.
+void RunDetached(const fs::path& exe, const std::wstring& args, UpdateStage stage) {
+  std::wstring cmd = L"\"" + exe.wstring() + L"\"";
+  if (!args.empty()) cmd += L" " + args;
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  PROCESS_INFORMATION pi{};
+  const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
+                                      DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, nullptr,
+                                      exe.parent_path().c_str(), &si, &pi);
+  Require(started != FALSE, UpdateErrorText(stage, "cannot start the updater (error " +
+                                                       std::to_string(GetLastError()) + ")"));
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
 }
 
 // True when the file's version resource says it is Desktop Snow (the same
@@ -427,8 +456,7 @@ bool ApplySingleExeUpdate(const std::filesystem::path& staged, std::string* why)
   // 4. The new instance checks the single-instance mutex: tell it this is a
   // takeover (not a second launch), so it waits for this process to finish
   // instead of signalling us and exiting.
-  HANDLE updating = CreateEventW(nullptr, TRUE, FALSE, L"Local\\DesktopSnow.Updating");
-  if (updating) SetEvent(updating);
+  SignalUpdateTakeover();
   // Start the new version detached, from its own folder, and leave.
   std::wstring cmd = L"\"" + exe.wstring() + L"\"";
   STARTUPINFOW si{};
@@ -454,12 +482,25 @@ bool ApplySingleExeUpdate(const std::filesystem::path& staged, std::string* why)
 std::filesystem::path StageRelease(const Release& release) {
   constexpr std::string_view prefix = "https://github.com";
   const AppMode mode = LaunchMode();
-  // A lone exe updates through the single-file asset when the release has one;
-  // the archive is used for portable installs and as the fallback, since the
-  // exe can always be taken out of it.
-  const bool singleFile = release.HasExe() && (mode == AppMode::Standalone || !release.HasZip());
-  const std::string& assetUrl = singleFile ? release.url : (release.HasZip() ? release.zipUrl : release.url);
-  const std::string& digest = singleFile ? release.digest : (release.HasZip() ? release.zipDigest : release.digest);
+  // Standalone and installed builds update through the Setup installer (it
+  // closes the running copy via Restart Manager and restarts it); portable
+  // folders take the archive. The single-file exe is the middle fallback.
+  const UpdateAsset asset = PickUpdateAssetByMode(mode, release.HasSetup(), release.HasExe(), release.HasZip());
+  std::string assetUrl, digest;
+  switch (asset) {
+    case UpdateAsset::Setup:
+      assetUrl = release.setupUrl;
+      digest = release.setupDigest;
+      break;
+    case UpdateAsset::Exe:
+      assetUrl = release.exeUrl;
+      digest = release.exeDigest;
+      break;
+    case UpdateAsset::Zip:
+      assetUrl = release.zipUrl;
+      digest = release.zipDigest;
+      break;
+  }
   Require(assetUrl.starts_with("https://github.com/pusdy40k1337/desktop-snow/releases/download/"),
           UpdateErrorText(UpdateStage::Download, "asset origin"));
   std::string hash;
@@ -490,11 +531,29 @@ std::filesystem::path StageRelease(const Release& release) {
     for (auto file : {"DesktopSnow.exe", "README.md", "desktop-snow.portable"}) files.push(file);
     data.set("files", files);
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
-    if (singleFile) {
+    if (asset == UpdateAsset::Setup) {
+      // The installer is the standard Windows upgrade path: no self-replacing
+      // exe, no antivirus memory-map fights. Download, verify its SHA-256, hand
+      // the instance over and let Inno close/restart the app.
+      Require(!assetUrl.empty(), UpdateErrorText(UpdateStage::Download, "no setup asset"));
+      const std::string bytes =
+          Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024, UpdateStage::Download);
+      if (!hash.empty()) {
+        Require(SameHex(Sha256Hex(bytes), hash), UpdateErrorText(UpdateStage::Checksum, "sha256 mismatch"));
+      }
+      const fs::path setup = stage.parent_path() / L"DesktopSnow-Setup.exe";
+      Write(setup, bytes, UpdateStage::Download);
+      SignalUpdateTakeover();
+      RunDetached(setup, L"/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART",
+                  UpdateStage::Install);
+      ExitProcess(0);
+    }
+    if (asset == UpdateAsset::Exe) {
       // The standalone exe: verify the digest natively and swap in-process. No
       // PowerShell, no console window, no helper process. The package is
       // written beside the exe (DesktopSnow.exe.new) so both renames stay on
       // one volume and can never fail with a cross-drive copy.
+      Require(!assetUrl.empty(), UpdateErrorText(UpdateStage::Download, "no exe asset"));
       const fs::path exe(ExePath());
       Require(!exe.empty(), UpdateErrorText(UpdateStage::Extract, "application path"));
       const fs::path package(NewExePathW(exe.wstring()));
