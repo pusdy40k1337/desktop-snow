@@ -532,11 +532,6 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     p.ring(0.f, cy, rr, outline, 1.1f * px);
   };
   ball(cbY, rb, sB);
-  if (sB > 0.01f) {  // the snow mound stays level while the snowman leans
-    TransformScope ms(dc_);
-    ms.set(Xf(1.f, 1.f, -wob, 0.f, 0.f));
-    shadedEllipse(GradKind::Snow, Hex(0xF4F8FF), 0.f, -0.03f, 0.255f * sB, 0.032f * sB, -0.05f, -0.01f);
-  }
   ball(cmY, rm, sM);
   ball(chY, rh, sH);
   if (acc <= 0.001f) return;
@@ -705,13 +700,6 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
       p.ring(0.f, yy[i], rr[i], Fade(Hex(0x8CD9FF), 0.26f), 6.f * px);
       p.ring(0.f, yy[i], rr[i], Fade(Hex(0x8CD9FF), 0.85f), 2.f * px);
     }
-  }
-  // Snow mound under the bottom ball, matching its size.
-  {
-    TransformScope ms(dc_);
-    ms.set(Xf(1.f, 1.f, -wob, 0.f, 0.f));
-    shadedEllipse(GradKind::Snow, Hex(0xF4F8FF), 0.f, -0.03f * (pr.rb / 0.20f), 0.255f * (pr.rb / 0.20f),
-                  0.032f * (pr.rb / 0.20f), -0.05f, -0.01f);
   }
   ball(pr.cbY, pr.rb * ballScale[0]);
   if (pr.layers == 3) ball(pr.cmY, pr.rm * ballScale[1]);

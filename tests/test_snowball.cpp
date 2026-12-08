@@ -573,3 +573,33 @@ TEST(snowman_scatters_into_three_rolled_balls) {
   CHECK_NEAR(t.radius[0], 0.2f * 92.f, 1e-3f);
   CHECK_NEAR(t.radius[2], 0.12f * 92.f, 1e-3f);
 }
+
+TEST(snowman_lean_is_isolated_per_instance) {
+  SnowmanLean clicked, neighbour;
+  clicked.kick(2.5f);  // a click gives the spring velocity, not an instant angle
+  CHECK(clicked.angle == 0.f);
+  for (int i = 0; i < 30; ++i) {
+    clicked.step(1.f / 120.f);
+    neighbour.step(1.f / 120.f);
+  }
+  CHECK(std::fabs(clicked.angle) > 0.01f);
+  CHECK(neighbour.angle == 0.f && neighbour.vel == 0.f);  // the neighbour never moves
+  // The rock overshoots once and settles back upright.
+  float peak = 0.f;
+  for (int i = 0; i < 600; ++i) {
+    clicked.step(1.f / 120.f);
+    peak = std::max(peak, std::fabs(clicked.angle));
+  }
+  CHECK(peak > 0.03f && peak <= kSnowmanLeanLimit + 1e-4f);
+  CHECK(std::fabs(clicked.angle) < 0.005f && std::fabs(clicked.vel) < 0.01f);
+  // Even a violent landing is clamped - the snowman rocks, never falls flat -
+  // and a third instance stays perfectly still the whole time.
+  SnowmanLean violent, still;
+  violent.kick(400.f);
+  for (int i = 0; i < 240; ++i) {
+    violent.step(1.f / 120.f);
+    still.step(1.f / 120.f);
+  }
+  CHECK(std::fabs(violent.angle) <= kSnowmanLeanLimit + 1e-4f);
+  CHECK(still.angle == 0.f && still.vel == 0.f);
+}

@@ -264,6 +264,13 @@ SnowmanDress SnowmanDressAt(float seconds) {
   return d;
 }
 
+void SnowmanLean::step(float dt) {
+  if (dt <= 0.f) return;
+  constexpr float k = 60.f, c = 7.f;  // damped spring, same feel as the drift wobble
+  vel += (-k * angle - c * vel) * dt;
+  angle = clampf(angle + vel * dt, -kSnowmanLeanLimit, kSnowmanLeanLimit);
+}
+
 void SnowmanCarry::grab(Vec2 base, Vec2 pointer) {
   held = true;
   flying = false;

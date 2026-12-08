@@ -156,6 +156,7 @@ struct SnowmanRt {
   uint64_t anchorHwnd = ~0ull;  // anchor the binding was made for (user re-anchoring resets it)
   bool anchorTaskbar = false;
   SnowmanCarry carry;                 // held in the hand / flying through the air
+  SnowmanLean lean;                   // per-snowman rock: clicks and landings tilt only this one
   bool settleHold = false;            // keep drawing at the landed spot until decor syncs
   double settleAt = 0;                // when the settle hold started
   float settleRel = 0.5f;             // relX we asked the app to save
@@ -1303,6 +1304,10 @@ void Engine::Impl::UpdateDecor(double now) {
   snowmenDraw.clear();
   layoutLocal.clear();
   if (opts.harness) return;
+  // Every snowman rocks on its own spring: a click or a landing on one of them
+  // never tilts the others.
+  const float decorDt = static_cast<float>(std::min(0.1, now - prevSimTime));
+  for (auto& entry : smRt) entry.second.lean.step(decorDt);
   auto monitorFor = [&](const std::string& id) -> const MonitorInfo* {
     for (const auto& m : monitors)
       if (m.id == id) return &m;
@@ -1374,6 +1379,7 @@ void Engine::Impl::UpdateDecor(double now) {
       dr.local = rt.carry.pos;
       dr.height = h;
       dr.build = 1.f;
+      dr.wobble = rt.lean.angle;
       dr.dress = rt.buildStart > 0 ? static_cast<float>(now - rt.buildStart) : 99.f;
       dr.carried = true;
       snowmenDraw.push_back(dr);
@@ -1531,7 +1537,7 @@ void Engine::Impl::UpdateDecor(double now) {
         dr.local = rt.carry.pos;
       }
     }
-    if (const Surface* s = world.surface(dr.surfaceId)) dr.wobble = s->wobble;
+    dr.wobble = rt.lean.angle;  // per-snowman spring, never the shared drift wobble
     dr.lift = lift;
     snowmenDraw.push_back(dr);
     SnowmanBox b = SnowmanBounds(dr.base, h);
@@ -2048,6 +2054,7 @@ bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   for (const auto& dr : snowmenDraw) {
     if (!dr.sm || dr.sm->id != id) continue;
     rt.carry.grab(dr.base, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
+    rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
     rt.hopStart = -100;
     rt.settleHold = false;
     sculpting = true;
@@ -2164,7 +2171,7 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
   const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
   if (const Surface* s = world.surface(edge.id))
     world.pressPile(edge.id, x - static_cast<float>(s->rect.left), std::max(4.f, sizes.radius[0]));
-  world.kick(edge.id, std::min(140.f, impactSpeed * 0.12f));
+  rt.lean.kick(std::min(3.5f, impactSpeed * 0.008f));  // only the landed snowman rocks
 }
 
 void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const WindowInput& edge, float height,
@@ -2202,7 +2209,6 @@ void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const Win
     tower.ensure(b.id, b.localX, b.radius);
   }
   world.puff(base, 26, ScaleAtPoint(static_cast<int>(base.x), static_cast<int>(base.y) - 1));
-  world.kick(edge.id, std::min(220.f, impactSpeed * 0.2f));
   SnowmanUpdate up;
   up.id = id;
   up.removed = true;

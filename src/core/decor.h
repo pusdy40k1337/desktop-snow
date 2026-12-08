@@ -139,6 +139,16 @@ struct SnowmanCarry {
 inline constexpr float kSnowmanShatterSpeed = 980.f;  // px/s at the landing
 inline bool SnowmanShatters(float impactSpeed) { return impactSpeed >= kSnowmanShatterSpeed; }
 
+// Per-snowman lean spring: a click or a landing rocks only that instance, the
+// drift's shared wobble never moves its neighbours.
+struct SnowmanLean {
+  float angle = 0.f;  // radians, + leans right
+  float vel = 0.f;
+  void kick(float impulse) { vel += impulse; }
+  void step(float dt);  // damped spring, clamped to kSnowmanLeanLimit
+};
+inline constexpr float kSnowmanLeanLimit = 0.6f;
+
 // The real ball radii (px) a snowman scatters into, bottom first.
 struct SnowmanBalls {
   int count = 3;
