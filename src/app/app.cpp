@@ -215,20 +215,19 @@ std::string DescribeWindow(HWND h, const RECT* frame = nullptr) {
 }
 
 // Top-level windows that could be a fullscreen app or a maximised window, in
-// z-order (topmost first); `hwnds` gets the matching handles. Our own windows
-// are skipped except `ownAllowed` (the settings window: while it is on top
-// the user wants to see the snow they are adjusting).
-std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAllowed) {
+// z-order (topmost first); hwnds gets the matching handles. Skip our process.
+std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds) {
   struct Ctx {
     std::vector<FsWindow> out;
     std::vector<HWND>* hwnds;
     HWND fgRoot;
-    HWND ownAllowed;
+    DWORD fgPid;
     DWORD ownPid;
-  } ctx{{}, &hwnds, nullptr, ownAllowed, GetCurrentProcessId()};
+  } ctx{{}, &hwnds, nullptr, 0, GetCurrentProcessId()};
   hwnds.clear();
   HWND fg = GetForegroundWindow();
   ctx.fgRoot = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+  if (fg) GetWindowThreadProcessId(fg, &ctx.fgPid);
   EnumWindows(
       [](HWND h, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(lp);
@@ -239,27 +238,34 @@ std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAll
         DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid);
         w.cloaked = IsCloaked(h);
-        if ((pid == c->ownPid && h != c->ownAllowed) || w.cloaked) return TRUE;
+        if (pid == c->ownPid || w.cloaked) return TRUE;
         LONG style = GetWindowLongW(h, GWL_STYLE), ex = GetWindowLongW(h, GWL_EXSTYLE);
         if (style & WS_CHILD) return TRUE;
-        if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) return TRUE;  // click-through overlays (GPU overlays...)
-        if (ex & WS_EX_LAYERED) {
+        w.foreground = h == c->fgRoot;
+        w.foregroundProcess = pid != 0 && pid == c->fgPid;
+        w.layered = (ex & WS_EX_LAYERED) != 0;
+        w.clickThrough = (ex & WS_EX_TRANSPARENT) != 0;
+        if (w.layered) {
           BYTE alpha = 255;
           DWORD flags = 0;
           if (GetLayeredWindowAttributes(h, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return TRUE;
         }
         std::string cls = WindowClass(h);
         w.captioned = (style & WS_CAPTION) == WS_CAPTION;
-        w.foreground = h == c->fgRoot;
+        w.borderlessTool = (ex & WS_EX_TOOLWINDOW) != 0 && !w.captioned;
         // Resolve process names for the foreground or borderless windows,
         // including a possible capture overlay still present behind the editor.
         w.screenCapture = (w.foreground || !w.captioned) && IsScreenCaptureWindow(ProcessName(pid), w.captioned);
         if (!w.screenCapture &&
             (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsShellPopupClass(cls))) return TRUE;
-        // Shell thumbnails / tool popups must not influence the pause decision.
-        if (!w.screenCapture && (ex & WS_EX_TOOLWINDOW) && !w.captioned) return TRUE;
         RECT r;
-        if (!GetFrameBounds(h, r)) return TRUE;
+        // Borderless layered viewers draw to their window bounds; a DWM
+        // visible-frame inset can hide the strip that covers the taskbar.
+        if (w.layered && !w.captioned) {
+          if (!GetWindowRect(h, &r)) return TRUE;
+        } else if (!GetFrameBounds(h, r)) {
+          return TRUE;
+        }
         w.frame = RectI(r.left, r.top, r.right, r.bottom);
         w.topmost = (ex & WS_EX_TOPMOST) != 0;
         WINDOWPLACEMENT wp{};
@@ -288,7 +294,7 @@ void App::CheckFullscreen(bool immediate) {
   for (const auto& m : mons) fm.push_back(FsMonitor{m.info.rect, m.info.work});
   ShellNotifyState shell = QueryShellState(diagShell_);
   std::vector<HWND> hwnds;
-  std::vector<FsWindow> wins = FullscreenCandidates(hwnds, settingsWnd_.Hwnd());
+  std::vector<FsWindow> wins = FullscreenCandidates(hwnds);
   PauseOptions po;
   po.fullscreen = state_.settings.pauseFullscreen;
   po.maximized = state_.settings.pauseMaximized;
@@ -395,7 +401,7 @@ std::string App::DiagnosticsReport() const {
   for (const std::string& line : DiagnosticsLines()) r += "  " + line + "\r\n";
   r += "\r\nTop-level windows in z-order (first 20 candidates):\r\n";
   std::vector<HWND> hwnds;
-  std::vector<FsWindow> wins = FullscreenCandidates(hwnds, settingsWnd_.Hwnd());
+  std::vector<FsWindow> wins = FullscreenCandidates(hwnds);
   for (size_t i = 0; i < hwnds.size() && i < 20; ++i) {
     RECT fr{wins[i].frame.left, wins[i].frame.top, wins[i].frame.right, wins[i].frame.bottom};
     r += Fmt("  %2zu %s%s\r\n", i, DescribeWindow(hwnds[i], &fr).c_str(), wins[i].foreground ? " foreground" : "");

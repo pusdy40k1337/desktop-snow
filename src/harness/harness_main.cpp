@@ -1986,6 +1986,10 @@ void RunFullscreenTest(Context& ctx, HANDLE quitEvent, HANDLE job) {
       r.after = MeasurePhase(ctx, sv, ov.process(), roi, 3.0, idx);
       Printf("  after:   {}\n", PhaseText(r.after));
 
+      // These cases check visibility, not captured pixels. The backdrop must
+      // not add its area to a test window via the collective-coverage rule.
+      wt.Invoke([&] { ShowWindow(canvas, SW_HIDE); });
+
       // Real apps differ from the borderless test window: a window maximised with
       // the normal button, a fullscreen window a pixel or two short of the monitor
       // and an always-on-top fullscreen window must all hide the snow; a window
@@ -2001,6 +2005,9 @@ void RunFullscreenTest(Context& ctx, HANDLE quitEvent, HANDLE job) {
           {"borderless fullscreen 2 px short", WS_POPUP, 0, RECT{mon.left, mon.top, mon.right - 2, mon.bottom - 2},
            false, true},
           {"always-on-top fullscreen window", WS_POPUP, WS_EX_TOPMOST, mon, false, true},
+          {"interactive layered fullscreen viewer", WS_POPUP, WS_EX_LAYERED | WS_EX_TOOLWINDOW, mon, false, true},
+          {"click-through layered fullscreen overlay", WS_POPUP, WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+           mon, false, false},
           // Collective coverage rule: a window that leaves only a thin strip of
           // desktop still hides >= 90 % of the work area, so the snow pauses...
           {"window 20 px short of the work area", WS_POPUP, 0, RECT{work.left, work.top, work.right, work.bottom - 20},
@@ -2016,6 +2023,11 @@ void RunFullscreenTest(Context& ctx, HANDLE quitEvent, HANDLE job) {
                               pc.rc.right - pc.rc.left, pc.rc.bottom - pc.rc.top, nullptr, nullptr,
                               GetModuleHandleW(nullptr), nullptr);
           if (!w) return;
+          if ((pc.ex & WS_EX_LAYERED) && !SetLayeredWindowAttributes(w, 0, 224, LWA_ALPHA)) {
+            DestroyWindow(w);
+            w = nullptr;
+            return;
+          }
           ShowWindow(w, pc.maximize ? SW_SHOWMAXIMIZED : SW_SHOW);
           SetForegroundWindow(w);  // best effort
           UpdateWindow(w);

@@ -526,6 +526,30 @@ TEST(pause_snapped_windows_covering_the_work_area) {
   CHECK(!Decide1({left, right}, off).pause);
 }
 
+TEST(fullscreen_pause_handles_foreground_layered_media_viewers) {
+  FsWindow viewer = Fw(kM1);
+  viewer.layered = true;
+  viewer.foreground = true;
+  CHECK(Decide1({viewer}).pause);
+  CHECK(Decide1({viewer}).reason == PauseReason::Fullscreen);
+  viewer.borderlessTool = true;
+  CHECK(Decide1({viewer}).reason == PauseReason::Fullscreen);
+  viewer.foreground = false;
+  viewer.foregroundProcess = true;
+  CHECK(Decide1({viewer}).pause);
+  viewer.clickThrough = true;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.clickThrough = false;
+  viewer.cloaked = true;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.cloaked = false;
+  viewer.foregroundProcess = false;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.foregroundProcess = true;
+  viewer.frame = kW1;  // a tool palette still must not count
+  CHECK(!Decide1({viewer}).pause);
+}
+
 TEST(pause_placement_reports_maximize_during_the_animation) {
   // Win32 values: SW_SHOWMAXIMIZED = 3, WPF_RESTORETOMAXIMIZED = 0x0002.
   CHECK(PlacementSaysMaximized(3, 0));

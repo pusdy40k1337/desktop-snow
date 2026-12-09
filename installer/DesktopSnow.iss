@@ -1,6 +1,6 @@
 ; Desktop Snow installer: per-user, no admin rights, updates over a running app.
 #ifndef AppVersion
-  #define AppVersion "1.2.53-pre"
+  #define AppVersion "1.2.54-pre"
 #endif
 
 [Setup]

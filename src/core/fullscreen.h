@@ -23,6 +23,10 @@ struct FsWindow {
   bool cloaked = false;
   // Capture hosts can leave a full-monitor ghost behind after losing focus.
   bool screenCapture = false;
+  bool layered = false;            // WS_EX_LAYERED, not by itself click-through
+  bool clickThrough = false;       // WS_EX_TRANSPARENT
+  bool foregroundProcess = false;  // another top-level window of the active app may own focus
+  bool borderlessTool = false;     // WS_EX_TOOLWINDOW without a caption
 };
 
 bool CanAffectFullscreenPause(const FsWindow& window);
@@ -58,8 +62,9 @@ struct PauseDecision {
 
 // `windows`: candidate top-level windows in z-order, topmost first. The caller
 // has already dropped the desktop, taskbars, shell popups (Alt+Tab, Start),
-// click-through overlays and our own windows. Hidden, minimised, cloaked and
-// inactive capture windows never influence the result. One decision per monitor.
+// and our own windows. Hidden, minimised, cloaked and click-through windows,
+// inactive capture hosts and layered windows of background apps are ignored.
+// One decision per monitor.
 //
 // Per monitor the whole z-order is inspected, not just the top window:
 //  - any window that covers the monitor -> Fullscreen (a maximised window with
