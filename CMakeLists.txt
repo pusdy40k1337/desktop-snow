@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DesktopSnow VERSION 1.2.55 LANGUAGES CXX)
+project(DesktopSnow VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,7 +60,7 @@ endif()
 if(WIN32)
   file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/app/*.cpp)
   add_executable(DesktopSnow WIN32 ${APP_SOURCES} ${CMAKE_SOURCE_DIR}/res/app.rc)
-  target_compile_definitions(DesktopSnow PRIVATE SNOW_VERSION="v${PROJECT_VERSION}-pre")
+  target_compile_definitions(DesktopSnow PRIVATE SNOW_VERSION="v${PROJECT_VERSION}")
   target_link_libraries(DesktopSnow PRIVATE snowcore winhttp
     d3d11 dxgi d2d1 dwrite dcomp dwmapi shcore wtsapi32 powrprof windowscodecs
     shell32 shlwapi ole32 oleaut32 user32 gdi32 advapi32 winmm uuid dbghelp version)

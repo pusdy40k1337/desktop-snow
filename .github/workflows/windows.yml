@@ -3,6 +3,7 @@ name: windows
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -30,6 +31,12 @@ jobs:
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "short=$short" >> $env:GITHUB_OUTPUT
           "SNOW_BUILD_ID=$short" >> $env:GITHUB_ENV
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(DesktopSnow VERSION (\d+\.\d+\.\d+)\b').Matches[0].Groups[1].Value
+          if (-not $ver) { throw "Missing Desktop Snow version in CMakeLists.txt" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "Tag $env:GITHUB_REF_NAME does not match application version $ver"
+          }
+          "APPVERSION=$ver" >> $env:GITHUB_ENV
           "Building commit $sha"
 
       - name: Build + unit tests (build.cmd)
@@ -127,8 +134,9 @@ jobs:
       - name: Build the Inno Setup installer
         shell: pwsh
         run: |
-          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(DesktopSnow VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          $appVersion = "$ver-pre"
+          $appVersion = $env:APPVERSION
+          $productVersion = (Get-Item dist\DesktopSnow.exe).VersionInfo.ProductVersion
+          if ($productVersion -ne $appVersion) { throw "Windows resource version $productVersion != $appVersion" }
           "installer version: $appVersion"
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { foreach ($p in 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') { if (Test-Path $p) { $iscc = $p; break } } }
@@ -141,7 +149,6 @@ jobs:
           $setup = "dist\installer\DesktopSnow-Setup-$appVersion.exe"
           if (-not (Test-Path $setup)) { "::error::$setup missing"; exit 1 }
           "SETUP=$setup" >> $env:GITHUB_ENV
-          "APPVERSION=$appVersion" >> $env:GITHUB_ENV
 
       - name: Silent install and update through Inno Setup
         shell: pwsh
@@ -280,7 +287,12 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'portable-copy'
           if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item package-portable\* $dir
+          $zip = "dist\DesktopSnow-$($env:APPVERSION)-win64.zip"
+          Compress-Archive -LiteralPath 'package-portable\DesktopSnow.exe','package-portable\README.md','package-portable\desktop-snow.portable' -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          foreach ($name in 'DesktopSnow.exe','README.md','desktop-snow.portable') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)) { throw "$name missing from portable ZIP" }
+          }
           Get-ChildItem $dir | Select-Object Name | Out-String | Write-Host
           $log = Join-Path $dir 'logs\portable.log'
           if (Test-Path $log) { Remove-Item $log -Force }
@@ -294,11 +306,11 @@ jobs:
           Get-Content $log -Tail 6
           "OK: portable mode keeps its settings and logs in the app folder."
 
-      - name: Upload the portable folder
+      - name: Upload the portable release ZIP
         uses: actions/upload-artifact@v4
         with:
           name: DesktopSnow-portable-${{ steps.build.outputs.short }}
-          path: package-portable/
+          path: dist/DesktopSnow-*-win64.zip
           if-no-files-found: error
 
       - name: Upload the installer

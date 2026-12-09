@@ -7,21 +7,21 @@ a window. Grow Christmas trees, build snowmen that ride on your windows, and
 get visits from Santa, a gift train and a snowman-hunting yeti.
 
 Native C++20 / Win32 / Direct3D 11 / DirectComposition / Direct2D. One
-self-contained exe, no installer, no runtime dependencies.
+self-contained exe, no runtime dependencies.
 
 ## Download
 
 [**Latest release**](../../releases/latest):
 
-- **DesktopSnow.exe** — a single self-contained exe. Download and run.
-- **DesktopSnow-portable.zip** — exe + `START.cmd` / `TEST.cmd` launchers + README.
+- **DesktopSnow-Setup-<version>.exe**: recommended for everyday use. Installs per user without administrator rights.
+- **DesktopSnow-<version>-win64.zip**: extract the entire folder and run `DesktopSnow.exe`. Keep the portable marker beside it so your settings stay in the folder.
 
 Works on Windows 10 (2004+) and Windows 11, x64.
 
 ## Install & run
 
-**No toolchain needed:** every CI run on `windows-latest` publishes a
-ready-to-run zip. Open the PR's or branch's latest *windows* run (Actions tab)
+For testing, CI also publishes a package with the Windows test harness.
+Open the PR's or branch's latest *windows* run (Actions tab)
 and download the artifact `DesktopSnow-win64-<commit>`. It contains
 `DesktopSnow.exe`, `SnowHarness.exe`, the double-click launchers `START.cmd`
 and `TEST.cmd` (wrappers around `run.cmd` and `harness.cmd`, also included) and a
@@ -29,7 +29,7 @@ and `TEST.cmd` (wrappers around `run.cmd` and `harness.cmd`, also included) and 
 (`/MT`), so they run on a clean Windows without a Visual C++ redistributable.
 CI checks the exes' imported DLLs on every run.
 
-1. Build it (below) or use the zip above.
+1. Run the installer, extract the portable ZIP, or build from source below.
 2. Run `DesktopSnow.exe`. A snowflake appears in the tray (it may be in the
    `^` overflow; drag it onto the taskbar to keep it visible).
 3. Everything is in the tray menu: on/off, intensity, effect, theme, quick
