@@ -89,8 +89,8 @@ struct SnowmanParts {
 SnowmanParts SnowmanProportions(const SnowmanDecor& sm);
 
 // Transient snowplow damage; the persisted snowman and its anchor never change.
-inline constexpr double kSnowmanRecoveryDelay = 1.5;
-inline constexpr double kSnowmanRecoveryDuration = 2.75;
+inline constexpr double kSnowmanRecoveryDelay = 1.2;
+inline constexpr double kSnowmanRecoveryDuration = 2.2;
 struct SnowmanRecovery {
   double lastContact = -1.0;
   float progress(double now) const;
@@ -100,12 +100,22 @@ struct SnowmanRecovery {
   bool hit(double now);
 };
 
+struct SnowmanAccessoryPose {
+  Vec2 pivot;            // normalized to snowman height, relative to its base
+  float angle = 0.f;     // radians relative to the worn shape
+  float scale = 1.f;     // relative to worn size
+  int palette = 0;
+};
 struct SnowmanRegrowth {
   std::array<float, 3> ballScales;
-  float accessories;  // spring scale; may overshoot 1
-  float mound;        // fades out into the growing bottom ball
+  float accessories;    // spring scale for face, arms and buttons
+  float moundHalfWidth; // normalized to snowman height
+  float moundHeight;
+  float moundGround;    // taskbar edge, above the snowman base embed
+  SnowmanAccessoryPose hat, scarf;
 };
-SnowmanRegrowth SnowmanRegrowthAt(float progress, bool reducedMotion);
+SnowmanRegrowth SnowmanRegrowthAt(const SnowmanDecor& sm, float progress, float heightPx, float dpiScale,
+                                 bool reducedMotion);
 std::array<float, 4> SnowmanClassicBuildScales(float build);
 std::array<float, 3> SnowmanRolledBallScales(float settle);
 

@@ -1739,7 +1739,7 @@ TEST(snowplow_smashes_only_taskbar_snowmen_and_they_regrow_without_losing_custom
     CHECK(p.vx > 0.f && p.vy < 0.f && p.snowMass == 0.f);
     if (p.snowChunk) ++chunks;
   }
-  CHECK(chunks == 6);
+  CHECK(chunks == 4);
 
   for (int i = 0; i < 150 && w.surface(bar.id)->snowplow.active; ++i) step();
   CHECK(!w.surface(bar.id)->snowplow.active);
@@ -1767,29 +1767,62 @@ TEST(snowplow_smashes_only_taskbar_snowmen_and_they_regrow_without_losing_custom
   CHECK(MakeSnowmanHitShape(snowmen[0], base, height, 0.f, 1.f, 99.f).contains({base.x, base.y - 20.f}));
 }
 
-TEST(snowman_regrowth_builds_three_balls_then_pops_in_the_accessories) {
-  SnowmanRecovery recovery;
-  CHECK(recovery.hit(10.0));
-  CHECK(!recovery.interactive(14.24));
-  CHECK(recovery.interactive(14.25));
-  CHECK(recovery.progress(11.5) == 0.f);
-  CHECK_NEAR(recovery.progress(12.875), 0.5f, 0.0001f);
-  const auto impact = SnowmanRegrowthAt(0.f, false);
-  CHECK(impact.mound == 1.f);
-  CHECK_NEAR(impact.accessories, 0.f, 0.0001f);
-  for (float scale : impact.ballScales) CHECK(scale == 0.f);
-  const auto bottom = SnowmanRegrowthAt(0.175f, false);
-  CHECK_NEAR(bottom.ballScales[0], 0.5f, 0.0001f);
-  CHECK(bottom.ballScales[1] == 0.f && bottom.ballScales[2] == 0.f);
-  CHECK_NEAR(bottom.mound, 0.5f, 0.0001f);
-  const auto middle = SnowmanRegrowthAt(0.525f, false);
-  CHECK(middle.ballScales[0] == 1.f && middle.ballScales[2] == 0.f);
-  CHECK_NEAR(middle.ballScales[1], 0.5f, 0.0001f);
-  const auto head = SnowmanRegrowthAt(0.80f, false);
-  CHECK(head.ballScales[0] == 1.f && head.ballScales[1] == 1.f);
-  CHECK_NEAR(head.ballScales[2], 0.5f, 0.0001f);
-  CHECK_NEAR(head.accessories, 0.f, 0.0001f);
-  CHECK(SnowmanRegrowthAt(0.96f, false).accessories > 1.f);
-  CHECK(SnowmanRegrowthAt(0.96f, true).accessories < 1.f);
-  CHECK(SnowmanRegrowthAt(1.f, false).accessories == 1.f);
+TEST(snowman_recovery_keeps_visible_snow_and_custom_clothes_above_taskbar) {
+  for (const bool classic : {false, true}) {
+    SnowmanDecor sm = MakeSnowmanFromBalls(9, 1.35f, 0.42f, 0.20f, 0.15f, 0.11f, 3, 2, 6);
+    if (classic) sm.rBottom = 0.f;
+    const auto body = SnowmanProportions(sm);
+    constexpr double impactTime = 10.0;
+    constexpr float height = 144.f, dpi = 1.5f, taskbarWidth = 1200.f, baseX = 504.f;
+    SnowmanRecovery recovery;
+    CHECK(recovery.hit(impactTime));
+    const auto frame = [&](double elapsed, bool reduced = false) {
+      return SnowmanRegrowthAt(sm, recovery.progress(impactTime + elapsed), height, dpi, reduced);
+    };
+    CHECK(!recovery.interactive(impactTime + 3.39));
+    CHECK(recovery.interactive(impactTime + 3.41));
+    CHECK_NEAR(recovery.progress(impactTime + 1.2), 0.f, 0.0001f);
+
+    const auto hit = frame(0.0);
+    const auto paused = frame(0.6);
+    CHECK_NEAR(hit.moundHeight * height / dpi, 12.f, 0.001f);
+    CHECK_NEAR(hit.moundGround * height / dpi, -2.5f, 0.001f);
+    CHECK_NEAR(hit.moundHalfWidth / body.rb, 1.15f, 0.001f);
+    CHECK_NEAR(paused.moundHeight, hit.moundHeight, 0.0001f);
+    CHECK_NEAR(paused.scarf.pivot.x, hit.scarf.pivot.x, 0.0001f);
+    CHECK_NEAR(paused.hat.pivot.y, hit.hat.pivot.y, 0.0001f);
+    CHECK(hit.hat.angle < 0.f && hit.scarf.angle > 0.f);
+    CHECK(hit.hat.pivot.y < hit.moundGround && hit.scarf.pivot.y < hit.moundGround);
+
+    const auto bottom = frame(1.53);
+    CHECK_NEAR(bottom.ballScales[0], 0.5f, 0.001f);
+    CHECK(bottom.ballScales[1] == 0.f && bottom.ballScales[2] == 0.f);
+    CHECK_NEAR(bottom.moundHeight, 0.5f * hit.moundHeight, 0.001f);
+    const auto middle = frame(2.12);
+    CHECK(middle.ballScales[0] == 1.f && middle.ballScales[2] == 0.f);
+    CHECK(middle.ballScales[1] > 0.f && middle.ballScales[1] < 1.f);
+    const auto head = frame(2.60);
+    CHECK(head.ballScales[0] == 1.f && head.ballScales[1] == 1.f);
+    CHECK(head.ballScales[2] > 0.f && head.ballScales[2] < 1.f);
+    CHECK_NEAR(head.accessories, 0.f, 0.0001f);
+    const auto air = frame(3.17);
+    CHECK(air.hat.pivot.y < frame(3.17, true).hat.pivot.y);
+    CHECK(air.scarf.pivot.y < frame(3.17, true).scarf.pivot.y);
+    CHECK(air.accessories > 1.f && frame(3.17, true).accessories < 1.f);
+    const auto done = frame(3.41);
+    CHECK(done.hat.pivot.x == 0.f && done.scarf.pivot.x == 0.f);
+    CHECK_NEAR(done.hat.pivot.y, body.chY - 0.115f * body.rh / 0.112f, 0.0001f);
+    CHECK(done.hat.angle == 0.f && done.scarf.angle == 0.f);
+    CHECK(done.hat.scale == 1.f && done.scarf.scale == 1.f);
+    CHECK(done.accessories == 1.f);
+
+    // Exercise the same poses the renderer consumes at 120 Hz. The mound
+    // and bottom ball overlap while one replaces the other, never both zero.
+    for (int n = 0; n <= 408; ++n) {
+      const auto f = frame(n / 120.0);
+      CHECK(f.moundHeight + f.ballScales[0] * body.rb >= std::min(hit.moundHeight, body.rb) - 0.00001f);
+      CHECK(f.hat.palette == 2 && f.scarf.palette == 6);
+      CHECK_NEAR(sm.relX * taskbarWidth, baseX, 0.001f);
+    }
+  }
 }

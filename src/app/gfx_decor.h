@@ -50,7 +50,7 @@ class DecorRenderer {
                          const SnowmanRegrowth* regrowth = nullptr);
   // One physical piece thrown off a shattered snowman: the same shape, size and
   // colours it had on the snowman, at its own position and tumble angle.
-  void DrawSnowmanMound(float rb, float alpha);
+  void DrawSnowmanMound(const SnowmanRegrowth& growth, float px);
   void DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
@@ -81,8 +81,7 @@ class DecorRenderer {
  private:
   void ensureGeometry();
   // Radial-gradient fills (brushes cached per kind + colour).
-  void shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox, float oy,
-                     float opacity = 1.f);
+  void shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox, float oy);
   void shadedGeometry(ID2D1Geometry* g, GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry,
                       float ox, float oy);
   void glow(const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float opacity);

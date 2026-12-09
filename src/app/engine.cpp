@@ -2185,7 +2185,7 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
   if (!SnowmanFootprint(dr, dr.base, flying).intersects(viewport)) return false;
   const auto p = D2D1::Point2F(dr.base.x, dr.base.y);
   if (dr.recovering) {
-    const auto growth = SnowmanRegrowthAt(dr.recoveryProgress, f.reducedMotion);
+    const auto growth = SnowmanRegrowthAt(*dr.sm, dr.recoveryProgress, dr.height, f.dpiScale, f.reducedMotion);
     decorR.DrawSnowman(f, *dr.sm, p, dr.height, 1.f, 0.f, false, 99.f, &growth);
   } else if (flying) {
     decorR.DrawSnowmanBroken(f, *dr.sm, p, dr.height, age, knock->second.dir, knock->second.seed);

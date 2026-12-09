@@ -52,6 +52,8 @@ struct Particle {
   float sourceTop = 0.f;
   float sourceStep = 1.f;      // column width for volume -> height conversion
   bool snowChunk = false;
+  uint64_t chunkTaskbar = 0;  // plow fragment: bounce only off its taskbar, never deposit
+  uint8_t chunkBounces = 0;
   float debrisAlpha = 0.95f;
   float size = 3;            // diameter px
   float alpha = 1;
@@ -225,6 +227,8 @@ class World {
   void updateGusts(float dt);
   void updateCursor(float dt);
   void updateParticles(float dt);
+  void emitChunkDust(const Particle& chunk);
+  std::vector<Particle> brokenChunks_;
   void updateWindowSnow(Particle& p, float dt, float desktopBottom);
   void retainWindowSnow(float x, float y, float mass);
   void settleRetainedWindowSnow();

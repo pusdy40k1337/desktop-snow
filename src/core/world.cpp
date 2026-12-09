@@ -794,7 +794,7 @@ bool World::checkSnowplowSnowman(uint64_t surfaceId, const SnowmanDecor& sm, Vec
   const float size = plow.scale;
   const int count = s_.reducedMotion ? 8 : 30;
   for (int i = 0; i < count && static_cast<int>(particles_.size()) < s_.maxParticles; ++i) {
-    const bool chunk = i < (s_.reducedMotion ? 2 : 6);
+    const bool chunk = i < (s_.reducedMotion ? 3 : 4);
     Particle p;
     p.kind = ParticleKind::Debris;
     p.x = base.x + rng_.range(-0.45f, 0.45f) * height * parts.rb;
@@ -803,10 +803,18 @@ bool World::checkSnowplowSnowman(uint64_t surfaceId, const SnowmanDecor& sm, Vec
     p.vy = rng_.range(-235.f, -85.f) * size;
     p.gravity = 510.f * size;
     p.snowChunk = chunk;
-    p.size = (chunk ? rng_.range(5.f, 9.f) : rng_.range(1.25f, 4.f)) * size;
+    p.size = (chunk ? rng_.range(11.f, 16.f) : rng_.range(1.25f, 4.f)) * size;
+    if (chunk) {
+      const float u = static_cast<float>(i) / 3.f;
+      p.vx = plow.direction * lerpf(80.f, 145.f, u) * size;
+      p.vy = -lerpf(100.f, 160.f, u) * size;
+      p.gravity = 720.f * size;
+      p.y = p.prevY = std::min(p.y, plow.y - p.size * 0.5f);
+      p.chunkTaskbar = surfaceId;
+    }
     p.angle = chunk ? rng_.range(0.f, 2.f * kPi) : 0.f;
     p.spin = chunk ? plow.direction * rng_.range(3.f, 8.f) : 0.f;
-    p.maxLife = p.life = rng_.range(0.42f, 0.85f);
+    p.maxLife = p.life = chunk ? 1.65f : rng_.range(0.42f, 0.85f);
     p.layer = 2;
     particles_.push_back(p);
   }
@@ -1035,7 +1043,26 @@ void World::updateWindowSnow(Particle& p, float dt, float desktopBottom) {
   }
 }
 
+void World::emitChunkDust(const Particle& chunk) {
+  const float scale = chunk.gravity / 720.f;
+  for (int i = 0, n = s_.reducedMotion ? 3 : 7; i < n && static_cast<int>(particles_.size()) < s_.maxParticles; ++i) {
+    Particle dust;
+    dust.kind = ParticleKind::Debris;
+    dust.x = chunk.x + rng_.range(-2.5f, 2.5f) * scale;
+    dust.y = dust.prevY = chunk.y;
+    dust.vx = chunk.vx * 0.45f + rng_.range(-28.f, 28.f) * scale;
+    dust.vy = rng_.range(-65.f, -24.f) * scale;
+    dust.gravity = 440.f * scale;
+    dust.size = rng_.range(1.5f, 3.2f) * scale;
+    dust.maxLife = dust.life = rng_.range(0.24f, 0.48f);
+    dust.debrisAlpha = dust.alpha = 0.8f;
+    dust.layer = 2;
+    particles_.push_back(dust);
+  }
+}
+
 void World::updateParticles(float dt) {
+  brokenChunks_.clear();
   float bottomAll = -1e9f;
   for (const auto& m : monitors_) bottomAll = std::max(bottomAll, static_cast<float>(m.rect.bottom));
   const float t = static_cast<float>(now_);
@@ -1079,23 +1106,43 @@ void World::updateParticles(float dt) {
       if (p.flutterAmp > 0.f) p.x += std::sin(t * p.flutterFreq + p.flutterPhase) * p.flutterAmp * dt;
       p.prevY = p.y;
       p.y += p.vy * dt;
-      bool absorbed = false;
-      for (auto& [sid, sf] : surfaces_) {
-        if (sf.resizing || sf.pile.width() <= 0.f) continue;
-        if (p.x < static_cast<float>(sf.rect.left) || p.x >= static_cast<float>(sf.rect.right)) continue;
-        const float sy = SurfaceY(sf, p.x);
-        if (p.prevY <= sy && p.y >= sy) {
-          const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
-          // Only tracked snow volume is deposited; untracked debris adds nothing.
-          if (p.snowMass > 0.f) sf.pile.depositVolume(lx, p.snowMass, &sf.exposed);
-          p.y = sy - 1.f;
-          p.settleT = 0.f;
-          p.alpha = p.debrisAlpha;
-          absorbed = true;
-          break;
+      if (p.chunkTaskbar) {
+        // Bounce from the solid taskbar without refilling its snow drift.
+        const Surface* taskbar = surface(p.chunkTaskbar);
+        if (taskbar && taskbar->active && p.x >= taskbar->rect.left && p.x < taskbar->rect.right) {
+          const float floor = static_cast<float>(taskbar->rect.top) - p.size * 0.5f;
+          if (p.y >= floor && p.vy >= 0.f) {
+            p.y = floor;
+            if (p.chunkBounces >= 2 || p.vy < p.gravity * 0.025f) {
+              brokenChunks_.push_back(p);
+              p.maxLife = -1;
+              continue;
+            }
+            ++p.chunkBounces;
+            p.vx *= 0.62f;
+            p.vy *= -0.44f;
+            p.spin *= 0.72f;
+          }
         }
+      } else {
+        bool absorbed = false;
+        for (auto& [sid, sf] : surfaces_) {
+          if (sf.resizing || sf.pile.width() <= 0.f) continue;
+          if (p.x < static_cast<float>(sf.rect.left) || p.x >= static_cast<float>(sf.rect.right)) continue;
+          const float sy = SurfaceY(sf, p.x);
+          if (p.prevY <= sy && p.y >= sy) {
+            const float lx = std::clamp(p.x - static_cast<float>(sf.rect.left), 0.f, sf.pile.width());
+            // Only tracked snow volume is deposited; untracked debris adds nothing.
+            if (p.snowMass > 0.f) sf.pile.depositVolume(lx, p.snowMass, &sf.exposed);
+            p.y = sy - 1.f;
+            p.settleT = 0.f;
+            p.alpha = p.debrisAlpha;
+            absorbed = true;
+            break;
+          }
+        }
+        if (absorbed) continue;
       }
-      if (absorbed) continue;
       float lifeFrac = p.life / p.maxLife;
       p.alpha = p.debrisAlpha * std::min(1.f, lifeFrac / 0.4f);
       if (p.y > bottomAll + 60.f) p.maxLife = -1;
@@ -1164,6 +1211,8 @@ void World::updateParticles(float dt) {
   particles_.erase(std::remove_if(particles_.begin(), particles_.end(),
                                   [](const Particle& p) { return p.maxLife < 0; }),
                    particles_.end());
+  // Spawning while iterating particles_ could invalidate its references.
+  for (const auto& chunk : brokenChunks_) emitChunkDust(chunk);
 }
 
 void World::updateSparkles() {

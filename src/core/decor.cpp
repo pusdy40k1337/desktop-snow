@@ -84,15 +84,42 @@ bool SnowmanRecovery::hit(double now) {
   return first;
 }
 
-SnowmanRegrowth SnowmanRegrowthAt(float progress, bool reducedMotion) {
+SnowmanRegrowth SnowmanRegrowthAt(const SnowmanDecor& sm, float progress, float heightPx, float dpiScale,
+                                 bool reducedMotion) {
+  constexpr float ballEnd = static_cast<float>(1.6 / kSnowmanRecoveryDuration);
+  constexpr float bottomEnd = 0.30f, middleEnd = 0.53f;
   const auto stage = [progress](float from, float to) {
     const float u = clampf((progress - from) / (to - from), 0.f, 1.f);
     return u * u * (3.f - 2.f * u);
   };
-  const float bottom = stage(0.f, 0.35f);
-  const float acc = clampf((progress - 0.90f) / (1.f - 0.90f), 0.f, 1.f);
-  return {{bottom, stage(0.35f, 0.70f), stage(0.70f, 0.90f)},
-          reducedMotion ? acc : SnowmanBuildSpring(acc), 1.f - bottom};
+  const auto parts = SnowmanProportions(sm);
+  const bool classic = sm.rBottom <= 0.01f;
+  const bool middle = parts.layers == 3;
+  const float bottom = stage(0.f, bottomEnd);
+  const float fractionLeft = 1.f - bottom;
+  const float acc = clampf((progress - ballEnd) / (1.f - ballEnd), 0.f, 1.f);
+  const float slide = stage(ballEnd, 1.f);
+  const float arc = 4.f * slide * (1.f - slide);
+  const float spring = reducedMotion ? acc : SnowmanBuildSpring(acc);
+  const float hatSize = classic ? 1.f : parts.rh / 0.112f;
+  const float scarfSize = classic ? 1.f :
+      0.5f * (hatSize + (middle ? parts.rm / 0.150f : parts.rb / 0.200f));
+  const float moundHeight = 12.f * dpiScale / std::max(1.f, heightPx);
+  const float ground = -2.5f * dpiScale / std::max(1.f, heightPx);
+  const auto wear = [&](Vec2 from, float targetY, float angle, int palette) -> SnowmanAccessoryPose {
+    const float up = reducedMotion ? 0.f : 0.105f * arc;
+    const float bounce = reducedMotion ? 0.f : 0.36f * std::max(0.f, spring - 1.f);
+    return {{lerpf(from.x, 0.f, slide), lerpf(from.y, targetY, slide) - up},
+            angle * (1.f - slide), lerpf(0.85f, 1.f, slide) + bounce, palette};
+  };
+  return {{bottom, middle ? stage(bottomEnd, middleEnd) : 0.f,
+           stage(middle ? middleEnd : bottomEnd, ballEnd)}, spring,
+          parts.rb * (0.5f + 0.65f * fractionLeft) * fractionLeft, moundHeight * fractionLeft, ground,
+          wear({-0.47f * parts.rb, ground - 0.64f * moundHeight},
+               parts.chY + (-0.862f + 0.747f) * hatSize, -0.36f, sm.hatColor),
+          wear({0.54f * parts.rb, ground - 0.78f * moundHeight},
+               classic ? -0.651f : parts.chY + parts.rh + (-0.651f + 0.64f) * scarfSize,
+               0.96f, sm.scarf)};
 }
 
 std::array<float, 4> SnowmanClassicBuildScales(float build) {
