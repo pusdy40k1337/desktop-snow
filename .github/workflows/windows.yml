@@ -351,6 +351,27 @@ jobs:
           if (-not (Select-String -Path $log -Pattern 'diagnostics report at exit' -Quiet)) { "::error::no exit report in $log"; exit 1 }
           Select-String -Path $log -Pattern '^\S+   (Build|Settings|State):' | ForEach-Object { $_.Line }
 
+      - name: Keep the runner terminal out of GUI measurements
+        shell: pwsh
+        run: |
+          # A foreground terminal can fill the strip left open by SnowHarness's
+          # undersized test window. Minimize it on this hosted VM so the test
+          # measures the synthetic window, not the union of both windows.
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class RunnerTerminal {
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindowAsync(IntPtr window, int command);
+          }
+          '@
+          $window = [IntPtr]::Zero
+          while (($window = [RunnerTerminal]::FindWindowEx([IntPtr]::Zero, $window, 'CASCADIA_HOSTING_WINDOW_CLASS', $null)) -ne [IntPtr]::Zero) {
+            [void][RunnerTerminal]::ShowWindowAsync($window, 6) # SW_MINIMIZE
+          }
+
       - name: TEST.cmd (calls harness.cmd) from the unzipped folder (CI VM, best effort)
         # GitHub's VM has no GPU and a fixed ~64 Hz virtual display; these numbers
         # prove the pipeline works on real Windows, not 144 Hz behaviour.
