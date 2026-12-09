@@ -235,10 +235,10 @@ std::wstring StaleOldPathW(std::wstring_view exe, bool oldExists) {
 UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasSetup, bool hasExe, bool hasZip) {
   if (mode == AppMode::Standalone) {
     if (hasSetup) return UpdateAsset::Setup;
-    return hasExe || !hasZip ? UpdateAsset::Exe : UpdateAsset::Zip;
+    if (hasExe) return UpdateAsset::Exe;
+    return hasZip ? UpdateAsset::Zip : UpdateAsset::None;
   }
-  if (hasZip) return UpdateAsset::Zip;
-  return hasExe || !hasSetup ? UpdateAsset::Exe : UpdateAsset::Setup;
+  return hasZip ? UpdateAsset::Zip : UpdateAsset::None;
 }
 
 std::string SetupUrlForTag(std::string_view tag) {
@@ -246,11 +246,6 @@ std::string SetupUrlForTag(std::string_view tag) {
   if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) ver.erase(0, 1);
   return "https://github.com/pusdy40k1337/desktop-snow/releases/download/" + std::string(tag) +
          "/DesktopSnow-Setup-" + ver + ".exe";
-}
-
-std::wstring NewExePathW(std::wstring_view exe) {
-  if (exe.empty()) return {};
-  return std::wstring(exe) + L".new";
 }
 
 std::string AssetUrlForTag(std::string_view tag, bool exe) {

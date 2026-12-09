@@ -8,10 +8,7 @@ namespace snow::win {
 Release CheckReleases();
 std::filesystem::path StageRelease(const Release& release);
 void LaunchInstaller(const std::filesystem::path& stage);
-// Replaces the running DesktopSnow.exe with a verified package and restarts it:
-// the running image is renamed to .old, the new file takes its place and a
-// detached child starts. On failure the old file is put back. Returns only when
-// something failed; on success the caller must leave the process (ExitProcess).
-bool ApplySingleExeUpdate(const std::filesystem::path& staged, std::string* why);
+// Launches a staged Setup installer; the caller then shuts down normally.
+void LaunchSetupUpdate(const std::filesystem::path& setup);
 
 }  // namespace snow::win

@@ -1794,7 +1794,7 @@ int App::Run(const LaunchOptions& opts) {
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     const HANDLE takeover = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\DesktopSnow.Updating");
     bool acquired = false;
-    if (takeover) {
+    if (takeover || opts_.updateRelaunch) {
       Log("update handover: waiting for the previous instance to release the mutex");
       for (int attempt = 0; attempt < 30; ++attempt) {
         if (mutex) CloseHandle(mutex);
@@ -1806,7 +1806,7 @@ int App::Run(const LaunchOptions& opts) {
         }
       }
       Log(acquired ? "update handover: the new instance is taking over" : "update handover: the mutex stayed busy");
-      CloseHandle(takeover);
+      if (takeover) CloseHandle(takeover);
     }
     if (!acquired) {
       HWND other = FindWindowW(ctlClass.c_str(), nullptr);
@@ -1817,18 +1817,18 @@ int App::Run(const LaunchOptions& opts) {
     }
   }
 
-  // --apply-update: a locally supplied package (CI update test) goes through the
-  // very same native swap the updater uses. This process owns the mutex like a
-  // normal instance, so the successor exercises the handover above.
-  if (!opts_.applyUpdate.empty()) {
-    std::string why;
-    if (!snow::win::ApplySingleExeUpdate(std::filesystem::path(opts_.applyUpdate), &why)) {
-      Log("update: apply failed: %s", why.c_str());
-      const std::wstring message = snow::win::Widen("Update failed: " + why);
-      MessageBoxW(nullptr, message.c_str(), L"Desktop Snow", MB_ICONERROR);
-      return 2;
+  // Local CI entry point: exercise the same Setup handoff with the main mutex
+  // held, without depending on a published release or a network download.
+  if (!opts_.applySetup.empty()) {
+    int code = 0;
+    try {
+      snow::win::LaunchSetupUpdate(std::filesystem::absolute(opts_.applySetup));
+    } catch (const std::exception& e) {
+      Log("update: Setup handoff failed: %s", e.what());
+      code = 2;
     }
-    ExitProcess(0);
+    if (mutex) CloseHandle(mutex);
+    return code;
   }
 
   HINSTANCE hinst = GetModuleHandleW(nullptr);

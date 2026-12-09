@@ -22,9 +22,8 @@ WizardStyle=modern
 SetupIconFile=..\res\snow.ico
 UninstallDisplayIcon={app}\DesktopSnow.exe
 UninstallDisplayName=Desktop Snow
-; Quietly close the running app (Restart Manager), then bring it back after
-; the files are replaced: an in-app update is just the installer running with
-; /VERYSILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS.
+; Restart Manager closes a running copy. The in-app updater exits on its own,
+; so it explicitly requests a relaunch in [Run].
 CloseApplications=yes
 CloseApplicationsFilter=DesktopSnow.exe
 RestartApplications=yes
@@ -49,7 +48,16 @@ Name: "{autodesktop}\Desktop Snow"; Filename: "{app}\DesktopSnow.exe"; Tasks: de
 ; The same value the app itself writes for its "launch at startup" setting, so
 ; the two never disagree; uninstalling clears it either way.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopSnow"; \
-    ValueData: """{app}\DesktopSnow.exe"""; Tasks: startwithwindows; Flags: uninsdeletevalue
+    ValueData: """{app}\DesktopSnow.exe"""; Tasks: startwithwindows
+; Also clear startup if it was enabled later from the app settings.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "DesktopSnow"; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\DesktopSnow.exe"; Description: "{cm:LaunchProgram,Desktop Snow}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DesktopSnow.exe"; Parameters: "--update-relaunch"; Flags: nowait skipifnotsilent; Check: RelaunchAfterUpdate
+
+[Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:DSNOWRELAUNCH|0}') = '1';
+end;

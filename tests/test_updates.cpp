@@ -249,7 +249,7 @@ TEST(update_digest_is_verified_by_the_core_sha256) {
   CHECK(!SameHex("ba7816bf", "b"));
 }
 
-TEST(update_asset_follows_the_mode_and_staging_names_are_stable) {
+TEST(update_asset_follows_the_distribution_mode) {
   // A standalone install takes the Setup installer when the release has one:
   // CloseApplications/RestartApplications deal with the running copy.
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, true, true) == UpdateAsset::Setup);
@@ -258,17 +258,12 @@ TEST(update_asset_follows_the_mode_and_staging_names_are_stable) {
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true, true) == UpdateAsset::Exe);
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true, false) == UpdateAsset::Exe);
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, false, true) == UpdateAsset::Zip);
-  // A portable folder needs the archive; without one it falls back to the exe,
-  // then to the installer.
+  // Portable never migrates to a Setup install or silently loses its layout.
   CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true, true) == UpdateAsset::Zip);
   CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false, true) == UpdateAsset::Zip);
-  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true, false) == UpdateAsset::Exe);
-  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false, false) == UpdateAsset::Setup);
-  // The package is staged beside the exe (same volume) and the previous image
-  // is renamed to .old; both names are fixed and tested.
-  CHECK(NewExePathW(L"C:\\Apps\\DesktopSnow.exe") == L"C:\\Apps\\DesktopSnow.exe.new");
-  CHECK(NewExePathW(L"").empty());
-  CHECK(snow::StaleOldPathW(L"C:\\Apps\\DesktopSnow.exe", true) == L"C:\\Apps\\DesktopSnow.exe.old");
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, true, false) == UpdateAsset::None);
+  CHECK(PickUpdateAssetByMode(AppMode::Portable, true, false, false) == UpdateAsset::None);
+  CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, false, false) == UpdateAsset::None);
   // A release that names the exe DesktopSnow-<version>-win64.exe is still a
   // single-file release, not an archive.
   const char* versioned = R"json([

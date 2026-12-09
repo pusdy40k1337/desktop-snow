@@ -30,7 +30,8 @@ struct LaunchOptions {
   int quitAfter = 0;          // --quit-after <s>: exit after this many seconds (0 = never)
   std::string syncOverride;   // "latch" | "vsync" | ""
   float latchMarginOverride = -1;  // ms, -1 = settings
-  std::wstring applyUpdate;   // --apply-update <file>: swap it in and restart
+  std::wstring applySetup;    // --apply-setup <file>: CI exercises the Setup handoff
+  bool updateRelaunch = false;  // successor from a successful installer update
 };
 
 struct EngineConfig {

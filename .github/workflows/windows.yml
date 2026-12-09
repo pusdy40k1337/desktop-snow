@@ -143,40 +143,80 @@ jobs:
           "SETUP=$setup" >> $env:GITHUB_ENV
           "APPVERSION=$appVersion" >> $env:GITHUB_ENV
 
-      - name: Silent install, then a silent update over the running app
+      - name: Silent install and update through Inno Setup
         shell: pwsh
         run: |
           $setup = Join-Path $env:GITHUB_WORKSPACE $env:SETUP
           $dir = Join-Path $env:RUNNER_TEMP 'Setup Тест'
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"" -PassThru
-          if (-not $p.WaitForExit(240000)) { Stop-Process -Id $p.Id -Force; "::error::silent install timed out"; exit 1 }
-          "install exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { "::error::silent install failed"; exit 1 }
-          foreach ($f in 'DesktopSnow.exe', 'unins000.exe') {
-            if (-not (Test-Path (Join-Path $dir $f))) { "::error::$f missing after install"; exit 1 }
-          }
-          "installed: DesktopSnow.exe + unins000.exe"
           $exe = Join-Path $dir 'DesktopSnow.exe'
-          $run = Start-Process $exe -ArgumentList '--no-persist' -PassThru
-          Start-Sleep 8
-          $run.Refresh()
-          if ($run.HasExited) { "::error::the installed exe exited on its own"; exit 1 }
-          # The app signals this itself before launching an update; the new
-          # instance must take the mutex over instead of bowing out.
-          $ev = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, 'Local\DesktopSnow.Updating')
-          $ev.Set()
-          $p2 = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS',"/DIR=`"$dir`"" -PassThru
-          if (-not $p2.WaitForExit(240000)) { Stop-Process -Id $p2.Id -Force; "::error::silent update timed out"; exit 1 }
-          "update exit: $($p2.ExitCode)"
-          if ($p2.ExitCode -ne 0) { "::error::silent update failed"; exit 1 }
-          Start-Sleep 8
-          $alive = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
-          "running after update: $($alive.Count)"
-          if ($alive.Count -lt 1) { "::error::the installer did not restart the app"; exit 1 }
-          $alive | Stop-Process -Force
-          if (-not (Test-Path (Join-Path $dir 'unins000.exe'))) { "::error::the uninstaller vanished after the update"; exit 1 }
-          "OK: the installer installs silently, updates over the running app and restarts it."
+          function RunningDesktopSnow {
+            @(Get-Process DesktopSnow -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+          }
+          function WaitForSetup($process, $log) {
+            if (-not $process.WaitForExit(120000)) {
+              Stop-Process -Id $process.Id -Force
+              throw "Setup timed out"
+            }
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $log -Tail 50 -ErrorAction SilentlyContinue
+              throw "Setup failed with exit code $($process.ExitCode)"
+            }
+          }
+          function WaitForRelaunch($oldId, $log) {
+            for ($i = 0; $i -lt 60; ++$i) {
+              $running = @(RunningDesktopSnow)
+              if ($running.Count -eq 1 -and $running[0].Id -ne $oldId) {
+                Start-Sleep -Seconds 2
+                $confirmed = @(RunningDesktopSnow)
+                if ($confirmed.Count -eq 1 -and $confirmed[0].Id -eq $running[0].Id) { return $confirmed[0] }
+              }
+              Start-Sleep -Seconds 1
+            }
+            Get-Content -LiteralPath $log -Tail 60 -ErrorAction SilentlyContinue
+            throw 'Setup did not leave exactly one new running DesktopSnow.exe'
+          }
+          $quiet = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"")
+          $firstLog = Join-Path $env:RUNNER_TEMP 'setup-first.log'
+          $updateLog = Join-Path $env:RUNNER_TEMP 'setup-over-running.log'
+          $appLog = Join-Path (Split-Path -Parent $setup) 'setup.log'
+          $ev = $null
+          try {
+            $first = Start-Process $setup -ArgumentList ($quiet + "/LOG=`"$firstLog`"") -PassThru
+            WaitForSetup $first $firstLog
+            foreach ($name in 'DesktopSnow.exe','unins000.exe') {
+              if (-not (Test-Path -LiteralPath (Join-Path $dir $name))) { throw "$name missing after install" }
+            }
+            if (@(RunningDesktopSnow).Count -ne 0) { throw 'Silent first install unexpectedly launched the app' }
+
+            $old = Start-Process $exe -ArgumentList '--no-persist' -PassThru
+            Start-Sleep -Seconds 8
+            if ($old.HasExited) { throw 'The installed app exited before the update' }
+            $ev = [System.Threading.EventWaitHandle]::new($false,[System.Threading.EventResetMode]::ManualReset,'Local\DesktopSnow.Updating')
+            $ev.Set() | Out-Null
+            $over = Start-Process $setup -ArgumentList ($quiet + @('/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS','/DSNOWRELAUNCH=1',"/LOG=`"$updateLog`"")) -PassThru
+            WaitForSetup $over $updateLog
+            if (-not $old.HasExited) { throw 'The original process survived Setup' }
+            $relaunched = WaitForRelaunch $old.Id $updateLog
+            Stop-Process -Id $relaunched.Id
+            if (-not $relaunched.WaitForExit(15000)) { throw 'The relaunched process did not exit' }
+            $ev.Dispose()
+            $ev = $null
+
+            # Give the old installed image a different hash, while keeping it
+            # executable, to prove that the in-app handoff replaces the file.
+            $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            [IO.File]::AppendAllText($exe, 'ci-old-image')
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq $expected) { throw 'Old fixture did not change' }
+            $app = Start-Process $exe -ArgumentList '--apply-setup', "`"$setup`"",'--no-persist' -PassThru
+            if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'The in-app Setup handoff failed' }
+            $after = WaitForRelaunch $app.Id $appLog
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Setup did not replace the old image' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dir 'unins000.exe'))) { throw 'Uninstaller missing after the update' }
+            "OK: quiet first install, restart over a running app, and in-app update to PID $($after.Id)."
+          } finally {
+            if ($ev) { $ev.Dispose() }
+            RunningDesktopSnow | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Standalone exe runs from an empty folder (nothing beside it)
         # Nobody will unzip an archive: the single DesktopSnow.exe must work alone
@@ -255,45 +295,6 @@ jobs:
           name: DesktopSnow-setup-${{ steps.build.outputs.short }}
           path: dist/installer/DesktopSnow-Setup-*.exe
           if-no-files-found: error
-
-      - name: Real single-file update in a Cyrillic folder (versioned file name, native swap)
-        # The swap must survive "C:\\...\\Тест Загрузки" AND a file named like the
-        # release asset (DesktopSnow-1.2.48-pre-win64.exe): the updater has to use
-        # GetModuleFileNameW, never a hardcoded DesktopSnow.exe.
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'Тест Загрузки'
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          $name = 'DesktopSnow-1.2.48-pre-win64.exe'
-          $target = Join-Path $dir $name
-          Copy-Item dist\\DesktopSnow.exe $target
-          $new = Join-Path $env:RUNNER_TEMP 'DesktopSnow-new.exe'
-          Copy-Item dist\\DesktopSnow.exe $new -Force
-          Add-Content -LiteralPath $new -Value 'update-marker' -NoNewline
-          $before = (Get-FileHash $target -Algorithm SHA256).Hash
-          $want = (Get-FileHash $new -Algorithm SHA256).Hash
-          # -Wait would follow the whole process tree, and the restarted app lives
-          # on: wait only for the swapper itself. Launch as the main instance: the
-          # successor must take the single instance mutex over, not bow out.
-          $p = Start-Process $target -ArgumentList '--apply-update', "`"$new`"", '--no-persist' -PassThru
-          if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; "::error::the swap did not finish"; exit 1 }
-          "apply exit: $($p.ExitCode)"
-          if ($p.ExitCode -ne 0) { "::error::the native swap failed (exit $($p.ExitCode))"; exit 1 }
-          Start-Sleep 6
-          if (-not (Test-Path $target)) { "::error::the versioned exe vanished (the swap assumed DesktopSnow.exe)"; exit 1 }
-          $after = (Get-FileHash $target -Algorithm SHA256).Hash
-          "before=$before"
-          "after =$after"
-          "want  =$want"
-          if ($after -ne $want) { "::error::the exe on disk was not replaced"; exit 1 }
-          if ($after -eq $before) { "::error::the file did not change"; exit 1 }
-          $running = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $target })
-          "running processes with the versioned path: $($running.Count)"
-          if ($running.Count -lt 1) { "::error::the new version did not start by itself"; exit 1 }
-          $running | Stop-Process -Force
-          if (Test-Path ($target + '.old')) { "::error::the .old file was left behind"; exit 1 }
-          "OK: the native swap replaced a versioned-named exe in a Cyrillic folder and restarted it by itself."
 
       - name: Unzip the package into a fresh folder (path with a space)
         shell: pwsh

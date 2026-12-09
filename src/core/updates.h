@@ -60,11 +60,8 @@ bool ParseAtomLatest(std::string_view xml, AtomRelease* out);
 // Setup installer first (CloseApplications/RestartApplications handle a running
 // copy), then the single-file exe, then the archive to extract it from; a
 // portable folder needs the archive.
-enum class UpdateAsset { Setup, Exe, Zip };
+enum class UpdateAsset { Setup, Exe, Zip, None };
 UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasSetup, bool hasExe, bool hasZip);
-// <exe>.new: the verified package is staged beside the exe, so the swap is a
-// same-volume rename, never a cross-drive copy that could fail.
-std::wstring NewExePathW(std::wstring_view exe);
 
 // The Setup installer URL for a tag:
 //   v1.2.49-pre -> .../download/v1.2.49-pre/DesktopSnow-Setup-1.2.49-pre.exe

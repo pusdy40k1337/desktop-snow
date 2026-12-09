@@ -101,7 +101,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::wstring a = argv[i];
     opts.interactive = opts.interactive && snow::InteractiveOption(a);
     auto next = [&]() -> std::wstring { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
-    if (a == L"--apply-update") opts.applyUpdate = next();
+    if (a == L"--apply-setup") opts.applySetup = next();
+    if (a == L"--update-relaunch") opts.updateRelaunch = true;
     else if (a == L"--debug") opts.debug = true;
     else if (a == L"--render-decor") renderDecorDir = next();
     else if (a == L"--render-settings") renderSettingsDir = next();
