@@ -52,6 +52,96 @@ SnowmanParts SnowmanProportions(const SnowmanDecor& sm) {
   return p;
 }
 
+namespace {
+
+float SnowmanBuildSpring(float t) {
+  t = clampf(t, 0.f, 1.f);
+  constexpr float c1 = 1.70158f, c3 = c1 + 1.f;
+  const float u = t - 1.f;
+  return 1.f + c3 * u * u * u + c1 * u * u;
+}
+
+Vec2 UnrotateSnowmanPoint(Vec2 p, float angle) {
+  const float c = std::cos(angle), s = std::sin(angle);
+  return {p.x * c + p.y * s, p.y * c - p.x * s};
+}
+
+}  // namespace
+
+std::array<float, 4> SnowmanClassicBuildScales(float build) {
+  build = clampf(build, 0.f, 1.f);
+  return {SnowmanBuildSpring(build / 0.3f), SnowmanBuildSpring((build - 0.3f) / 0.25f),
+          SnowmanBuildSpring((build - 0.55f) / 0.25f), SnowmanBuildSpring((build - 0.8f) / 0.2f)};
+}
+
+std::array<float, 3> SnowmanRolledBallScales(float settle) {
+  auto scale = [settle](float delay) {
+    return 0.86f + 0.14f * clampf((settle - delay) / (1.f - delay), 0.f, 1.f);
+  };
+  return {scale(0.f), scale(0.14f), scale(0.28f)};
+}
+
+SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float height,
+                                    float angle, float build, float dressSeconds) {
+  SnowmanHitShape shape;
+  if (height < 4.f || build <= 0.001f) return shape;  // not painted yet
+  shape.base = base;
+  shape.height = height;
+  shape.angle = angle;
+  shape.body = SnowmanProportions(sm);
+  bool hatVisible = false;
+  if (sm.rBottom > 0.01f) {
+    const auto dress = SnowmanDressAt(dressSeconds);
+    const auto scales = SnowmanRolledBallScales(dress.settle);
+    shape.hatScale = shape.body.rh / 0.112f;
+    shape.hatPivotY = shape.body.chY;
+    shape.hatDrop = -(1.f - dress.hat) * 0.22f;
+    hatVisible = dress.hat > 0.005f;
+    shape.body.rb *= scales[0];
+    shape.body.rm *= scales[1];
+    shape.body.rh *= scales[2];
+  } else {
+    const auto [bottom, middle, head, accessories] = SnowmanClassicBuildScales(build);
+    shape.body.rb *= bottom;
+    shape.body.rm *= middle;
+    shape.body.rh *= head;
+    shape.hatTilt = 0.09f;
+    shape.hatDrop = -(1.f - accessories) * 0.2f;
+    hatVisible = accessories > 0.001f;
+  }
+  if (hatVisible) {
+    if (sm.hat == 1) shape.hatRect = kSnowmanTopHatRect;  // crown only, not the wide brim
+    if (sm.hat == 2) shape.hatRect = {-0.063f, -0.919f, 0.063f, -0.836f};
+    if (sm.hat == 3) shape.hatRect = {-0.068f, -0.99f, 0.068f, -0.84f};
+  }
+  return shape;
+}
+
+bool SnowmanHitShape::contains(Vec2 screen) const {
+  if (height <= 0.f) return false;
+  const Vec2 p = UnrotateSnowmanPoint((screen - base) * (1.f / height), angle);
+  auto circle = [p](float y, float r) {
+    const float dy = p.y - y;
+    return r > 0.002f && p.x * p.x + dy * dy <= r * r;
+  };
+  if (circle(body.cbY, body.rb) || (body.layers == 3 && circle(body.cmY, body.rm)) ||
+      circle(body.chY, body.rh)) return true;
+  if (hatRect.right <= hatRect.left) return false;
+  // Undo the same accessory transforms as the renderer; the compact rectangle
+  // stays on the hat when the snowman leans or is built from different radii.
+  Vec2 hatPoint = p;
+  if (hatTilt != 0.f) {
+    const Vec2 pivot(0.f, -0.86f);
+    hatPoint.y -= hatDrop;
+    hatPoint = pivot + UnrotateSnowmanPoint(hatPoint - pivot, hatTilt);
+  } else {
+    hatPoint.x /= hatScale;
+    hatPoint.y = (hatPoint.y - hatPivotY) / hatScale - 0.747f - hatDrop;
+  }
+  return hatPoint.x > hatRect.left && hatPoint.x < hatRect.right &&
+         hatPoint.y > hatRect.top && hatPoint.y < hatRect.bottom;
+}
+
 SnowmanBox SnowmanBounds(Vec2 base, float height) {
   return {base.x - 0.30f * height, base.y - height, base.x + 0.30f * height, base.y};
 }

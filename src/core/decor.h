@@ -1,5 +1,6 @@
 // Decorations: persistent model + layout and hit-testing helpers (portable).
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -81,6 +82,8 @@ struct SnowmanParts {
 };
 
 SnowmanParts SnowmanProportions(const SnowmanDecor& sm);
+std::array<float, 4> SnowmanClassicBuildScales(float build);
+std::array<float, 3> SnowmanRolledBallScales(float settle);
 
 // Turns a tower of rolled balls into a complete snowman: the real radii and
 // tier count are kept, and it is dressed immediately (hat, scarf, face,
@@ -259,6 +262,18 @@ bool TreeScreenToLocal(Vec2 base, float height, Vec2 p, float& u, float& v);
 
 // Snowman geometry: base = point on the edge it stands on.
 struct SnowmanBox { float left, top, right, bottom; };
+// The interactive contour is independent of the much wider paint footprint.
+inline constexpr SnowmanBox kSnowmanTopHatRect{-0.063f, -0.995f, 0.063f, -0.866f};
+struct SnowmanHitShape {
+  Vec2 base;
+  float height = 0.f, angle = 0.f;
+  SnowmanParts body;
+  SnowmanBox hatRect{};
+  float hatScale = 1.f, hatPivotY = 0.f, hatTilt = 0.f, hatDrop = 0.f;
+  bool contains(Vec2 screen) const;
+};
+SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float height,
+                                    float angle, float build, float dressSeconds);
 SnowmanBox SnowmanBounds(Vec2 base, float height);
 float SnowmanHeightPx(float scale, float dpiScale);  // default ~92 DIP
 float TreeHeightPx(float scale, float dpiScale);     // default ~230 DIP

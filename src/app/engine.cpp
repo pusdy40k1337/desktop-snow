@@ -345,7 +345,7 @@ struct Engine::Impl {
     std::vector<RectI> taskbars;
     struct SnowmanHit {
       uint32_t id = 0;
-      RectI box;
+      SnowmanHitShape shape;
     };
     std::vector<SnowmanHit> snowmen;  // finished snowmen: grab any part of the body
     std::vector<Local> local;
@@ -2924,9 +2924,11 @@ void Engine::Impl::PublishSnowballHits() {
   for (const auto& dr : snowmenDraw) {
     if (!dr.sm || dr.sm->free) continue;  // free decor pieces are placed in decorate mode
     if (deadSnowmen.count(dr.sm->id)) continue;  // shattered this tick: no clickable ghost
-    // The tight body box: the throwing margin would eat clicks all around it.
-    const RectI box = SnowmanFootprint(dr, dr.base, false);
-    hits->snowmen.push_back({dr.sm->id, box});
+    const auto knock = knockedAt.find(dr.sm->id);
+    if (knock != knockedAt.end() && world.now() - knock->second.t0 < kKnockDuration) continue;
+    const float angle = c.reducedMotion ? 0.f : dr.wobble;
+    hits->snowmen.push_back({dr.sm->id,
+                            MakeSnowmanHitShape(*dr.sm, dr.base, dr.height, angle, dr.build, dr.dress)});
   }
   for (const auto& w : inputs) {
     const auto host = reinterpret_cast<HWND>(static_cast<uintptr_t>(w.id));
@@ -2975,9 +2977,10 @@ bool Engine::Impl::CanCaptureSnowballPress(POINT pt, SnowballClick& click) const
       return true;
     }
   }
-  // Finished snowmen take the press over any part of the body.
+  // The overlay itself is HTTRANSPARENT. The low-level hook claims presses
+  // only on the drawn balls and compact hat, leaving gaps for native input.
   for (const auto& smHit : hits->snowmen) {
-    if (!smHit.box.contains(pt.x, pt.y)) continue;
+    if (!smHit.shape.contains(point)) continue;
     if (desktopCovered(0)) break;
     click.snowman = smHit.id;
     return true;

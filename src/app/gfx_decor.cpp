@@ -23,13 +23,6 @@ int ModIdx(int i, int n) {
   return r < 0 ? r + n : r;
 }
 
-float EaseOutBack(float t) {
-  t = clampf(t, 0.f, 1.f);
-  const float c1 = 1.70158f, c3 = c1 + 1.f;
-  const float u = t - 1.f;
-  return 1.f + c3 * u * u * u + c1 * u * u;
-}
-
 float Hash01(int k) {
   const float v = std::sin(static_cast<float>(k) * 12.9898f) * 43758.5453f;
   return v - std::floor(v);
@@ -501,12 +494,10 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   ts.set(Xf(height, height, wob, base.x, base.y));
   const Painter p(dc_, brush_, roundCap_.Get());
 
-  const float rb = 0.200f, rm = 0.150f, rh = 0.112f;
-  const float cbY = -rb, cmY = -0.515f, chY = -0.747f;
-  const float sB = EaseOutBack(build / 0.3f);
-  const float sM = EaseOutBack((build - 0.3f) / 0.25f);
-  const float sH = EaseOutBack((build - 0.55f) / 0.25f);
-  const float acc = EaseOutBack((build - 0.8f) / 0.2f);
+  const SnowmanParts parts = SnowmanProportions(sm);
+  const float rb = parts.rb, rm = parts.rm, rh = parts.rh;
+  const float cbY = parts.cbY, cmY = parts.cmY, chY = parts.chY;
+  const auto [sB, sM, sH, acc] = SnowmanClassicBuildScales(build);
   const float accC = std::min(acc, 1.f);
 
   const D2D1_COLOR_F snowC = Hex(0xF8FBFF);
@@ -614,7 +605,8 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     const D2D1_COLOR_F black = Hex(0x25252D);
     p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38));
     p.ringE(0.f, -0.862f, 0.108f, 0.017f, Hex(0x0E0E12, 0.8f), 1.f * px);
-    p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, black);
+    p.rounded(kSnowmanTopHatRect.left, kSnowmanTopHatRect.top, kSnowmanTopHatRect.right,
+              kSnowmanTopHatRect.bottom, 0.012f, black);
     p.rect(-0.063f, -0.896f, 0.063f, -0.872f, Hex(DecorColorRgb(ModIdx(sm.hatColor, kDecorColorCount))));
     p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E));
     p.rect(-0.046f, -0.985f, -0.036f, -0.905f, Hex(0xFFFFFF, 0.14f));
@@ -678,9 +670,7 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   const float kT = pr.rh / 0.112f;
   const float kS = 0.5f * (kM + kT);
   // The three balls drop into place one after another with a small overshoot.
-  auto lag = [&](float delay) { return clampf((dress.settle - delay) / (1.f - delay), 0.f, 1.f); };
-  const float ballScale[3] = {0.86f + 0.14f * lag(0.f), 0.86f + 0.14f * lag(0.14f),
-                              0.86f + 0.14f * lag(0.28f)};
+  const auto ballScale = SnowmanRolledBallScales(dress.settle);
 
   TransformScope ts(dc_);
   ts.set(Xf(height, height, wob, base.x, base.y));
@@ -796,7 +786,8 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
       const float ha = dress.hat;
       if (sm.hat == 1) {
         p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38, ha));
-        p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, Hex(0x25252D, ha));
+        p.rounded(kSnowmanTopHatRect.left, kSnowmanTopHatRect.top, kSnowmanTopHatRect.right,
+                  kSnowmanTopHatRect.bottom, 0.012f, Hex(0x25252D, ha));
         p.rect(-0.063f, -0.896f, 0.063f, -0.872f, Fade(hatCol, ha));
         p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E, ha));
         p.ellipse(0.f, -0.995f, 0.063f, 0.011f, Hex(0x383842, ha));

@@ -152,3 +152,48 @@ TEST(tower_becomes_a_dressed_snowman_with_the_same_radii) {
   CHECK(two.rMiddle == 0.f);
   CHECK_NEAR(two.rTop, 0.11, 1e-6);
 }
+
+TEST(snowman_hit_uses_each_ball_and_only_the_compact_hat) {
+  const SnowmanDecor sm = MakeSnowmanFromBalls(12, 1.f, 0.5f, 0.25f, 0.15f, 0.10f, 3, 0, 0);
+  const Vec2 base(-160.f, 300.f);
+  constexpr float h = 128.f;
+  const auto shape = MakeSnowmanHitShape(sm, base, h, 0.f, 1.f, 99.f);
+  const auto p = SnowmanProportions(sm);
+  const auto hit = [&](float x, float y) { return shape.contains(base + Vec2(x, y) * h); };
+  CHECK(hit(0.f, p.cbY));
+  CHECK(hit(0.f, p.cmY));
+  CHECK(hit(0.f, p.chY));
+  CHECK(hit(p.rb, p.cbY));  // the exact circle boundary is included
+  CHECK(!hit(p.rb + 0.001f, p.cbY));  // no padding outside it
+  const float hatY = p.chY + (-0.93f + 0.747f) * (p.rh / 0.112f);
+  CHECK(hit(0.f, hatY));
+  CHECK(!hit(0.08f, hatY));  // just past the crown
+  CHECK(!hit(0.105f, p.chY));
+  CHECK(!hit(-0.105f, p.chY));
+  const float waist = p.cmY + p.rm * 0.8f;
+  CHECK(!hit(-0.20f, waist));
+  CHECK(!hit(0.20f, waist));
+  CHECK(!hit(0.22f, p.cmY - 0.07f));  // the old arm area
+  CHECK(!hit(-0.63f, -1.20f));
+  CHECK(!hit(0.63f, -1.20f));
+  CHECK(!hit(-0.63f, 0.35f));
+  CHECK(!hit(0.63f, 0.35f));
+}
+
+TEST(snowman_hit_follows_a_leaning_two_ball_snowman_and_hides_the_unpainted_hat) {
+  SnowmanDecor sm = MakeSnowmanFromBalls(12, 1.f, 0.5f, 0.25f, 0.f, 0.10f, 2, 0, 0);
+  const Vec2 base(160.f, 300.f);
+  constexpr float h = 96.f, angle = 0.20f;
+  const auto screen = [&](float x, float y) {
+    return base + Vec2(x * std::cos(angle) - y * std::sin(angle), x * std::sin(angle) + y * std::cos(angle)) * h;
+  };
+  const auto p = SnowmanProportions(sm);
+  const Vec2 hat = screen(0.f, p.chY + (-0.93f + 0.747f) * (p.rh / 0.112f));
+  const auto finished = MakeSnowmanHitShape(sm, base, h, angle, 1.f, 99.f);
+  CHECK(finished.contains(screen(0.f, p.chY)));
+  CHECK(finished.contains(hat));
+  CHECK(!finished.contains(screen(0.107f, p.chY)));
+  CHECK(!MakeSnowmanHitShape(sm, base, h, angle, 1.f, 0.4f).contains(hat));
+  sm.hat = 0;
+  CHECK(!MakeSnowmanHitShape(sm, base, h, angle, 1.f, 99.f).contains(hat));
+}
