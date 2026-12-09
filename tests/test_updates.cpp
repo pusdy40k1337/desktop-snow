@@ -100,10 +100,17 @@ TEST(update_errors_name_the_failed_stage_and_code) {
 TEST(startup_command_and_offline_modes) {
   CHECK(StartupCommand(LR"(C:\Snow & Ice\DesktopSnow.exe)") == LR"("C:\Snow & Ice\DesktopSnow.exe")");
   CHECK(StartupCommand(L"bad\"path").empty());
-  CHECK(InteractiveOption(L"--log"));
-  for (auto flag : {L"--test", L"--ci", L"--headless", L"--benchmark", L"--instance", L"--harness",
-                    L"--render-settings", L"--diagnostics", L"--no-persist", L"--quit-after"})
-    CHECK(!InteractiveOption(flag));
+  CHECK(InteractiveOption(AppMode::Standalone, L"--log"));
+  CHECK(InteractiveOption(AppMode::Installed, L"--update-relaunch"));
+  CHECK(InteractiveOption(AppMode::Installed, L"/RestartByRestartManager:offline-fixture"));
+  CHECK(InteractiveOption(AppMode::Installed, L"--unknown-from-setup"));
+  CHECK(!InteractiveOption(AppMode::Portable, L"--unknown-from-setup"));
+  CHECK(!InteractiveOption(AppMode::Standalone, L"--unknown-external-test-mode"));
+  for (auto flag : {L"--test", L"--ci", L"--offline", L"--headless", L"--benchmark", L"--instance", L"--harness",
+                    L"--render-settings", L"--diagnostics", L"--no-persist", L"--quit-after", L"--apply-setup",
+                    L"--trace-frames", L"--telemetry", L"--instance=offline"})
+    for (auto mode : {AppMode::Installed, AppMode::Standalone, AppMode::Portable})
+      CHECK(!InteractiveOption(mode, flag));
   AppState state, saved;
   CHECK(state.settings.autoUpdate);
   state.settings.autoUpdate = false;
@@ -205,8 +212,9 @@ TEST(app_mode_and_both_assets_follow_the_shipment) {
   // Packaging scripts mark a portable copy; an installed build (unins000.exe)
   // is never portable, whatever lies beside it.
   CHECK(DetectAppMode(false, "", false, true) == AppMode::Portable);
-  CHECK(DetectAppMode(true, "Desktop Snow", true, true) == AppMode::Standalone);
-  CHECK(DetectAppMode(false, "", true, false) == AppMode::Standalone);
+  CHECK(DetectAppMode(true, "Desktop Snow", true, true) == AppMode::Installed);
+  CHECK(DetectAppMode(false, "", true, false) == AppMode::Installed);
+  CHECK(DetectAppMode(true, "", false, false, true) == AppMode::Installed);
   // Both asset URLs follow the release naming convention.
   CHECK(AssetUrlForTag("v1.2.45-pre", true) ==
         "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.2.45-pre/"
@@ -253,6 +261,7 @@ TEST(update_asset_follows_the_distribution_mode) {
   // A standalone install takes the Setup installer when the release has one:
   // CloseApplications/RestartApplications deal with the running copy.
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, true, true) == UpdateAsset::Setup);
+  CHECK(PickUpdateAssetByMode(AppMode::Installed, true, true, true) == UpdateAsset::Setup);
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, true, false, false) == UpdateAsset::Setup);
   // Without a setup the single-file exe wins; the archive is the last resort.
   CHECK(PickUpdateAssetByMode(AppMode::Standalone, false, true, true) == UpdateAsset::Exe);
@@ -317,4 +326,54 @@ TEST(update_prefers_the_setup_installer_asset) {
   ])json";
   const auto e = LatestPackage(exeOnly);
   CHECK(e.has_value() && !e->HasSetup() && e->HasExe());
+}
+
+TEST(auto_update_schedule_checks_at_startup_then_every_thirty_minutes) {
+  UpdateCheckSchedule checks;
+  constexpr uint64_t start = 10000;
+  constexpr uint64_t first = start + 4000;
+  constexpr uint64_t second = first + 30 * 60 * 1000;
+  CHECK(!checks.WaitMs(start));
+  CHECK(!checks.TakeDue(second));
+  checks.SetEnabled(true, start);
+  CHECK(checks.WaitMs(start) == 4000);
+  CHECK(!checks.TakeDue(first - 1));
+  CHECK(checks.TakeDue(first));
+  CHECK(checks.WaitMs(first) == 30u * 60u * 1000u);
+  CHECK(!checks.TakeDue(first));
+  CHECK(!checks.TakeDue(second - 1));
+  CHECK(checks.TakeDue(second));
+  checks.SetEnabled(false, second);
+  CHECK(!checks.WaitMs(second));
+  CHECK(!checks.TakeDue(second + 2 * UpdateCheckSchedule::kIntervalMs));
+  checks.SetEnabled(true, second);
+  CHECK(checks.TakeDue(second + 4000));
+  const uint64_t afterSleep = second + 8 * UpdateCheckSchedule::kIntervalMs;
+  CHECK(checks.TakeDue(afterSleep));
+  CHECK(!checks.TakeDue(afterSleep));
+  CHECK(checks.WaitMs(afterSleep) == UpdateCheckSchedule::kIntervalMs);
+}
+
+TEST(auto_update_decline_filters_background_prompts_but_never_manual_checks) {
+  const auto candidate = [](const char* tag, const char* published) {
+    Release result;
+    result.tag = tag;
+    result.published = published;
+    return result;
+  };
+  const auto v56 = candidate("v1.2.56-pre", "2026-12-09T14:00:00Z");
+  const auto rebuild = candidate("v1.2.56-fix-pre", "2026-12-09T15:00:00Z");
+  const auto newer = candidate("v1.2.57-pre", "2026-12-10T14:00:00Z");
+  UpdatePromptSession session;
+  CHECK(session.ShouldOffer(v56, false));
+  session.Decline(v56);
+  CHECK(!session.ShouldOffer(v56, false));
+  CHECK(session.ShouldOffer(v56, true));
+  CHECK(session.ShouldOffer(newer, false));
+  CHECK(session.ShouldOffer(rebuild, false));
+  session.Decline(rebuild);
+  CHECK(!session.ShouldOffer(v56, false));
+  session.Decline(v56);  // A manual refusal for an older tag cannot reset the gate.
+  CHECK(!session.ShouldOffer(rebuild, false));
+  CHECK(UpdatePromptSession{}.ShouldOffer(v56, false));  // new process
 }

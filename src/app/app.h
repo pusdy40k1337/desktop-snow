@@ -42,6 +42,10 @@ class App {
   void SyncStartup();
   void CheckUpdates(bool manual);
   void PollUpdate();
+  void SyncAutomaticUpdateTimer();
+  void ArmAutomaticUpdateTimer(uint64_t nowMs);
+  UpdateCheckSchedule updateSchedule_;
+  UpdatePromptSession updatePromptSession_;
   std::future<Release> checking_;
   std::future<std::filesystem::path> staging_;
   bool manualCheck_ = false;

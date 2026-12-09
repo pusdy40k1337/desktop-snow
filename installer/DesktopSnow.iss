@@ -1,6 +1,6 @@
 ; Desktop Snow installer: per-user, no admin rights, updates over a running app.
 #ifndef AppVersion
-  #define AppVersion "1.2.54-pre"
+  #define AppVersion "1.2.55-pre"
 #endif
 
 [Setup]
@@ -53,8 +53,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "DesktopSnow"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\DesktopSnow.exe"; Description: "{cm:LaunchProgram,Desktop Snow}"; Flags: nowait postinstall skipifsilent
-Filename: "{app}\DesktopSnow.exe"; Parameters: "--update-relaunch"; Flags: nowait skipifnotsilent; Check: RelaunchAfterUpdate
+Filename: "{app}\DesktopSnow.exe"; Description: "{cm:LaunchProgram,Desktop Snow}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DesktopSnow.exe"; Parameters: "--update-relaunch"; WorkingDir: "{app}"; Flags: nowait skipifnotsilent; Check: RelaunchAfterUpdate
 
 [Code]
 function RelaunchAfterUpdate: Boolean;

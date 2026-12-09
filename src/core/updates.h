@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,13 +35,14 @@ std::optional<Release> LatestPackage(std::string_view jsonText);
 std::optional<Release> PickRelease(std::string_view latestJson, std::string_view listJson);
 // How the app was delivered: a lone exe runs standalone, the archive with the
 // marker file runs portable with its data beside the exe.
-enum class AppMode { Standalone, Portable };
+enum class AppMode { Standalone, Portable, Installed };
+const char* AppModeName(AppMode mode);
 // Portable when the folder beside the exe holds the marker file, or a README
 // that names the app (older portable builds shipped only README.md/.txt), or
-// the packaging scripts of a portable copy. An installed build (unins000.exe
-// beside the exe) is never portable, whatever else is lying around.
+// the packaging scripts of a portable copy. An install (unins000.exe beside
+// the exe, or the standard install directory) takes precedence over markers.
 AppMode DetectAppMode(bool markerPresent, std::string_view readmeText, bool uninstallerPresent = false,
-                      bool portableScripts = false);
+                      bool portableScripts = false, bool defaultInstallDir = false);
 // The single-file update renames the running exe to <exe>.old; every start
 // removes that leftover. Returns the path to delete, empty when nothing is left.
 std::wstring StaleOldPathW(std::wstring_view exe, bool oldExists);
@@ -73,5 +75,31 @@ std::string SetupUrlForTag(std::string_view tag);
 std::string AssetUrlForTag(std::string_view tag, bool exe = false);
 
 std::wstring StartupCommand(std::wstring_view exe);
-bool InteractiveOption(std::wstring_view option);
+// Unknown installer / system arguments are harmless for an installed copy.
+bool InteractiveOption(AppMode mode, std::wstring_view option);
+// Drive the OS timer from monotonic milliseconds. Missed intervals are
+// coalesced: resuming from sleep never queues multiple release checks.
+class UpdateCheckSchedule {
+ public:
+  static constexpr uint32_t kStartupDelayMs = 4000;
+  static constexpr uint32_t kIntervalMs = 30 * 60 * 1000;
+
+  void SetEnabled(bool enabled, uint64_t nowMs);
+  std::optional<uint32_t> WaitMs(uint64_t nowMs) const;
+  bool TakeDue(uint64_t nowMs);
+
+ private:
+  std::optional<uint64_t> dueMs_;
+};
+
+// A refusal lasts only for this app session. Manual checks bypass it.
+class UpdatePromptSession {
+ public:
+  bool ShouldOffer(const Release& release, bool manual) const;
+  void Decline(const Release& release);
+
+ private:
+  bool IsAfterDeclined(const Release& release) const;
+  std::string declinedTag_, declinedAt_;
+};
 }  // namespace snow

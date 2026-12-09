@@ -179,6 +179,8 @@ jobs:
           $firstLog = Join-Path $env:RUNNER_TEMP 'setup-first.log'
           $updateLog = Join-Path $env:RUNNER_TEMP 'setup-over-running.log'
           $appLog = Join-Path (Split-Path -Parent $setup) 'setup.log'
+          $runLog = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\main.log'
+          $systemDir = Join-Path $env:WINDIR 'System32'
           $ev = $null
           try {
             $first = Start-Process $setup -ArgumentList ($quiet + "/LOG=`"$firstLog`"") -PassThru
@@ -188,9 +190,12 @@ jobs:
             }
             if (@(RunningDesktopSnow).Count -ne 0) { throw 'Silent first install unexpectedly launched the app' }
 
-            $old = Start-Process $exe -ArgumentList '--no-persist' -PassThru
+            $old = Start-Process $exe -WorkingDirectory $systemDir -ArgumentList '--no-persist','/RestartByRestartManager:ci-smoke' -PassThru
             Start-Sleep -Seconds 8
             if ($old.HasExited) { throw 'The installed app exited before the update' }
+            if (-not (Select-String -LiteralPath $runLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=0')) {
+              throw 'Launch from System32 did not recognize the installed copy or stay offline in CI'
+            }
             $ev = [System.Threading.EventWaitHandle]::new($false,[System.Threading.EventResetMode]::ManualReset,'Local\DesktopSnow.Updating')
             $ev.Set() | Out-Null
             $over = Start-Process $setup -ArgumentList ($quiet + @('/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS','/DSNOWRELAUNCH=1',"/LOG=`"$updateLog`"")) -PassThru
@@ -210,6 +215,9 @@ jobs:
             $app = Start-Process $exe -ArgumentList '--apply-setup', "`"$setup`"",'--no-persist' -PassThru
             if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'The in-app Setup handoff failed' }
             $after = WaitForRelaunch $app.Id $appLog
+            if (-not (Select-String -LiteralPath $runLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=1')) {
+              throw 'Setup did not relaunch the installed copy with its handoff flag, offline in CI'
+            }
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Setup did not replace the old image' }
             if (-not (Test-Path -LiteralPath (Join-Path $dir 'unins000.exe'))) { throw 'Uninstaller missing after the update' }
             "OK: quiet first install, restart over a running app, and in-app update to PID $($after.Id)."

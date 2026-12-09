@@ -216,9 +216,8 @@ bool ParseAtomLatest(std::string_view xml, AtomRelease* out) {
 }
 
 AppMode DetectAppMode(bool markerPresent, std::string_view readmeText, bool uninstallerPresent,
-                      bool portableScripts) {
-  // The uninstaller proves a real install; an archive would fight it.
-  if (uninstallerPresent) return AppMode::Standalone;
+                      bool portableScripts, bool defaultInstallDir) {
+  if (uninstallerPresent || defaultInstallDir) return AppMode::Installed;
   if (markerPresent) return AppMode::Portable;
   // Older portable builds had no marker: their README still names the app, and
   // the packaging scripts (START.cmd / TEST.cmd) only ship inside the archive.
@@ -227,13 +226,22 @@ AppMode DetectAppMode(bool markerPresent, std::string_view readmeText, bool unin
   return AppMode::Standalone;
 }
 
+const char* AppModeName(AppMode mode) {
+  switch (mode) {
+    case AppMode::Installed: return "installed";
+    case AppMode::Portable: return "portable";
+    case AppMode::Standalone: return "standalone";
+  }
+  return "unknown";
+}
+
 std::wstring StaleOldPathW(std::wstring_view exe, bool oldExists) {
   if (!oldExists) return {};
   return std::wstring(exe) + L".old";
 }
 
 UpdateAsset PickUpdateAssetByMode(AppMode mode, bool hasSetup, bool hasExe, bool hasZip) {
-  if (mode == AppMode::Standalone) {
+  if (mode != AppMode::Portable) {
     if (hasSetup) return UpdateAsset::Setup;
     if (hasExe) return UpdateAsset::Exe;
     return hasZip ? UpdateAsset::Zip : UpdateAsset::None;
@@ -261,8 +269,55 @@ std::wstring StartupCommand(std::wstring_view exe) {
   return L"\"" + std::wstring(exe) + L"\"";
 }
 
-bool InteractiveOption(std::wstring_view option) {
-  // Unknown flags fail closed, including future test and headless modes.
-  return option == L"--log" || option == L"--debug" || option == L"--console" || option == L"--train-now";
+bool InteractiveOption(AppMode mode, std::wstring_view option) {
+  // These modes must never acquire network / startup-registry access, even
+  // when testing an installed copy. Also recognize their --flag=value forms.
+  const auto name = option.substr(0, option.find(L'='));
+  for (const auto offline : {L"--test", L"--ci", L"--offline", L"--headless", L"--benchmark",
+                             L"--instance", L"--harness", L"--render-decor", L"--render-settings",
+                             L"--diagnostics", L"--no-persist", L"--no-pause", L"--quit-after",
+                             L"--telemetry", L"--trace-frames", L"--sync", L"--predict", L"--predictor",
+                             L"--latch-margin", L"--apply-setup"})
+    if (name == offline) return false;
+  // Setup's post-install relaunch is a normal user session. External
+  // standalone and portable test runners keep the old fail-closed default.
+  return mode == AppMode::Installed || option == L"--update-relaunch" ||
+         option == L"--log" || option == L"--debug" || option == L"--console" || option == L"--train-now";
+}
+
+void UpdateCheckSchedule::SetEnabled(bool enabled, uint64_t nowMs) {
+  if (!enabled) dueMs_.reset();
+  else if (!dueMs_) dueMs_ = nowMs + kStartupDelayMs;
+}
+
+std::optional<uint32_t> UpdateCheckSchedule::WaitMs(uint64_t nowMs) const {
+  if (!dueMs_) return std::nullopt;
+  return static_cast<uint32_t>(*dueMs_ > nowMs ? *dueMs_ - nowMs : 0);
+}
+
+bool UpdateCheckSchedule::TakeDue(uint64_t nowMs) {
+  if (!dueMs_ || nowMs < *dueMs_) return false;
+  dueMs_ = nowMs + kIntervalMs;
+  return true;
+}
+
+bool UpdatePromptSession::IsAfterDeclined(const Release& release) const {
+  if (declinedTag_.empty()) return true;
+  if (release.tag == declinedTag_) return false;
+  if (NumberGreater(release.tag, declinedTag_)) return true;
+  if (!SameVersionNumber(release.tag, declinedTag_)) return false;
+  // A different build of the same version is newer only if it was published later.
+  if (!release.published.empty() && !declinedAt_.empty()) return release.published > declinedAt_;
+  return NewerVersion(release.tag, declinedTag_);
+}
+
+bool UpdatePromptSession::ShouldOffer(const Release& release, bool manual) const {
+  return manual || IsAfterDeclined(release);
+}
+
+void UpdatePromptSession::Decline(const Release& release) {
+  if (!IsAfterDeclined(release)) return;
+  declinedTag_ = release.tag;
+  declinedAt_ = release.published;
 }
 }  // namespace snow

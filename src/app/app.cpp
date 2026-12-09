@@ -32,7 +32,7 @@ enum : UINT {
   ID_QUIT,
 };
 
-enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_START, T_UPDATE_POLL };
+enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_AUTO, T_UPDATE_POLL };
 constexpr UINT HK_TOGGLE = 1, HK_DECORATE = 2;
 constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 10;
 constexpr size_t kDiagHistory = 200;  // decision changes kept for "Copy diagnostics"
@@ -78,7 +78,7 @@ void App::LoadState() {
   std::wstring file = dir + L"\\" + name;
   // One-time move of the pre-portable roaming state (written by older builds)
   // into the mode's own folder, so an update never loses the settings.
-  if (LaunchMode() == AppMode::Standalone && !std::filesystem::exists(file)) {
+  if (LaunchMode() != AppMode::Portable && !std::filesystem::exists(file)) {
     const std::wstring roaming = PreviousRoamingDir();
     if (!roaming.empty()) {
       std::error_code ec;
@@ -696,6 +696,22 @@ void App::SyncStartup() {
   if (settingsWnd_.IsOpen()) settingsWnd_.Refresh();
 }
 
+void App::ArmAutomaticUpdateTimer(uint64_t nowMs) {
+  const auto delay = updateSchedule_.WaitMs(nowMs);
+  if (delay) {
+    if (!SetTimer(hwnd_, T_UPDATE_AUTO, std::max<uint32_t>(1, *delay), nullptr))
+      Log("update: could not schedule the next automatic check");
+  } else {
+    KillTimer(hwnd_, T_UPDATE_AUTO);
+  }
+}
+
+void App::SyncAutomaticUpdateTimer() {
+  const auto now = GetTickCount64();
+  updateSchedule_.SetEnabled(opts_.interactive && state_.settings.autoUpdate, now);
+  ArmAutomaticUpdateTimer(now);
+}
+
 void App::CheckUpdates(bool manual) {
   if (!opts_.interactive) {
     if (manual) Balloon(UiTr(UiStr::OfflineMode, lang_));
@@ -708,7 +724,7 @@ void App::CheckUpdates(bool manual) {
     }
     return;
   }
-  KillTimer(hwnd_, T_UPDATE_START);
+  if (!manual && !state_.settings.autoUpdate) return;
   manualCheck_ = manual;
   try {
     checking_ = std::async(std::launch::async, CheckReleases);
@@ -748,13 +764,18 @@ void App::PollUpdate() {
                                     MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
       return;
     }
+    if (!updatePromptSession_.ShouldOffer(release, manualCheck_)) return;
     auto message = W(UiStr::UpdatePrompt, lang_);
     message.replace(message.find(L"{version}"), 9, Widen(release.tag));
     prompting_ = true;
     const int answer = MessageBoxW(owner, message.c_str(), L"Desktop Snow",
                                    MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST | MB_DEFBUTTON2);
     prompting_ = false;
-    if (answer != IDYES || !IsWindow(hwnd_)) return;
+    if (!IsWindow(hwnd_)) return;
+    if (answer != IDYES) {
+      updatePromptSession_.Decline(release);
+      return;
+    }
     staging_ = std::async(std::launch::async, StageRelease, release);
     SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
   } catch (const std::exception& e) {
@@ -810,6 +831,7 @@ void App::ApplySettings(Settings s) {
   }
   s.launchAtStartup = AutostartEnabled();
   state_.settings = s;
+  if (s.autoUpdate != old.autoUpdate) SyncAutomaticUpdateTimer();
   RefreshSystemState();
   if (s.language != old.language) AddTrayIcon();  // tooltip language
   if (s.hotkeyToggle != old.hotkeyToggle || s.hotkeyDecorate != old.hotkeyDecorate) RegisterHotkeys();
@@ -1759,10 +1781,13 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         case T_FAST_FS:
           QuickForegroundPause();
           break;
-        case T_UPDATE_START:
-          KillTimer(hwnd_, T_UPDATE_START);
-          if (state_.settings.autoUpdate) CheckUpdates(false);
+        case T_UPDATE_AUTO: {
+          const auto now = GetTickCount64();
+          const bool due = updateSchedule_.TakeDue(now);
+          ArmAutomaticUpdateTimer(now);
+          if (due) CheckUpdates(false);
           break;
+        }
         case T_UPDATE_POLL: PollUpdate(); break;
         case T_FULLSCREEN:
           if (settingsWnd_.IsOpen()) SyncStartup();
@@ -1874,6 +1899,8 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       KillTimer(h, T_FS_DEBOUNCE);
       KillTimer(h, T_SLOW);
       KillTimer(h, T_PAUSE_HOUR);
+      KillTimer(h, T_UPDATE_AUTO);
+      KillTimer(h, T_UPDATE_POLL);
       for (HPOWERNOTIFY& pn : powerNotify_) {
         if (pn) UnregisterPowerSettingNotification(pn);
         pn = nullptr;
@@ -1894,6 +1921,8 @@ int App::Run(const LaunchOptions& opts) {
   opts_ = opts;
   g_app = this;
   LogInit(opts_.instance, opts_.console, opts_.logPath);
+  Log("launch: mode=%s interactive=%d updateRelaunch=%d", AppModeName(LaunchMode()), opts_.interactive ? 1 : 0,
+      opts_.updateRelaunch ? 1 : 0);
   Log("Desktop Snow %s starting (instance %s, Windows build %lu, harness %d)", SNOW_BUILD_ID,
       Narrow(opts_.instance).c_str(), OsBuild(), opts_.harness);
 
@@ -1986,7 +2015,7 @@ int App::Run(const LaunchOptions& opts) {
   // Fullscreen: WinEvents (foreground, foreground moved/resized, windows shown,
   // hidden, closed) trigger a check; this timer is the fallback.
   CheckFullscreen(true);
-  if (opts_.interactive) SetTimer(hwnd_, T_UPDATE_START, 4000, nullptr);
+  SyncAutomaticUpdateTimer();
   SetTimer(hwnd_, T_FULLSCREEN, 500, nullptr);
   SetTimer(hwnd_, T_FAST_FS, 45, nullptr);
   SetTimer(hwnd_, T_SLOW, 30000, nullptr);

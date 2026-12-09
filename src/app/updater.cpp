@@ -405,7 +405,7 @@ void RunDetached(const fs::path& exe, const std::wstring& args, UpdateStage stag
 void LaunchSetupUpdate(const std::filesystem::path& setup) {
   std::wstring args = L"/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART /DSNOWRELAUNCH=1";
   const fs::path dir = fs::path(ExePath()).parent_path();
-  if (fs::exists(dir / L"unins000.exe")) args += L" /DIR=\"" + dir.wstring() + L"\"";
+  if (LaunchMode() == AppMode::Installed) args += L" /DIR=\"" + dir.wstring() + L"\"";
   if (AutostartEnabled()) args += L" /MERGETASKS=startwithwindows";
   args += L" /LOG=\"" + (setup.parent_path() / L"setup.log").wstring() + L"\"";
   SignalUpdateTakeover();

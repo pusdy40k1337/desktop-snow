@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 
@@ -151,21 +152,43 @@ static std::string ReadHead(const std::wstring& path, size_t limit) {
   return out;
 }
 
-static bool FilePresent(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+static bool FilePresent(const std::wstring& path) {
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static bool IsDefaultInstallDir(const std::wstring& dir) {
+  const auto local = KnownFolder(FOLDERID_LocalAppData);
+  if (local.empty()) return false;
+  const auto normalize = [](std::filesystem::path p) {
+    auto result = p.lexically_normal().make_preferred().wstring();
+    // GetModuleFileNameW may preserve a long-path prefix from the launcher.
+    if (result.starts_with(LR"(\\?\UNC\)")) result = L"\\\\" + result.substr(8);
+    else if (result.starts_with(LR"(\\?\)")) result.erase(0, 4);
+    return result;
+  };
+  const auto wanted = normalize(std::filesystem::path(local) / L"Programs" / L"DesktopSnow");
+  const auto actual = normalize(dir);
+  return CompareStringOrdinal(actual.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
 
 AppMode LaunchMode() {
   static const AppMode mode = [] {
-    const std::wstring dir = ExeDir();
+    // Setup / Restart Manager may supply System32 as the working folder.
+    // Distribution markers belong to the executable, never the process CWD.
+    const std::wstring path = ExePath();
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return AppMode::Standalone;
+    const std::wstring dir = path.substr(0, slash);
+    const bool uninstaller = FilePresent(dir + L"\\unins000.exe");
+
     // The archive ships an empty marker file; older portable builds only had a
     // README that names the app, which counts as portable too.
     const bool marker = FilePresent(dir + L"\\desktop-snow.portable");
-    // unins000.exe proves an Inno Setup install: such a build updates through
-    // the installer and must never be treated as portable.
-    const bool uninstaller = FilePresent(dir + L"\\unins000.exe");
     const bool scripts = FilePresent(dir + L"\\START.cmd") || FilePresent(dir + L"\\TEST.cmd");
     std::string readme = ReadHead(dir + L"\\README.md", 4096);
     if (readme.empty()) readme = ReadHead(dir + L"\\README.txt", 4096);
-    return DetectAppMode(marker, readme, uninstaller, scripts);
+    return DetectAppMode(marker, readme, uninstaller, scripts, !uninstaller && IsDefaultInstallDir(dir));
   }();
   return mode;
 }
