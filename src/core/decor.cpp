@@ -326,27 +326,37 @@ float ClampDecorScale(float scale) {
   return std::isfinite(scale) ? clampf(scale, kDecorMinScale, kDecorMaxScale) : 1.f;
 }
 
-bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps) {
-  if (!selection.id || !std::isfinite(steps) || steps == 0.f) return false;
-  auto resize = [steps](float& scale) {
-    const float next = ClampDecorScale(ClampDecorScale(scale) + steps * 0.1f);
-    if (next == scale) return false;
-    scale = next;
-    return true;
-  };
+template <class State>
+auto FindPlacedDecorScale(State& state, DecorSelection selection) -> decltype(&state.trees.front().scale) {
+  if (!selection.id) return nullptr;
   for (auto& tree : state.trees) {
     if (tree.id != selection.id) continue;
-    if (selection.attachment == kWholeDecor) return resize(tree.scale);
-    if (selection.attachment == kTreeStar) return tree.star && resize(tree.starScale);
-    if (selection.attachment == kTreeLights) return tree.lights && resize(tree.lightsScale);
+    if (selection.attachment == kWholeDecor) return &tree.scale;
+    if (selection.attachment == kTreeStar) return tree.star ? &tree.starScale : nullptr;
+    if (selection.attachment == kTreeLights) return tree.lights ? &tree.lightsScale : nullptr;
     if (selection.attachment >= 0 && static_cast<size_t>(selection.attachment) < tree.ornaments.size())
-      return resize(tree.ornaments[static_cast<size_t>(selection.attachment)].scale);
-    return false;
+      return &tree.ornaments[static_cast<size_t>(selection.attachment)].scale;
+    return nullptr;
   }
-  if (selection.attachment != kWholeDecor) return false;
-  for (auto& man : state.snowmen) if (man.id == selection.id) return resize(man.scale);
-  for (auto& item : state.free) if (item.id == selection.id) return resize(item.scale);
-  return false;
+  if (selection.attachment != kWholeDecor) return nullptr;
+  for (auto& man : state.snowmen) if (man.id == selection.id) return &man.scale;
+  for (auto& item : state.free) if (item.id == selection.id) return &item.scale;
+  return nullptr;
+}
+
+float PlacedDecorScale(const DecorState& state, DecorSelection selection) {
+  const auto* scale = FindPlacedDecorScale(state, selection);
+  return scale ? ClampDecorScale(*scale) : 1.f;
+}
+
+bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps) {
+  if (!std::isfinite(steps) || steps == 0.f) return false;
+  auto* scale = FindPlacedDecorScale(state, selection);
+  if (!scale) return false;
+  const float next = ClampDecorScale(ClampDecorScale(*scale) + steps * 0.1f);
+  if (next == *scale) return false;
+  *scale = next;
+  return true;
 }
 
 bool ErasePlacedDecor(DecorState& state, DecorSelection selection) {
@@ -548,18 +558,26 @@ RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, flo
 DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi) {
   DecorSelectionLayout result{};
   if (object.empty() || work.empty()) return result;
-  const int gap = std::max(2, static_cast<int>(4.f * dpi));
-  const int button = std::min(std::max(16, static_cast<int>(26.f * dpi)), (work.width() - 3 * gap) / 4);
-  if (button < 8 || work.height() < button) return result;
   result.frame = object.intersect(work);
-  const int width = 4 * button + 3 * gap;
+  const int gap = std::max(2, static_cast<int>(std::ceil(4.f * dpi)));
+  const int button = std::max(24, static_cast<int>(std::ceil(24.f * dpi)));
+  const int label = std::max(42, static_cast<int>(std::ceil(42.f * dpi)));
+  const int width = 4 * button + label + 6 * gap;
+  const int height = button + 2 * gap;
+  if (work.width() < width || work.height() < height) return result;
   const int left = std::clamp((object.left + object.right - width) / 2, work.left, work.right - width);
-  const int top = std::clamp(object.bottom + gap + button <= work.bottom ? object.bottom + gap
-                                                                          : object.top - gap - button,
-                             work.top, work.bottom - button);
-  for (int i = 0; i < 4; ++i) {
-    const int x = left + i * (button + gap);
-    result.buttons[static_cast<size_t>(i)] = {x, top, x + button, top + button};
+  const int top = std::clamp(object.bottom + gap + height <= work.bottom ? object.bottom + gap
+                                                                          : object.top - gap - height,
+                             work.top, work.bottom - height);
+  result.toolbar = {left, top, left + width, top + height};
+  int x = left + gap;
+  for (size_t i = 0; i < result.buttons.size(); ++i) {
+    if (i == 1) {
+      result.scaleLabel = {x, top + gap, x + label, top + gap + button};
+      x += label + gap;
+    }
+    result.buttons[i] = {x, top + gap, x + button, top + gap + button};
+    x += button + gap;
   }
   return result;
 }

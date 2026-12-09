@@ -499,9 +499,10 @@ void World::scoopSnowball(SnowballRollState& ball, float from, float to) {
   ball.radius = GrowSnowball(ball.area, static_cast<float>(eatenMass), minRadius);
 }
 
-void World::breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed, std::vector<BallDebris>& debris) {
+void World::breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed,
+                          std::vector<BallDebris>& debris, bool leaveCrater) {
   auto it = surfaces_.find(ball.surface);
-  if (it != surfaces_.end() && it->second.active) {
+  if (leaveCrater && it != surfaces_.end() && it->second.active) {
     auto& s = it->second;
     const double budget = std::min(ball.collectedVolume, ball.sweptVolume / s.pile.step());
     s.pile.impact(impact.x - s.rect.left, std::hypot(velocity.x, velocity.y), budget, s.exposed, ball.radius);
@@ -749,6 +750,78 @@ void World::updateCursor(float dt) {
         budget -= static_cast<int>(debrisTmp_.size());
         spawnDebris(*s, debrisTmp_, cursorVel_ * 0.35f + Vec2(0, -80.f * scale), 60.f * scale);
       }
+    }
+  }
+}
+
+bool Snowplow::bladeHits(Vec2 centre, float radius) const {
+  if (!swept) return false;
+  const float x = std::clamp(centre.x, std::min(bladeFrom, bladeTo) - 3.f * scale,
+                                      std::max(bladeFrom, bladeTo) + 3.f * scale);
+  const float yy = std::clamp(centre.y, y - 17.f * scale, y);
+  const float dx = centre.x - x, dy = centre.y - yy;
+  return dx * dx + dy * dy <= radius * radius;
+}
+
+void World::emitSnowplowSpray(const Snowplow& plow, int count) {
+  const float scale = plow.scale;
+  for (int i = 0; i < count && static_cast<int>(particles_.size()) < s_.maxParticles; ++i) {
+    Particle p;
+    p.kind = ParticleKind::Debris;
+    p.x = lerpf(plow.bladeFrom, plow.bladeTo, rng_.uniform()) + 3.f * plow.direction * scale;
+    p.y = p.prevY = plow.y - rng_.range(2.f, 6.f) * scale;
+    p.vx = plow.direction * rng_.range(55.f, 170.f) * scale;
+    p.vy = rng_.range(-180.f, -95.f) * scale;
+    p.gravity = 465.f * scale;
+    p.size = rng_.range(1.5f, 3.5f) * scale;
+    p.maxLife = p.life = rng_.range(0.35f, 0.85f);
+    p.layer = 2;
+    particles_.push_back(p); // Cosmetic: the removed snow does not fill the lane again.
+  }
+}
+
+void World::updateSnowplows(float dt) {
+  const bool requested = snowplowRequested_;
+  if (dt > 0.f) snowplowRequested_ = false;
+  for (auto& [id, s] : surfaces_) {
+    if (!s.isTaskbar) continue;
+    auto& plow = s.snowplow;
+    plow.swept = false;
+    // Vertical taskbars cannot support a horizontal run along a full-width edge.
+    if (!s.active || s.rect.width() <= s.rect.height() || s.rect.width() < 64.f * s.scale) {
+      plow.active = false;
+      continue;
+    }
+    const int monitor = MonitorIndexAt(monitors_, s.rect.left + s.rect.width() * 0.5f,
+                                      s.rect.top + s.rect.height() * 0.5f);
+    if (monitor < 0 || monitorPaused(static_cast<size_t>(monitor)) || dt <= 0.f) continue;
+    if (!plow.active && (requested || (s_.autoSnowplow && s_.snowing && now_ >= s.nextAutoPlow &&
+        s.pile.params().maxHeight > 1.5f && s.pile.peak() >= 0.8f * s.pile.params().maxHeight))) {
+      plow.direction = s.nextAutoPlow == 0 ? 1 : -plow.direction;
+      plow.scale = s.scale;
+      plow.speed = 160.f * s.scale;
+      const float start = plow.direction > 0 ? s.rect.left : s.rect.right;
+      plow.x = start - 70.f * s.scale * plow.direction;
+      plow.wheelPhase = plow.lightTime = 0;
+      plow.active = true;
+    }
+    if (!plow.active) continue;
+    plow.y = static_cast<float>(s.rect.top);
+    const float dx = plow.speed * dt * plow.direction;
+    plow.bladeFrom = plow.x + 29.f * plow.scale * plow.direction;
+    plow.x += dx;
+    plow.bladeTo = plow.bladeFrom + dx;
+    plow.swept = dt > 0.f;
+    plow.wheelPhase = std::fmod(plow.wheelPhase + plow.speed * dt / (7.f * plow.scale), 2.f * kPi);
+    plow.lightTime += dt;
+    const float left = std::min(plow.bladeFrom, plow.bladeTo) - s.rect.left - 3.f * plow.scale;
+    const float right = std::max(plow.bladeFrom, plow.bladeTo) - s.rect.left + 3.f * plow.scale;
+    const int high = s.pile.plowRange(left, right, 1.5f, 3.f);
+    if (high > 0) emitSnowplowSpray(plow, std::min(s_.reducedMotion ? 2 : 10, 2 * high));
+    if ((plow.direction > 0 && plow.x >= s.rect.right + 70.f * plow.scale) ||
+        (plow.direction < 0 && plow.x <= s.rect.left - 70.f * plow.scale)) {
+      plow.active = false;
+      s.nextAutoPlow = now_ + 45.0;
     }
   }
 }
@@ -1118,6 +1191,7 @@ void World::update(double now, float dt, const std::vector<WindowInput>& windows
   updateParticles(dt);
   settleRetainedWindowSnow();
   applyPendingDents(dt);
+  updateSnowplows(dt);
   updateSparkles();
   firstFrame_ = false;
 }

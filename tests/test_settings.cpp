@@ -85,13 +85,16 @@ static AppState Sample() {
 TEST(settings_roundtrip_through_file) {
   fs::path dir = TempDir("roundtrip");
   StateStore store(dir / "state.json");
-  CHECK(store.save(Sample()));
+  auto sample = Sample();
+  sample.settings.extras.autoSnowplow = false;
+  CHECK(store.save(sample));
   AppState loaded;
   LoadResult r = store.load(loaded);
   CHECK(r.fromFile);
   CHECK(loaded.settings.intensity == 150);
   CHECK(loaded.settings.theme == "candy");
   CHECK(loaded.settings.language == "uk");
+  CHECK(!loaded.settings.extras.autoSnowplow);
   CHECK_NEAR(loaded.settings.snow.windSpeed, -12, 1e-6);
   CHECK_NEAR(loaded.settings.scatter.speedOn, 1100, 1e-6);
   CHECK(loaded.decor.trees.size() == 1);
@@ -112,6 +115,7 @@ TEST(settings_missing_file_gives_defaults) {
   AppState loaded;
   LoadResult r = store.load(loaded);
   CHECK(!r.fromFile && !r.fromBackup);
+  CHECK(loaded.settings.extras.autoSnowplow);
   CHECK(loaded.settings.enabled);
   CHECK(loaded.settings.fpsCap == 60);
   CHECK_NEAR(loaded.settings.scatter.speedOn, 600, 1e-6);

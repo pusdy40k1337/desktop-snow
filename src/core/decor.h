@@ -263,6 +263,7 @@ struct DecorSelection {
   int attachment = kWholeDecor;  // index of a tree ornament, or one of the named sentinels
 };
 float ClampDecorScale(float scale);
+float PlacedDecorScale(const DecorState& state, DecorSelection selection);
 bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps);
 bool ErasePlacedDecor(DecorState& state, DecorSelection selection);
 inline constexpr std::array<int, 3> kTreeGarlandBulbs{5, 7, 9};
@@ -271,7 +272,7 @@ Vec2 TreeGarlandPoint(int row, float along);
 int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point);
 RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, float height);
 struct DecorSelectionLayout {
-  RectI frame;
+  RectI frame, toolbar, scaleLabel;
   std::array<RectI, 4> buttons;  // minus, plus, colour, delete
 };
 DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi);

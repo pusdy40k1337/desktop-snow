@@ -97,6 +97,10 @@ std::vector<SchemaItem> BuildItems() {
   v.push_back(Make(ItemId::Santa, S::Decorations, K::Toggle, UiStr::SettingSanta, UiStr::DescSanta));
   v.push_back(Make(ItemId::Train, S::Decorations, K::Toggle, UiStr::SettingTrain, UiStr::DescTrain));
   v.push_back(Make(ItemId::TrainKnocks, S::Decorations, K::Toggle, UiStr::SettingTrainKnocks, UiStr::DescTrainKnocks));
+  v.push_back(Make(ItemId::AutoSnowplow, S::Decorations, K::Toggle, UiStr::SettingAutoSnowplow,
+                   UiStr::DescAutoSnowplow));
+  v.push_back(Buttons(ItemId::SummonSnowplow, S::Decorations, UiStr::SettingSnowplow, kNoText,
+                      {{"snowplow", UiStr::BtnSummonSnowplow}}));
   v.push_back(Make(ItemId::Snowballs, S::Decorations, K::Toggle, UiStr::SettingSnowballs, UiStr::DescSnowballs));
   v.push_back(Make(ItemId::Yeti, S::Decorations, K::Toggle, UiStr::SettingYeti, UiStr::DescYeti));
   v.push_back(Buttons(ItemId::CallNow, S::Decorations, UiStr::SettingCallNow, kNoText,
@@ -158,6 +162,7 @@ bool* ToggleField(Settings& s, ItemId id) {
     case ItemId::Santa: return &s.extras.santa;
     case ItemId::Train: return &s.extras.train;
     case ItemId::TrainKnocks: return &s.extras.trainKnocksSnowmen;
+    case ItemId::AutoSnowplow: return &s.extras.autoSnowplow;
     case ItemId::Snowballs: return &s.extras.snowballs;
     case ItemId::Yeti: return &s.extras.yeti;
     case ItemId::DebugOverlay: return &s.debugOverlay;

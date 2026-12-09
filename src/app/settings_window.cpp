@@ -252,6 +252,7 @@ UiAction ActionFor(const std::string& key, bool& ok) {
   if (key == "decorate") return UiAction::Decorate;
   if (key == "santa") return UiAction::Santa;
   if (key == "train") return UiAction::Train;
+  if (key == "snowplow") return UiAction::Snowplow;
   if (key == "yeti") return UiAction::Yeti;
   if (key == "clear-decorations") return UiAction::ClearDecorations;
   if (key == "clear-snowmen") return UiAction::ClearSnowmen;

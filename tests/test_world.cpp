@@ -1573,3 +1573,123 @@ TEST(impact_depth_uses_total_speed_only_on_windows_and_taskbar) {
     CHECK_NEAR(dent({0, 650}, 34, 50000), 2 * slow, 0.001);
   }
 }
+
+TEST(snowplow_manual_runs_the_whole_edge_and_clears_only_the_taskbar) {
+  World w;
+  auto cfg = Quiet();
+  cfg.snowing = false;
+  cfg.autoSnowplow = false;
+  w.configure(cfg);
+  w.setMonitors(OneMonitor());
+  auto taskbar = Win(1, {0, 1040, 300, 1080}, 0);
+  taskbar.isTaskbar = true;
+  auto window = Win(2, {0, 700, 300, 900}, 1);
+  const std::vector<WindowInput> inputs{taskbar, window};
+  w.update(0, 0, inputs);
+  const auto& surface = *w.surface(1);
+  for (int x = 0; x < 300; x += 3) w.depositPile(1, x, 8.f);
+  w.depositPile(2, 150, 10);
+  const float windowMass = w.surface(2)->pile.mass();
+  w.triggerSnowplow();
+  w.update(0.05, 0.05f, inputs);
+  CHECK(surface.snowplow.active);
+  CHECK(surface.snowplow.x < taskbar.rect.left - 34);
+  CHECK_NEAR(surface.snowplow.speed, 160, 0.001);
+  CHECK_NEAR(surface.snowplow.y, 1040, 0.001);
+  bool sawSpray = false, sawBladeHit = false;
+  for (int i = 2; i <= 60; ++i) {
+    w.update(i * 0.05, 0.05f, inputs);
+    for (const auto& p : w.particles())
+      if (p.kind == ParticleKind::Debris && p.vx > 0 && p.vy < 0) sawSpray = true;
+    if (surface.snowplow.bladeHits({150, 1033}, 6.f)) sawBladeHit = true;
+    CHECK(!surface.snowplow.bladeHits({150, 990}, 6.f));
+  }
+  CHECK(sawSpray && sawBladeHit);
+  CHECK(!surface.snowplow.active);
+  CHECK(surface.snowplow.x >= taskbar.rect.right + 64.f);
+  CHECK(surface.pile.peak() <= 1.501f);
+  CHECK_NEAR(w.surface(2)->pile.mass(), windowMass, 0.005);
+}
+
+TEST(snowplow_honors_threshold_cooldown_and_automatic_setting) {
+  for (bool automatic : {false, true}) {
+    World w;
+    auto cfg = Quiet();
+    cfg.density = 0;
+    cfg.growth = 0;
+    cfg.autoSnowplow = automatic;
+    w.configure(cfg);
+    w.setMonitors(OneMonitor());
+    auto taskbar = Win(1, {0, 1040, 300, 1080}, 0);
+    taskbar.isTaskbar = true;
+    w.update(0, 0, {taskbar});
+    const auto& surface = *w.surface(1);
+    for (int x = 15; x < 285; x += 3) w.depositPile(1, x, 31.f);
+    CHECK(surface.pile.peak() < 32.f);
+    w.update(0.05, 0.05f, {taskbar});
+    CHECK(!surface.snowplow.active);
+    for (int x = 15; x < 285; x += 3) w.depositPile(1, x, 20.f);
+    CHECK(surface.pile.peak() >= 32.f);
+    w.update(0.1, 0.05f, {taskbar});
+    CHECK(surface.snowplow.active == automatic);
+    if (!automatic) continue;
+    for (int i = 3; i <= 60; ++i) w.update(i * 0.05, 0.05f, {taskbar});
+    CHECK(!surface.snowplow.active);
+    for (int x = 15; x < 285; x += 3) w.depositPile(1, x, 100.f);
+    w.update(4, 0.05f, {taskbar});
+    CHECK(!surface.snowplow.active);
+    w.update(50, 0.05f, {taskbar});
+    CHECK(surface.snowplow.active && surface.snowplow.direction == -1);
+  }
+}
+
+TEST(snowplow_pass_does_not_disturb_the_decoration_support_geometry) {
+  World w;
+  auto cfg = Quiet();
+  cfg.snowing = false;
+  cfg.autoSnowplow = false;
+  w.configure(cfg);
+  w.setMonitors(OneMonitor());
+  auto taskbar = Win(1, {0, 1040, 240, 1080}, 0);
+  taskbar.isTaskbar = true;
+  w.update(0, 0, {taskbar});
+  const auto& surface = *w.surface(1);
+  const RectI edge = surface.rect;
+  for (int x = 0; x < 240; x += 3) w.depositPile(1, x, 8.f);
+  w.triggerSnowplow();
+  // Simulate an existing snowman's taskbar anchor: relative position, fixed
+  // embed in the base edge (not the transient surface of the snow drift).
+  SnowmanDecor placed;
+  placed.anchor.taskbar = true;
+  placed.relX = 0.4f;
+  const float x = edge.left + placed.relX * edge.width();
+  const float oldBase = World::BaseY(surface, x);
+  CHECK(World::SurfaceY(surface, x) < oldBase - 4.f);
+  bool bladePassed = false;
+  for (int i = 1; i <= 55; ++i) {
+    w.update(i * 0.05, 0.05f, {taskbar});
+    bladePassed |= surface.snowplow.bladeHits({x, oldBase - 9.f}, 9.f);
+    CHECK(surface.active && surface.rect == edge);
+    CHECK_NEAR(World::BaseY(surface, x), oldBase, 0.001);
+  }
+  CHECK(bladePassed && surface.pile.heightAt(x) <= 1.501f);
+}
+
+TEST(snowplow_snowball_break_makes_particles_without_redepositing_snow) {
+  World w;
+  w.configure(Quiet());
+  w.setMonitors(OneMonitor());
+  auto taskbar = Win(1, {0, 1040, 300, 1080}, 0);
+  taskbar.isTaskbar = true;
+  w.update(0, 0, {taskbar});
+  SnowballRollState ball;
+  ball.surface = 1;
+  ball.radius = 9.f;
+  ball.collectedVolume = 70.f;
+  ball.sweptVolume = 210.f;
+  std::vector<BallDebris> debris;
+  w.breakSnowball(ball, {150.f, 1031.f}, {160.f, -150.f}, 42, debris, false);
+  CHECK(debris.size() >= 26);
+  CHECK_NEAR(w.surface(1)->pile.mass(), 0.f, 0.001);
+  CHECK(ball.collectedVolume == 0 && ball.sweptVolume == 0);
+}

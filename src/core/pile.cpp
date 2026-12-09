@@ -455,6 +455,21 @@ float PileModel::removeRange(float x0, float x1, float fraction, float massPerPa
   return removed;
 }
 
+int PileModel::plowRange(float left, float right, float residual, float sprayHeight) {
+  if (left > right || right < 0.f || left >= width_ || h_.empty()) return 0;
+  const int first = columnAt(left), last = columnAt(right);
+  int spray = 0;
+  bool changed = false;
+  for (int i = first; i <= last; ++i) {
+    if (h_[i] <= residual) continue;
+    spray += h_[i] > sprayHeight;
+    h_[i] = residual;
+    changed = true;
+  }
+  if (changed) ++version_;
+  return spray;
+}
+
 float PileModel::carveRange(float x0, float x1) {
   if (h_.empty() || x1 <= x0) return 0.f;
   int i0 = std::max(0, static_cast<int>(std::floor(x0 / p_.columnStep)));

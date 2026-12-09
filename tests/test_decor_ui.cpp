@@ -229,6 +229,8 @@ TEST(placed_decor_resize_clamps_and_keeps_selection_geometry_proportional) {
   CHECK_NEAR(state.trees.front().ornaments.front().scale, 1.1f, 1e-6f);
   CHECK(ResizePlacedDecor(state, {53, kTreeStar}, 3.f));
   CHECK_NEAR(state.trees.front().starScale, 1.3f, 1e-6f);
+  CHECK_NEAR(PlacedDecorScale(state, {53, kTreeStar}), 1.3f, 1e-6f);
+  CHECK_NEAR(PlacedDecorScale(state, {53, kWholeDecor}), 1.f, 1e-6f);
   CHECK_NEAR(state.trees.front().scale, 1.f, 1e-6f);
   CHECK(ResizePlacedDecor(state, {53, kTreeLights}, 5.f));
   CHECK_NEAR(state.trees.front().lightsScale, 1.5f, 1e-6f);
@@ -246,7 +248,13 @@ TEST(placed_decor_resize_clamps_and_keeps_selection_geometry_proportional) {
 TEST(decor_selection_buttons_remain_inside_the_monitor_near_its_edges) {
   const RectI work(-1024, 0, 0, 768);
   const auto ui = LayoutDecorSelection({-80, 690, 0, 766}, work, 1.25f);
+  CHECK(ui.buttons[0].right <= ui.scaleLabel.left);
+  CHECK(ui.scaleLabel.right <= ui.buttons[1].left);
+  CHECK(work.contains(ui.toolbar.right - 1, ui.toolbar.bottom - 1));
   for (const auto& button : ui.buttons) {
+    CHECK(button.width() >= 30);
+    CHECK(button.height() >= 30);
+    CHECK(ui.toolbar.contains(button.left, button.top));
     CHECK(!button.empty());
     CHECK(work.contains(button.left, button.top));
     CHECK(work.contains(button.right - 1, button.bottom - 1));

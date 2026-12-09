@@ -54,6 +54,8 @@ enum class Str : int {
   TipDecorateHint,
   TipStateRecovered,
   TipTreeLimit,
+  TipDecorScaleDown,
+  TipDecorScaleUp,
   ToolTree,
   ToolBauble,
   ToolLights,

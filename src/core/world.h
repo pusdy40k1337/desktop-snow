@@ -70,6 +70,18 @@ struct Sparkle {
   float localX = 0;  // re-anchored to the surface every frame (moves with the window)
 };
 
+// Coordinates in physical pixels, phases in radians / seconds respectively.
+struct Snowplow {
+  float x = 0, y = 0;
+  int direction = 1;
+  float speed = 160.f;
+  float scale = 1.f;
+  float wheelPhase = 0, lightTime = 0;
+  float bladeFrom = 0, bladeTo = 0;
+  bool active = false, swept = false;
+  bool bladeHits(Vec2 centre, float radius) const;
+};
+
 struct Surface {
   uint64_t id = 0;
   RectI rect;
@@ -79,6 +91,8 @@ struct Surface {
   float scale = 1;
   float cornerRadius = 0;
   PileModel pile;
+  Snowplow snowplow;
+  double nextAutoPlow = 0;
   ScatterDetector scatter;
   uint32_t shakeRevision = 0;
   std::vector<uint8_t> exposed;  // per column: pile base not covered by a higher window
@@ -104,6 +118,7 @@ struct SimSettings {
   bool confetti = false;
   bool piles = true;
   bool taskbarPile = true;
+  bool autoSnowplow = true;
   float density = 45;          // legacy scale 0..100
   float intensity = 1.0f;      // multiplier incl. battery saver
   float windSpeed = 5;         // DIP/s (legacy units)
@@ -156,6 +171,8 @@ class World {
   // Turns the whole drift of one window into a dense stream of flakes/clusters.
   void collapseSurface(Surface& s);
   void clearSnow();
+  // Queue a run on the visible horizontal taskbars (consumed after surface sync).
+  void triggerSnowplow() { snowplowRequested_ = true; }
   // While the user sculpts a snowball the cursor must not erase the drift it
   // is being rolled from.
   void setSweepEnabled(bool on) { sweepEnabled_ = on; }
@@ -163,7 +180,8 @@ class World {
   void puff(Vec2 p, int count, float scale);
   // Charge both the initial scoop and later sweeps to the actual height removed.
   void scoopSnowball(SnowballRollState& ball, float from, float to);
-  void breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed, std::vector<BallDebris>& debris);
+  void breakSnowball(SnowballRollState& ball, Vec2 impact, Vec2 velocity, uint32_t seed,
+                     std::vector<BallDebris>& debris, bool leaveCrater = true);
   // A resting snowball presses the drift under it (arc dent, snow to the rim).
   float pressPile(uint64_t surfaceId, float localX, float ballRadius);
   // Deposit a small packet of snow at a local position.
@@ -205,6 +223,9 @@ class World {
   void settleRetainedWindowSnow();
   void updateSparkles();
   void updatePiles(float dt);
+  void updateSnowplows(float dt);
+  void emitSnowplowSpray(const Snowplow& plow, int count);
+  bool snowplowRequested_ = false;
 
   SimSettings s_;
   std::vector<MonitorInfo> monitors_;

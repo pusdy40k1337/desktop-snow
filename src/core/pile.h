@@ -94,6 +94,9 @@ class PileModel {
   // Scoops the drift with the round underside of a ball across its full width
   // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
   double carveBall(float centerX, float radius, float smoothPx = 5.f);
+  // Trim the blade's swept span without adding snow to shallow columns.
+  // Returns the number of cut columns that originally exceeded sprayHeight.
+  int plowRange(float left, float right, float residual, float sprayHeight);
   // Impact crater from a breaking snowball: a round bowl as wide as the ball
   // (`ballRadius`, floor 13 px), depth follows the impact speed only. The
   // displaced snow plus the ball's collected volume are spread into a smooth

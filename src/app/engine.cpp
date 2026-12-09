@@ -472,6 +472,7 @@ struct Engine::Impl {
   void UpdatePropDebris(float dt);
   bool DrawPropDebris(const Overlay& ov, const gfx::DecorFrame& f);
   Vec2 DrawBallPosition(const Ball& b, double now) const;
+  bool DrawSnowplow(const Snowplow& plow, const RectI& viewport);
   bool DrawBall(const Ball& b, const RectI& viewport, const gfx::DecorFrame& f);
   bool DrawSparkle(const Sparkle& sp, const RectI& viewport, double now);
   void DrawHarnessOutline(const RectI& rect);
@@ -551,6 +552,8 @@ void Engine::Command(EngineCommand c) {
   }
   if (m.wake) SetEvent(m.wake);
 }
+
+void Engine::TriggerSnowplow() { Command(EngineCommand::Snowplow); }
 
 void Engine::GetDecorLayout(std::vector<DecorLayoutItem>& out) {
   std::lock_guard<std::mutex> lock(impl_->mu);
@@ -960,6 +963,7 @@ SimSettings Engine::Impl::MakeSimSettings() const {
   sim.confetti = s.effect == "confetti";
   sim.piles = s.piles.enabled;
   sim.taskbarPile = s.piles.onTaskbar;
+  sim.autoSnowplow = s.extras.autoSnowplow && !opts.harness;
   sim.density = static_cast<float>(s.snow.density);
   sim.intensity = s.intensity / 100.f * (c.batteryMode ? 0.5f : 1.f);
   sim.windSpeed = s.snow.windSpeed;
@@ -1052,6 +1056,7 @@ void Engine::Impl::PullShared() {
           spawns.clear();
         }
         break;
+      case EngineCommand::Snowplow: world.triggerSnowplow(); break;
       case EngineCommand::Santa: actors.trigger(ActorKind::Santa, Now(), monitors, spots); break;
       case EngineCommand::Train: actors.trigger(ActorKind::Train, Now(), monitors, spots); break;
       case EngineCommand::Yeti: actors.trigger(ActorKind::Yeti, Now(), monitors, spots); break;
@@ -1985,58 +1990,7 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   f.night = c.night;
   f.dpiScale = ov.scale;
   IDWriteTextFormat* lf = Format(fmtLabel, L"Segoe UI", 11.f, ov.scale, true);
-  if (c.selection.id) {
-    for (const auto& item : layoutLocal) {
-      if (item.id != c.selection.id || !item.visible ||
-          !ov.rect.containsF(item.baseX, item.baseY - 1.f)) continue;
-      RectI bounds = DecorItemBounds(item);
-      if (c.selection.attachment != kWholeDecor) {
-        for (const auto& tree : d.trees)
-          if (tree.id == item.id)
-            bounds = TreeAttachmentBounds(tree, c.selection.attachment, {item.baseX, item.baseY}, item.height);
-      }
-      const auto sel = LayoutDecorSelection(bounds, ov.work, ov.scale);
-      const auto rect = [](const RectI& r) {
-        return D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
-                          static_cast<float>(r.right), static_cast<float>(r.bottom));
-      };
-      const float stroke = std::max(1.f, ov.scale);
-      auto* edge = brush(D2D1::ColorF(0x8CD9FF, 0.9f));
-      if (!sel.frame.empty()) dc->DrawRectangle(rect(sel.frame), edge, stroke);
-      for (size_t index = 0; index < sel.buttons.size(); ++index) {
-        const auto& hit = sel.buttons[index];
-        if (hit.empty()) continue;
-        const auto b = rect(hit);
-        const auto rr = D2D1::RoundedRect(b, 5.f * ov.scale, 5.f * ov.scale);
-        dc->FillRoundedRectangle(rr, brush(D2D1::ColorF(0x162035, 0.96f)));
-        dc->DrawRoundedRectangle(rr, edge, stroke);
-        const float x = (b.left + b.right) * 0.5f, y = (b.top + b.bottom) * 0.5f;
-        const float arm = std::min(b.right - b.left, b.bottom - b.top) * 0.23f;
-        auto line = [&](float dx1, float dy1, float dx2, float dy2, ID2D1Brush* ink) {
-          dc->DrawLine(D2D1::Point2F(x + dx1, y + dy1), D2D1::Point2F(x + dx2, y + dy2), ink, 2.f * stroke);
-        };
-        if (index < 2) {
-          line(-arm, 0.f, arm, 0.f, edge);
-          if (index == 1) line(0.f, -arm, 0.f, arm, edge);
-        } else if (index == 2) {
-          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x - 0.35f * arm, y), arm, arm),
-                          brush(D2D1::ColorF(0xE85C9E)));
-          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 0.35f * arm, y), 0.8f * arm, 0.8f * arm),
-                          brush(D2D1::ColorF(0xF8D56D)));
-        } else {
-          auto* ink = brush(D2D1::ColorF(0xFF9DAB));
-          line(-arm, -arm, arm, arm, ink);
-          line(-arm, arm, arm, -arm, ink);
-        }
-      }
-      break;
-    }
-  }
   decorR.DrawPalette(f, pal, c.activeTool, labels, lf);
-  if (c.pickerOpen && ov.work.contains(c.pickerX, c.pickerY)) {
-    ColorPickerLayout cp = LayoutColorPicker(c.pickerX, c.pickerY, ov.work, ov.scale);
-    decorR.DrawColorPicker(f, cp, c.pickerSelected);
-  }
   IDWriteTextFormat* hf = Format(fmtHint, L"Segoe UI", 13.f, ov.scale, false);
   if (hf) {
     const RectI hint = HintRect(ov.work, pal.bar, ov.scale);
@@ -2060,6 +2014,117 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
     else
       dc->DrawText(hintText.c_str(), static_cast<UINT32>(hintText.size()), hf,
                    D2D1::RectF(box.left + padX, top + padY, box.right - padX, box.bottom), brush(D2D1::ColorF(1, 1, 1, 0.95f)));
+  }
+  if (c.selection.id) {
+    for (const auto& item : layoutLocal) {
+      if (item.id != c.selection.id || !item.visible ||
+          !ov.rect.containsF(item.baseX, item.baseY - 1.f)) continue;
+      RectI bounds = DecorItemBounds(item);
+      if (c.selection.attachment != kWholeDecor) {
+        for (const auto& tree : d.trees)
+          if (tree.id == item.id)
+            bounds = TreeAttachmentBounds(tree, c.selection.attachment, {item.baseX, item.baseY}, item.height);
+      }
+      const auto sel = LayoutDecorSelection(bounds, ov.work, ov.scale);
+      const auto rect = [](const RectI& r) {
+        return D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+                          static_cast<float>(r.right), static_cast<float>(r.bottom));
+      };
+      const float dpi = ov.scale;
+      const float stroke = std::max(1.f, dpi);
+      auto* edge = brush(D2D1::ColorF(0x8CD9FF, 0.9f));
+      if (!sel.frame.empty()) dc->DrawRectangle(rect(sel.frame), edge, stroke);
+      if (sel.toolbar.empty()) break;
+      const auto toolbar = rect(sel.toolbar);
+      const auto plate = [&](const D2D1_RECT_F& b, float alpha) {
+        auto shadow = b;
+        shadow.left -= dpi;
+        shadow.right += dpi;
+        shadow.top += 2.f * dpi;
+        shadow.bottom += 4.f * dpi;
+        const float radius = 7.f * dpi;
+        dc->FillRoundedRectangle(D2D1::RoundedRect(shadow, radius, radius), brush(D2D1::ColorF(0, 0, 0, 0.26f)));
+        const auto border = D2D1::RoundedRect(b, radius, radius);
+        dc->FillRoundedRectangle(border, brush(D2D1::ColorF(0x14161C, alpha)));
+        dc->DrawRoundedRectangle(border, brush(D2D1::ColorF(0xFFFFFF, 0.25f)), stroke);
+      };
+      plate(toolbar, 0.88f);
+
+      POINT pointer{};
+      const bool canHover = !c.pickerOpen && GetCursorPos(&pointer);
+      int hover = -1;
+      for (size_t index = 0; index < sel.buttons.size(); ++index) {
+        const auto& hit = sel.buttons[index];
+        if (canHover && hit.contains(pointer.x, pointer.y)) hover = static_cast<int>(index);
+        const auto b = rect(hit);
+        const auto rr = D2D1::RoundedRect(b, 5.f * dpi, 5.f * dpi);
+        const bool hot = hover == static_cast<int>(index);
+        dc->FillRoundedRectangle(rr, brush(D2D1::ColorF(hot ? 0x4D6D96 : 0x2A3444)));
+        dc->DrawRoundedRectangle(rr, brush(D2D1::ColorF(hot ? 0xACDFFF : 0x56667A)), stroke);
+        const float x = (b.left + b.right) * 0.5f, y = (b.top + b.bottom) * 0.5f;
+        const float arm = std::min(b.right - b.left, b.bottom - b.top) * 0.23f;
+        auto line = [&](float dx1, float dy1, float dx2, float dy2, ID2D1Brush* ink) {
+          dc->DrawLine(D2D1::Point2F(x + dx1, y + dy1), D2D1::Point2F(x + dx2, y + dy2), ink, 2.f * stroke);
+        };
+        if (index < 2) {
+          auto* ink = brush(D2D1::ColorF(0xF5FAFF));
+          line(-arm, 0.f, arm, 0.f, ink);
+          if (index == 1) line(0.f, -arm, 0.f, arm, ink);
+        } else if (index == 2) {
+          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x - 0.35f * arm, y), arm, arm),
+                          brush(D2D1::ColorF(0xE85C9E)));
+          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 0.35f * arm, y), 0.8f * arm, 0.8f * arm),
+                          brush(D2D1::ColorF(0xF8D56D)));
+        } else {
+          auto* ink = brush(D2D1::ColorF(0xFF9DAB));
+          line(-arm, -arm, arm, arm, ink);
+          line(-arm, arm, arm, -arm, ink);
+        }
+      }
+      if (dwrite && lf) {
+        const auto makeLayout = [&](const std::wstring& caption, float width, float height) {
+          ComPtr<IDWriteTextLayout> text;
+          dwrite->CreateTextLayout(caption.c_str(), static_cast<UINT32>(caption.size()), lf, width, height,
+                                   text.GetAddressOf());
+          if (text) {
+            text->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            text->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+          }
+          return text;
+        };
+        const int percent = static_cast<int>(std::lround(100.f * PlacedDecorScale(d, c.selection)));
+        const auto label = makeLayout(std::to_wstring(percent) + L"%", static_cast<float>(sel.scaleLabel.width()),
+                                      static_cast<float>(sel.scaleLabel.height()));
+        auto* ink = brush(D2D1::ColorF(0xF5FAFF));
+        if (label) dc->DrawTextLayout(D2D1::Point2F(static_cast<float>(sel.scaleLabel.left),
+                                                   static_cast<float>(sel.scaleLabel.top)), label.Get(), ink);
+        if (hover == 0 || hover == 1) {
+          const auto tip = Widen(Tr(hover == 0 ? Str::TipDecorScaleDown : Str::TipDecorScaleUp, c.lang));
+          const float available = static_cast<float>(ov.work.width()) - 8.f * dpi;
+          auto text = makeLayout(tip, available, 30.f * dpi);
+          DWRITE_TEXT_METRICS tm{};
+          if (text && SUCCEEDED(text->GetMetrics(&tm))) {
+            const float height = std::max(24.f * dpi, tm.height + 8.f * dpi);
+            const float width = std::min(available, std::ceil(tm.width) + 16.f * dpi);
+            const auto button = rect(sel.buttons[static_cast<size_t>(hover)]);
+            const float x = std::clamp((button.left + button.right - width) * 0.5f,
+                                       ov.work.left + 4.f * dpi, ov.work.right - 4.f * dpi - width);
+            float y = toolbar.top - height - 5.f * dpi;
+            if (y < ov.work.top) y = toolbar.bottom + 5.f * dpi;
+            y = std::clamp(y, static_cast<float>(ov.work.top), ov.work.bottom - height);
+            text->SetMaxWidth(width);
+            text->SetMaxHeight(height);
+            plate(D2D1::RectF(x, y, x + width, y + height), 0.97f);
+            dc->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush(D2D1::ColorF(0xF5FAFF)));
+          }
+        }
+      }
+      break;
+    }
+  }
+  if (c.pickerOpen && ov.work.contains(c.pickerX, c.pickerY)) {
+    ColorPickerLayout cp = LayoutColorPicker(c.pickerX, c.pickerY, ov.work, ov.scale);
+    decorR.DrawColorPicker(f, cp, c.pickerSelected);
   }
   return true;
 }
@@ -2583,6 +2648,76 @@ bool Engine::Impl::RenderCanvases(const FrameTiming& ft) {
   return true;
 }
 
+bool Engine::Impl::DrawSnowplow(const Snowplow& p, const RectI& viewport) {
+  if (!p.active) return false;
+  const RectI bounds(static_cast<int>(p.x - 76.f * p.scale), static_cast<int>(p.y - 50.f * p.scale),
+                     static_cast<int>(p.x + 76.f * p.scale), static_cast<int>(p.y + 2.f * p.scale));
+  if (!bounds.intersects(viewport)) return false;
+
+  gfx::TransformScope tf(dc.Get());
+  const D2D1_MATRIX_3X2_F local{p.direction * p.scale, 0, 0, p.scale, p.x, p.y};
+  tf.set(local);
+  const auto rect = [&](float l, float t, float r, float b, float rounding, UINT32 rgb, float a = 1.f) {
+    dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(l, t, r, b), rounding, rounding),
+                             brush(D2D1::ColorF(rgb, a)));
+  };
+  const auto ellipse = [&](float x, float y, float rx, float ry, UINT32 rgb, float a = 1.f) {
+    dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x, y), rx, ry), brush(D2D1::ColorF(rgb, a)));
+  };
+  const auto line = [&](float x, float y, float xx, float yy, UINT32 rgb, float width) {
+    dc->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(xx, yy), brush(D2D1::ColorF(rgb)), width);
+  };
+
+  // Draw a soft-edged widening beam as a few translucent overlapping strokes.
+  if (!c.reducedMotion) {
+    auto* glow = brush(D2D1::ColorF(0xFFEAB1, 0.07f));
+    for (int i = 0; i < 7; ++i) {
+      const float y = (i - 2.f) * 3.f;
+      dc->DrawLine(D2D1::Point2F(22, -18), D2D1::Point2F(66.f - std::fabs(y), -13.f + y), glow, 3.8f);
+    }
+    const float smoke = std::fmod(p.lightTime, 2.6f);
+    for (int i = 0; i < 3; ++i) {
+      const float age = smoke - i * 0.14f;
+      if (age > 0 && age < 0.96f)
+        ellipse(-22.f - 16.f * age, -29.f - 12.f * age, 2.6f + 4.f * age, 2.f + 3.f * age,
+                0xA1AAB2, 0.32f * (1.f - age / 0.96f));
+    }
+  }
+
+  rect(-24, -28, -21, -14, 1, 0x43434C);
+  rect(-25, -28, -20, -26, 1, 0x696A73);
+  rect(-18, -30, 5, -11, 3, 0x75320F);
+  rect(-17, -29, 4, -12, 3, 0xFF9C24);
+  rect(-13, -26, 1, -17, 1, 0x233D52);
+  line(-11, -19, -5, -24, 0x9BC6CF, 1.1f);
+  rect(-30, -19, 24, -5, 3, 0x49311C);
+  rect(-29, -19, 23, -8, 3, 0xEF7718);
+  rect(-28, -18, 22, -15, 1, 0xFFC750);
+  rect(13, -14, 20, -11, 1, 0x775338);
+  rect(21, -19, 25, -15, 1, 0xFFF5C1);
+  const bool flash = c.reducedMotion || std::fmod(p.lightTime, 0.75f) < 0.22f;
+  if (flash) ellipse(-7, -33, 7, 4, 0xFFAD38, 0.29f);
+  rect(-10, -34, -4, -30, 1, flash ? 0xFFCC55 : 0xCB6418);
+
+  for (float x : {-18.f, 14.f}) {
+    ellipse(x, -7, 7, 7, 0x20242C);
+    ellipse(x, -7, 4.8f, 4.8f, 0x5F6773);
+    for (int i = 0; i < 4; ++i) {
+      const float angle = p.wheelPhase + 1.5707963f * i;
+      line(x, -7, x + 3.8f * std::cos(angle), -7.f + 3.8f * std::sin(angle), 0xB6BFCA, 1.f);
+    }
+    ellipse(x, -7, 1.5f, 1.5f, 0xE8ECF0);
+  }
+
+  line(21, -10, 28, -6, 0x423E3C, 3.4f);
+  // Rounded, scooped blade. Slight edge highlights make the curvature legible.
+  ellipse(29, -8, 5, 8, 0x544C42);
+  ellipse(30, -8.5f, 3.6f, 7.3f, 0xA5ACB2);
+  ellipse(31, -8.5f, 2, 6.2f, 0xF1B247);
+  rect(26, -2, 34, 0, 1, 0xDAE7EF);
+  return true;
+}
+
 bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   if (!ov.bitmap) return false;
   dc->SetTarget(ov.bitmap.Get());
@@ -2614,6 +2749,37 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
   if (!opts.harness) {
     const auto f = DecorFrame(ov.scale, ft.target);
     double now = ft.target;
+    // Paint the taskbar drift and snowplow on the desktop layer, before any
+    // placed decorations. App windows and tray menus still occlude this layer.
+    for (const WindowInput& w : inputs) {
+      if (!w.isTaskbar) continue;
+      auto drawTaskbar = [&]() {
+        if (const Surface* s = world.surface(w.id)) {
+          if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
+          if (s->snowplow.active && w.rect.left < ov.rect.right && w.rect.right > ov.rect.left) {
+            // The rig enters/exits at this taskbar's edge, never across a
+            // neighboring display with a different taskbar.
+            dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(w.rect.left), static_cast<float>(ov.rect.top),
+                                              static_cast<float>(w.rect.right), static_cast<float>(ov.rect.bottom)),
+                                    D2D1_ANTIALIAS_MODE_ALIASED);
+            if (DrawSnowplow(s->snowplow, ov.rect)) content = true;
+            dc->PopAxisAlignedClip();
+          }
+        }
+      };
+      if (menuRects.empty()) {
+        drawTaskbar();
+        continue;
+      }
+      const auto visible = SubtractCanvasOcclusion(ov.rect, menuRects);
+      for (const auto& band : visible) {
+        dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(band.left), static_cast<float>(band.top),
+                                          static_cast<float>(band.right), static_cast<float>(band.bottom)),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
+        drawTaskbar();
+        dc->PopAxisAlignedClip();
+      }
+    }
     // Desktop level: trees and snowmen without a window.
     for (const auto& t : d.trees) {
       for (const auto& it : layoutLocal) {
@@ -2647,36 +2813,22 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     for (const auto& dr : snowmenDraw)
       if (!dr.surfaceId) content = DrawSnowman(dr, ov.rect, f) || content;
-    // The taskbar's pile (and snowmen standing on the taskbar) belongs to the
-    // desktop level: windows drawn below clear it where they are, so it never
-    // covers the bottom rows of a maximised or low window (status bars, input
-    // fields), only shows where the desktop is behind it.
-    for (const WindowInput& w : inputs) {
+    for (const auto& w : inputs) {
       if (!w.isTaskbar) continue;
-      auto drawTaskbar = [&]() {
-        if (const Surface* s = world.surface(w.id)) {
-          if (s->active && DrawPile(*s, s->rect, ov.rect, base)) content = true;
-        }
+      const auto drawTaskbarDecor = [&]() {
         for (const auto& dr : snowmenDraw)
           if (dr.surfaceId == w.id) content = DrawSnowman(dr, ov.rect, f) || content;
         for (const auto& ball : balls)
           if (BallCanvasHost(ball) == w.id) content = DrawBall(ball, ov.rect, f) || content;
       };
-      if (menuRects.empty()) {
-        drawTaskbar();
-        continue;
-      }
-      const auto visible = SubtractCanvasOcclusion(ov.rect, menuRects);
-      for (const auto& band : visible) {
+      if (menuRects.empty()) drawTaskbarDecor();
+      else for (const auto& band : SubtractCanvasOcclusion(ov.rect, menuRects)) {
         dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(band.left), static_cast<float>(band.top),
                                           static_cast<float>(band.right), static_cast<float>(band.bottom)),
                                 D2D1_ANTIALIAS_MODE_ALIASED);
-        drawTaskbar();
+        drawTaskbarDecor();
         dc->PopAxisAlignedClip();
       }
-    }
-    for (const auto& w : inputs) {
-      if (!w.isTaskbar) continue;
       if (content && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
       for (const auto& sp : world.sparkles())
         if (sp.surface == w.id) content = DrawSparkle(sp, ov.rect, now) || content;
@@ -3455,6 +3607,19 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
   uint32_t towerSpawn = 0;  // deferred: erasing balls inside the loop is unsafe
   for (auto& b : balls) {
     if (b.hitT0 >= 0 && now - b.hitT0 > kKnockDuration) b.hitT0 = -1;
+    if (!b.held && !b.falling) {
+      if (const Surface* s = world.surface(b.surface); s && s->isTaskbar &&
+          s->snowplow.bladeHits(BallPos(b), b.radius)) {
+        // Do not use the ordinary crater/deposition path: the blade carries
+        // its snow away rather than depositing it back into the cleared lane.
+        const Vec2 centre = BallPos(b);
+        const auto& plow = s->snowplow;
+        world.breakSnowball(b, centre, {plow.speed * plow.direction, -150.f * plow.scale},
+                            b.id * 2654435761u, ballDebris, false);
+        goneBalls.push_back(b.id);
+        continue;
+      }
+    }
     if (tower.holds(b.id)) tower.ensure(b.id, b.localX, b.radius);  // rolling moves the anchor
     if (b.held) {
       UpdateHeldSnowball(b, cursor);

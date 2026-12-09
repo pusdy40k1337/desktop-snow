@@ -28,6 +28,7 @@ enum : UINT {
   ID_ENABLED = 100,
   ID_SETTINGS, ID_STARTUP, ID_AUTO_UPDATE, ID_CHECK_UPDATE,
   ID_PAUSE_HOUR,
+  ID_SUMMON_SNOWPLOW,
   ID_QUIT,
 };
 
@@ -630,6 +631,7 @@ void App::ShowMenu(POINT pt) {
   item(menu, ID_STARTUP, W(UiStr::SettingStartup, lang_), s.launchAtStartup);
   item(menu, ID_AUTO_UPDATE, W(UiStr::AutoUpdate, lang_), s.autoUpdate);
   item(menu, ID_CHECK_UPDATE, W(UiStr::CheckUpdates, lang_), false);
+  item(menu, ID_SUMMON_SNOWPLOW, W(UiStr::BtnSummonSnowplow, lang_), false);
   bool paused = pauseUntil_ > 0;
   item(menu, ID_PAUSE_HOUR, W(paused ? UiStr::TrayResume : UiStr::TrayPauseHour, lang_), false);
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -665,6 +667,7 @@ void App::OnCommand(UINT id) {
     case ID_CHECK_UPDATE: CheckUpdates(true); break;
     case ID_SETTINGS: SyncStartup(); settingsWnd_.Show(); break;
     case ID_PAUSE_HOUR: SetPauseHour(pauseUntil_ <= 0); break;
+    case ID_SUMMON_SNOWPLOW: engine_.TriggerSnowplow(); break;
     case ID_QUIT: DestroyWindow(hwnd_); break;
   }
 }
@@ -836,6 +839,7 @@ void App::SettingsAction(UiAction a) {
       break;
     case UiAction::Santa: engine_.Command(EngineCommand::Santa); break;
     case UiAction::Train: engine_.Command(EngineCommand::Train); break;
+    case UiAction::Snowplow: engine_.TriggerSnowplow(); break;
     case UiAction::Yeti: engine_.Command(EngineCommand::Yeti); break;
     case UiAction::CopyDiagnostics: CopyDiagnostics(); break;
     case UiAction::SaveDiagnostics: SaveDiagnostics(); break;
@@ -1374,7 +1378,7 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       const float dpi = MonitorScale(mon);
       const auto controls = dragging_ ? DecorSelectionLayout{} : SelectionControls(mon, work, dpi);
       auto overUi = [&](const PaletteLayout& pl, const RectI& hint) {
-        for (const auto& button : controls.buttons) if (button.contains(pt.x, pt.y)) return true;
+        if (controls.toolbar.contains(pt.x, pt.y)) return true;
         if (PaletteUiHit(pl, pt.x, pt.y, 8)) return true;
         if (pt.x >= hint.left - 8 && pt.x < hint.right + 8 && pt.y >= hint.top - 8 && pt.y < hint.bottom + 8) return true;
         if (colorPopup_.open) {
@@ -1419,6 +1423,27 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         // The toolbar is a UI element: a press on it never reaches the canvas.
         PaletteLayout pl = LayoutPalette(work, dpi, state_.settings.paletteLeft, state_.settings.paletteTop);
         const RectI hint = HintRect(work, pl.bar, dpi);
+        for (size_t action = 0; action < controls.buttons.size(); ++action) {
+          if (!controls.buttons[action].contains(pt.x, pt.y)) continue;
+          RestoreHoverPreview();
+          if (action < 2) {
+            ResizeDecorSelection(decorSelection_, action == 0 ? -1.f : 1.f);
+          } else if (action == 2) {
+            OpenSelectedDecorColor(decorSelection_.id, pt, decorSelection_.attachment);
+          } else if (ErasePlacedDecor(state_.decor, decorSelection_)) {
+            decorSelection_ = {};
+            hoverId_ = 0;
+            PushDecor();
+            PushConfig();
+            ScheduleSave();
+          }
+          swallowUp_ = true;
+          return 0;
+        }
+        if (controls.toolbar.contains(pt.x, pt.y)) {
+          swallowUp_ = true;
+          return 0;
+        }
         if (PaletteUiHit(pl, pt.x, pt.y, 6)) {
           Tool t;
           if (PaletteHit(pl, pt.x, pt.y, t)) {
@@ -1438,23 +1463,6 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
             paletteGrabY_ = static_cast<float>(pt.y - pl.bar.top);
             paletteBar_ = pl.bar;
             SetCapture(h);
-          }
-          swallowUp_ = true;
-          return 0;
-        }
-        for (size_t action = 0; action < controls.buttons.size(); ++action) {
-          if (!controls.buttons[action].contains(pt.x, pt.y)) continue;
-          RestoreHoverPreview();
-          if (action < 2) {
-            ResizeDecorSelection(decorSelection_, action == 0 ? -1.f : 1.f);
-          } else if (action == 2) {
-            OpenSelectedDecorColor(decorSelection_.id, pt, decorSelection_.attachment);
-          } else if (ErasePlacedDecor(state_.decor, decorSelection_)) {
-            decorSelection_ = {};
-            hoverId_ = 0;
-            PushDecor();
-            PushConfig();
-            ScheduleSave();
           }
           swallowUp_ = true;
           return 0;

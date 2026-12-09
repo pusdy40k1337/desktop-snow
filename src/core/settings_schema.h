@@ -33,6 +33,7 @@ enum class ItemId : int {
   ShakeOff, CursorSweep, Melt, DayNight, ReducedMotion,
   // Decorations
   DecorateNow, DecorCount, Theme, Santa, Train, TrainKnocks, Snowballs, Yeti, CallNow, ClearDecorations, ClearSnowmen, ClearSnow,
+  AutoSnowplow, SummonSnowplow,
   // Monitors
   MonitorsInfo, MonitorList,
   // Performance
