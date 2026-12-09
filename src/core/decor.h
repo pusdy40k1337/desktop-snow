@@ -87,6 +87,25 @@ struct SnowmanParts {
 };
 
 SnowmanParts SnowmanProportions(const SnowmanDecor& sm);
+
+// Transient snowplow damage; the persisted snowman and its anchor never change.
+inline constexpr double kSnowmanRecoveryDelay = 1.5;
+inline constexpr double kSnowmanRecoveryDuration = 2.75;
+struct SnowmanRecovery {
+  double lastContact = -1.0;
+  float progress(double now) const;
+  bool interactive(double now) const;
+  // True for the first impact only. Continued contact and repeat passes
+  // during recovery restart the delay without another burst.
+  bool hit(double now);
+};
+
+struct SnowmanRegrowth {
+  std::array<float, 3> ballScales;
+  float accessories;  // spring scale; may overshoot 1
+  float mound;        // fades out into the growing bottom ball
+};
+SnowmanRegrowth SnowmanRegrowthAt(float progress, bool reducedMotion);
 std::array<float, 4> SnowmanClassicBuildScales(float build);
 std::array<float, 3> SnowmanRolledBallScales(float settle);
 

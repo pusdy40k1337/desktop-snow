@@ -1,4 +1,5 @@
 #include "world.h"
+#include "decor.h"
 
 #include <algorithm>
 #include <cmath>
@@ -780,6 +781,38 @@ void World::emitSnowplowSpray(const Snowplow& plow, int count) {
   }
 }
 
+bool World::checkSnowplowSnowman(uint64_t surfaceId, const SnowmanDecor& sm, Vec2 base, float height,
+                                 SnowmanRecovery& recovery) {
+  const Surface* support = surface(surfaceId);
+  if (!support || !support->active || !support->isTaskbar || sm.free || height <= 0.f) return false;
+  const auto& plow = support->snowplow;
+  const SnowmanParts parts = SnowmanProportions(sm);
+  // Test the bottom ball against the swept front of the blade, not the
+  // plow body. Keep this same footprint while it regrows for repeat passes.
+  const Vec2 centre(base.x, base.y + height * parts.cbY);
+  if (!plow.bladeHits(centre, height * parts.rb) || !recovery.hit(now_)) return false;
+  const float size = plow.scale;
+  const int count = s_.reducedMotion ? 8 : 30;
+  for (int i = 0; i < count && static_cast<int>(particles_.size()) < s_.maxParticles; ++i) {
+    const bool chunk = i < (s_.reducedMotion ? 2 : 6);
+    Particle p;
+    p.kind = ParticleKind::Debris;
+    p.x = base.x + rng_.range(-0.45f, 0.45f) * height * parts.rb;
+    p.y = p.prevY = base.y - rng_.range(0.10f, 0.42f) * height;
+    p.vx = plow.direction * rng_.range(65.f, 210.f) * size;
+    p.vy = rng_.range(-235.f, -85.f) * size;
+    p.gravity = 510.f * size;
+    p.snowChunk = chunk;
+    p.size = (chunk ? rng_.range(5.f, 9.f) : rng_.range(1.25f, 4.f)) * size;
+    p.angle = chunk ? rng_.range(0.f, 2.f * kPi) : 0.f;
+    p.spin = chunk ? plow.direction * rng_.range(3.f, 8.f) : 0.f;
+    p.maxLife = p.life = rng_.range(0.42f, 0.85f);
+    p.layer = 2;
+    particles_.push_back(p);
+  }
+  return true;
+}
+
 void World::updateSnowplows(float dt) {
   const bool requested = snowplowRequested_;
   if (dt > 0.f) snowplowRequested_ = false;
@@ -1037,6 +1070,7 @@ void World::updateParticles(float dt) {
         if (p.settleT >= 0.12f) p.maxLife = -1;
         continue;
       }
+      if (p.snowChunk) p.angle += p.spin * dt;
       p.vy += (p.gravity > 0.f ? p.gravity : kDebrisGravity * scale) * dt;
       if (p.terminalVy > 0.f) p.vy = std::min(p.vy, p.terminalVy);
       float drag = std::max(0.f, 1.f - 0.9f * dt);

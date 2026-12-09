@@ -13,6 +13,9 @@
 
 namespace snow {
 
+struct SnowmanDecor;
+struct SnowmanRecovery;
+
 struct MonitorInfo {
   std::string id;   // device name
   RectI rect;       // full monitor rect
@@ -173,6 +176,10 @@ class World {
   void clearSnow();
   // Queue a run on the visible horizontal taskbars (consumed after surface sync).
   void triggerSnowplow() { snowplowRequested_ = true; }
+  // Resolve a standing snowman's contact against this frame's swept blade.
+  // Returns true only when a new impact (and its cosmetic burst) occurs.
+  bool checkSnowplowSnowman(uint64_t surfaceId, const SnowmanDecor& sm, Vec2 base, float height,
+                           SnowmanRecovery& recovery);
   // While the user sculpts a snowball the cursor must not erase the drift it
   // is being rolled from.
   void setSweepEnabled(bool on) { sweepEnabled_ = on; }

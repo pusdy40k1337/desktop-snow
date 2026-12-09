@@ -156,6 +156,7 @@ struct SnowmanRt {
   uint64_t anchorHwnd = ~0ull;  // anchor the binding was made for (user re-anchoring resets it)
   bool anchorTaskbar = false;
   SnowmanCarry carry;                 // held in the hand / flying through the air
+  SnowmanRecovery plowRecovery;
   SnowmanLean lean;                   // per-snowman rock: clicks and landings tilt only this one
   bool settleHold = false;            // keep drawing at the landed spot until decor syncs
   double settleAt = 0;                // when the settle hold started
@@ -170,6 +171,8 @@ struct SnowmanDraw {
   float height = 0;
   float build = 1, wobble = 0, lift = 0;
   float dress = 99.f;  // seconds since the tower was assembled (staged dressing)
+  bool recovering = false;
+  float recoveryProgress = 1.f;
   bool carried = false;  // held or flying: the base comes from SnowmanCarry
 };
 
@@ -1562,7 +1565,15 @@ void Engine::Impl::UpdateDecor(double now) {
     }
     dr.wobble = rt.lean.angle;  // per-snowman spring, never the shared drift wobble
     dr.lift = lift;
+    if (lift <= 0.f && world.checkSnowplowSnowman(dr.surfaceId, sm, dr.base, h, rt.plowRecovery))
+      rt.lean = {};
+    dr.recovering = !rt.plowRecovery.interactive(now);
+    if (dr.recovering) {
+      dr.recoveryProgress = rt.plowRecovery.progress(now);
+      dr.wobble = 0.f;
+    }
     snowmenDraw.push_back(dr);
+    if (dr.recovering) continue;  // no decorate-mode selection or overlay hit
     SnowmanBox b = SnowmanBounds(dr.base, h);
     DecorLayoutItem it;
     it.id = sm.id;
@@ -1582,13 +1593,13 @@ void Engine::Impl::UpdateDecor(double now) {
   // Visitors.
   std::vector<SnowmanSpot> spots;
   for (const auto& dr : snowmenDraw)
-    spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
+    if (!dr.recovering) spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
   actors.update(now, static_cast<float>(std::min(0.1, now - prevSimTime)), monitors, spots);
   uint32_t scaredId;
   float dir;
   if (actors.popSnowmanScare(scaredId, dir)) {
     for (const auto& sm : d.snowmen) {
-      if (sm.id != scaredId) continue;
+      if (sm.id != scaredId || !smRt.at(sm.id).plowRecovery.interactive(now)) continue;
       SnowmanRt& rt = smRt[sm.id];
       rt.hopStart = now;
       rt.hopFrom = sm.relX;
@@ -1804,7 +1815,7 @@ bool Engine::Impl::DrawParticles(const Overlay& ov) {
   float l = static_cast<float>(ov.rect.left) - 16, t = static_cast<float>(ov.rect.top) - 16;
   float r = static_cast<float>(ov.rect.right) + 16, b = static_cast<float>(ov.rect.bottom) + 16;
   for (const auto& p : ps) {
-    if (!p.sourceSurface || p.x < l || p.x > r || p.y < t || p.y > b) continue;
+    if ((!p.sourceSurface && !p.snowChunk) || p.x < l || p.x > r || p.y < t || p.y > b) continue;
     auto* white = brush(D2D1::ColorF(1.f, 1.f, 1.f, p.alpha));
     const float radius = p.size * 0.5f;
     if (p.snowChunk) {
@@ -1824,7 +1835,8 @@ bool Engine::Impl::DrawParticles(const Overlay& ov) {
     sprRects.clear();
     sprColors.clear();
     for (const auto& p : ps) {
-      if (p.sourceSurface || p.kind == ParticleKind::Confetti || p.x < l || p.x > r || p.y < t || p.y > b) continue;
+      if (p.sourceSurface || p.snowChunk || p.kind == ParticleKind::Confetti ||
+          p.x < l || p.x > r || p.y < t || p.y > b) continue;
       float hs = p.size * 0.5f;
       sprRects.push_back(D2D1::RectF(p.x - hs, p.y - hs, p.x + hs, p.y + hs));
       sprColors.push_back(D2D1::ColorF(snowCol.r, snowCol.g, snowCol.b, p.alpha));
@@ -1866,7 +1878,7 @@ bool Engine::Impl::DrawParticles(const Overlay& ov) {
   D2D1_MATRIX_3X2_F base;
   dc->GetTransform(&base);
   for (const auto& p : ps) {
-    if (p.sourceSurface || p.x < l || p.x > r || p.y < t || p.y > b) continue;
+    if (p.sourceSurface || p.snowChunk || p.x < l || p.x > r || p.y < t || p.y > b) continue;
     float hs = p.size * 0.5f;
     if (p.kind == ParticleKind::Confetti) {
       Color cc = th.ornaments[p.colorIndex % th.ornaments.size()];
@@ -2148,7 +2160,7 @@ void Engine::Impl::UpdateKnocks(double now) {
   if (!c.settings.extras.train || !c.settings.extras.trainKnocksSnowmen) return;
   const TrainHitBox hit{train.x, train.length, train.dir, train.groundY};
   for (const auto& dr : snowmenDraw) {
-    if (TrainHitsSnowman(hit, dr.base.x, dr.base.y))
+    if (!dr.recovering && TrainHitsSnowman(hit, dr.base.x, dr.base.y))
       knockedAt.try_emplace(dr.sm->id, KnockRun{now, train.dir, dr.sm->id});
   }
   KnockBalls(now, hit);
@@ -2169,10 +2181,13 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
   if (deadSnowmen.count(dr.sm->id)) return false;
   const auto knock = knockedAt.find(dr.sm->id);
   const double age = knock == knockedAt.end() ? kKnockDuration : f.time - knock->second.t0;
-  const bool flying = age < kKnockDuration;
+  const bool flying = !dr.recovering && age < kKnockDuration;
   if (!SnowmanFootprint(dr, dr.base, flying).intersects(viewport)) return false;
   const auto p = D2D1::Point2F(dr.base.x, dr.base.y);
-  if (flying) {
+  if (dr.recovering) {
+    const auto growth = SnowmanRegrowthAt(dr.recoveryProgress, f.reducedMotion);
+    decorR.DrawSnowman(f, *dr.sm, p, dr.height, 1.f, 0.f, false, 99.f, &growth);
+  } else if (flying) {
     decorR.DrawSnowmanBroken(f, *dr.sm, p, dr.height, age, knock->second.dir, knock->second.seed);
   } else if (sprites.snowman && dr.sm->rBottom <= 0.01f) {
     // The PNG asset only replaces classic snowmen; snowmen built from rolled
@@ -2188,7 +2203,7 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
 bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   SnowmanRt& rt = smRt[id];
   for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->id != id || deadSnowmen.count(id)) continue;
+    if (!dr.sm || dr.sm->id != id || dr.recovering || deadSnowmen.count(id)) continue;
     rt.carry.grab(dr.base, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
     rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
     rt.hopStart = -100;
@@ -3127,7 +3142,7 @@ void Engine::Impl::PublishSnowballHits() {
       hits->balls.push_back({b.id, DrawBallPosition(b, world.now()), b.radius, host});
   }
   for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->free) continue;  // free decor pieces are placed in decorate mode
+    if (!dr.sm || dr.sm->free || dr.recovering) continue;  // recovering snow is click-through
     if (deadSnowmen.count(dr.sm->id)) continue;  // shattered this tick: no clickable ghost
     const auto knock = knockedAt.find(dr.sm->id);
     if (knock != knockedAt.end() && world.now() - knock->second.t0 < kKnockDuration) continue;

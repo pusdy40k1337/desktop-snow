@@ -301,14 +301,14 @@ void DecorRenderer::ensureGeometry() {
 }
 
 void DecorRenderer::shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox,
-                                  float oy) {
+                                  float oy, float opacity) {
   ID2D1RadialGradientBrush* br = radial_.get(dc_, k, c);
   if (!br) return;
   br->SetCenter(Pt(cx, cy));
   br->SetGradientOriginOffset(Pt(ox, oy));
   br->SetRadiusX(rx * 1.12f);
   br->SetRadiusY(ry * 1.12f);
-  br->SetOpacity(1.f);
+  br->SetOpacity(opacity);
   dc_->FillEllipse(D2D1::Ellipse(Pt(cx, cy), rx, ry), br);
 }
 
@@ -469,13 +469,23 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
 // ---------------------------------------------------------------------------
 // Snowman
 
+void DecorRenderer::DrawSnowmanMound(float rb, float alpha) {
+  if (alpha <= 0.001f) return;
+  const auto snow = Hex(0xF8FBFF);
+  shadedEllipse(GradKind::Snow, snow, -0.47f * rb, -0.12f * rb,
+                0.90f * rb, 0.28f * rb, -0.24f * rb, -0.10f * rb, alpha);
+  shadedEllipse(GradKind::Snow, snow, 0.29f * rb, -0.18f * rb,
+                1.20f * rb, 0.34f * rb, -0.26f * rb, -0.13f * rb, alpha);
+}
+
 void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                                float build, float wobble, bool highlight, float dressSeconds) {
+                                float build, float wobble, bool highlight, float dressSeconds,
+                                const SnowmanRegrowth* regrowth) {
   if (!dc_ || height < 4.f) return;
   build = clampf(build, 0.f, 1.f);
   if (build <= 0.001f) return;
   if (sm.rBottom > 0.01f) {  // rolled from real snowballs: keep their radii
-    DrawSnowmanCustom(f, sm, base, height, wobble, highlight, dressSeconds);
+    DrawSnowmanCustom(f, sm, base, height, wobble, highlight, dressSeconds, regrowth);
     return;
   }
   ensureGeometry();
@@ -490,8 +500,12 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   const SnowmanParts parts = SnowmanProportions(sm);
   const float rb = parts.rb, rm = parts.rm, rh = parts.rh;
   const float cbY = parts.cbY, cmY = parts.cmY, chY = parts.chY;
-  const auto [sB, sM, sH, acc] = SnowmanClassicBuildScales(build);
-  const float accC = std::min(acc, 1.f);
+  const auto [sB, sM, sH, acc] = regrowth
+      ? std::array<float, 4>{regrowth->ballScales[0], regrowth->ballScales[1],
+                             regrowth->ballScales[2], regrowth->accessories}
+      : SnowmanClassicBuildScales(build);
+  const float accC = regrowth ? acc : std::min(acc, 1.f);
+  if (regrowth) DrawSnowmanMound(rb, regrowth->mound);
 
   const D2D1_COLOR_F snowC = Hex(0xF8FBFF);
   const D2D1_COLOR_F outline = Hex(0x7F96BE, 0.85f);
@@ -515,9 +529,12 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     shadedEllipse(GradKind::Snow, snowC, 0.f, cy, rr, rr, -0.30f * rr, -0.36f * rr);
     p.ring(0.f, cy, rr, outline, 1.1f * px);
   };
-  ball(cbY, rb, sB);
-  ball(cmY, rm, sM);
-  ball(chY, rh, sH);
+  const auto growFromBottom = [regrowth](float y, float r, float scale) {
+    return regrowth ? y + r * (1.f - scale) : y;
+  };
+  ball(growFromBottom(cbY, rb, sB), rb, sB);
+  ball(growFromBottom(cmY, rm, sM), rm, sM);
+  ball(growFromBottom(chY, rh, sH), rh, sH);
   if (acc <= 0.001f) return;
 
   // Stick arms with twigs.
@@ -569,29 +586,34 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   }
 
   // Face: coal eyes and smile, carrot nose, rosy cheeks.
-  glow(Hex(0xFF8DA0), -0.066f, chY + 0.026f, 0.032f, 0.026f, 0.5f * accC);
-  glow(Hex(0xFF8DA0), 0.066f, chY + 0.026f, 0.032f, 0.026f, 0.5f * accC);
-  for (int side = -1; side <= 1; side += 2) {
-    const float ex = 0.04f * static_cast<float>(side);
-    p.circle(ex, chY - 0.016f, 0.0125f * accC, coal);
-    p.circle(ex - 0.003f, chY - 0.02f, 0.004f * accC, Hex(0xFFFFFF, 0.6f));
-  }
-  for (int i = 0; i < 5; ++i) {
-    const float u = (static_cast<float>(i) - 2.f) / 2.f;
-    p.circle(0.0225f * (static_cast<float>(i) - 2.f), chY + 0.044f + 0.013f * (1.f - u * u), 0.0075f * accC, coal);
-  }
-  if (carrot_) {
-    TransformScope ns(dc_);
-    ns.set(Xf(0.09f * accC, 0.09f * accC, 0.12f, -0.004f, chY + 0.012f));
-    p.fill(carrot_.Get(), Hex(0xF28A25));
-    p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f), 0.035f);
-    p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f), 0.03f);
-    p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f), 1.f * px / (0.09f * accC));
-  }
+  {
+    TransformScope face(dc_);
+    if (regrowth) face.set(ScaleAbout(accC, 0.f, chY));
+    glow(Hex(0xFF8DA0), -0.066f, chY + 0.026f, 0.032f, 0.026f, 0.5f * accC);
+    glow(Hex(0xFF8DA0), 0.066f, chY + 0.026f, 0.032f, 0.026f, 0.5f * accC);
+    for (int side = -1; side <= 1; side += 2) {
+      const float ex = 0.04f * static_cast<float>(side);
+      p.circle(ex, chY - 0.016f, 0.0125f * accC, coal);
+      p.circle(ex - 0.003f, chY - 0.02f, 0.004f * accC, Hex(0xFFFFFF, 0.6f));
+    }
+    for (int i = 0; i < 5; ++i) {
+      const float u = (static_cast<float>(i) - 2.f) / 2.f;
+      p.circle(0.0225f * (static_cast<float>(i) - 2.f), chY + 0.044f + 0.013f * (1.f - u * u), 0.0075f * accC, coal);
+    }
+    if (carrot_) {
+      TransformScope ns(dc_);
+      ns.set(Xf(0.09f * accC, 0.09f * accC, 0.12f, -0.004f, chY + 0.012f));
+      p.fill(carrot_.Get(), Hex(0xF28A25));
+      p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f), 0.035f);
+      p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f), 0.03f);
+      p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f), 1.f * px / (0.09f * accC));
+    }
 
+  }
   // Hat, dropped on with a little bounce and a jaunty tilt.
   TransformScope drop(dc_);
-  drop.set(MakeM(1.f, 0.f, 0.f, 1.f, 0.f, -(1.f - acc) * 0.2f));
+  if (regrowth) drop.set(ScaleAbout(accC, 0.f, -0.862f));
+  else drop.set(MakeM(1.f, 0.f, 0.f, 1.f, 0.f, -(1.f - acc) * 0.2f));
   TransformScope tilt(dc_);
   tilt.set(RotAbout(0.09f, 0.f, -0.86f));
   if (sm.hat == 1) {
@@ -646,10 +668,11 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
 // Snowman built from rolled balls: the balls keep the radii the user made,
 // stacked without gaps, and every accessory scales with the ball it sits on.
 void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,
-                                      float height, float wobble, bool highlight, float dressSeconds) {
+                                      float height, float wobble, bool highlight, float dressSeconds,
+                                      const SnowmanRegrowth* regrowth) {
   if (!dc_ || height < 4.f) return;
   ensureGeometry();
-  const SnowmanDress dress = SnowmanDressAt(dressSeconds);
+  const SnowmanDress dress = SnowmanDressAt(regrowth ? kSnowmanDressSeconds : dressSeconds);
   const SnowmanParts pr = SnowmanProportions(sm);
   const float px = 1.f / height;
   const float wob = f.reducedMotion ? 0.f : wobble;
@@ -663,7 +686,7 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   const float kT = pr.rh / 0.112f;
   const float kS = 0.5f * (kM + kT);
   // The three balls drop into place one after another with a small overshoot.
-  const auto ballScale = SnowmanRolledBallScales(dress.settle);
+  const auto ballScale = regrowth ? regrowth->ballScales : SnowmanRolledBallScales(dress.settle);
 
   TransformScope ts(dc_);
   ts.set(Xf(height, height, wob, base.x, base.y));
@@ -684,16 +707,27 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
       p.ring(0.f, yy[i], rr[i], Fade(Hex(0x8CD9FF), 0.85f), 2.f * px);
     }
   }
-  ball(pr.cbY, pr.rb * ballScale[0]);
-  if (pr.layers == 3) ball(pr.cmY, pr.rm * ballScale[1]);
-  ball(pr.chY, pr.rh * ballScale[2]);
+  if (regrowth) DrawSnowmanMound(pr.rb, regrowth->mound);
+  const auto growBall = [&](float y, float r, float scale) {
+    ball(regrowth ? y + r * (1.f - scale) : y, r * scale);
+  };
+  growBall(pr.cbY, pr.rb, ballScale[0]);
+  if (pr.layers == 3) growBall(pr.cmY, pr.rm, ballScale[1]);
+  growBall(pr.chY, pr.rh, ballScale[2]);
+  if (regrowth && regrowth->accessories <= 0.005f) return;
 
   // Accessories keep their original geometry but are scaled/placed with the
   // ball they belong to.
   auto withAcc = [&](float k, float pivotOldY, float newY, auto&& body) {
     TransformScope acc(dc_);
     acc.set(ScaleAbout(k, 0.f, pivotOldY) * D2D1::Matrix3x2F::Translation(0.f, newY - pivotOldY));
-    body();
+    if (regrowth) {
+      TransformScope pop(dc_);
+      pop.set(ScaleAbout(regrowth->accessories, 0.f, pivotOldY));
+      body();
+    } else {
+      body();
+    }
   };
 
   withAcc(kM, -0.515f, midY, [&]() {

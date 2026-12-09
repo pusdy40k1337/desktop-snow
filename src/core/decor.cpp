@@ -68,6 +68,33 @@ Vec2 UnrotateSnowmanPoint(Vec2 p, float angle) {
 
 }  // namespace
 
+float SnowmanRecovery::progress(double now) const {
+  if (lastContact < 0.0) return 1.f;
+  return static_cast<float>(clampd((now - lastContact - kSnowmanRecoveryDelay) /
+                                       kSnowmanRecoveryDuration, 0.0, 1.0));
+}
+
+bool SnowmanRecovery::interactive(double now) const {
+  return lastContact < 0.0 || now >= lastContact + kSnowmanRecoveryDelay + kSnowmanRecoveryDuration;
+}
+
+bool SnowmanRecovery::hit(double now) {
+  const bool first = interactive(now);
+  lastContact = now;
+  return first;
+}
+
+SnowmanRegrowth SnowmanRegrowthAt(float progress, bool reducedMotion) {
+  const auto stage = [progress](float from, float to) {
+    const float u = clampf((progress - from) / (to - from), 0.f, 1.f);
+    return u * u * (3.f - 2.f * u);
+  };
+  const float bottom = stage(0.f, 0.35f);
+  const float acc = clampf((progress - 0.90f) / (1.f - 0.90f), 0.f, 1.f);
+  return {{bottom, stage(0.35f, 0.70f), stage(0.70f, 0.90f)},
+          reducedMotion ? acc : SnowmanBuildSpring(acc), 1.f - bottom};
+}
+
 std::array<float, 4> SnowmanClassicBuildScales(float build) {
   build = clampf(build, 0.f, 1.f);
   return {SnowmanBuildSpring(build / 0.3f), SnowmanBuildSpring((build - 0.3f) / 0.25f),

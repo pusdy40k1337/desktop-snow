@@ -37,7 +37,8 @@ class DecorRenderer {
   // dresses in stages (see core/decor.h SnowmanDressAt).
   // wobble: lean angle in radians (window jolts, yeti scares).
   void DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                   float build, float wobble, bool highlight, float dressSeconds = 99.f);
+                   float build, float wobble, bool highlight, float dressSeconds = 99.f,
+                   const SnowmanRegrowth* regrowth = nullptr);
   // A snowman hit by the train: every piece (three balls, stick arms, coal
   // buttons, scarf, face with the carrot, hat) flies on its own pose from
   // core/knock.h and is rebuilt on the spot when the tumble ends.
@@ -45,9 +46,11 @@ class DecorRenderer {
                          double t, int dir, uint32_t seed);
   // Snowman assembled from rolled balls: keeps the user's actual radii.
   void DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                         float wobble, bool highlight, float dressSeconds = 99.f);
+                         float wobble, bool highlight, float dressSeconds = 99.f,
+                         const SnowmanRegrowth* regrowth = nullptr);
   // One physical piece thrown off a shattered snowman: the same shape, size and
   // colours it had on the snowman, at its own position and tumble angle.
+  void DrawSnowmanMound(float rb, float alpha);
   void DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
@@ -78,7 +81,8 @@ class DecorRenderer {
  private:
   void ensureGeometry();
   // Radial-gradient fills (brushes cached per kind + colour).
-  void shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox, float oy);
+  void shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox, float oy,
+                     float opacity = 1.f);
   void shadedGeometry(ID2D1Geometry* g, GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry,
                       float ox, float oy);
   void glow(const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float opacity);

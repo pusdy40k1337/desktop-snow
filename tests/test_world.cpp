@@ -1693,3 +1693,103 @@ TEST(snowplow_snowball_break_makes_particles_without_redepositing_snow) {
   CHECK_NEAR(w.surface(1)->pile.mass(), 0.f, 0.001);
   CHECK(ball.collectedVolume == 0 && ball.sweptVolume == 0);
 }
+
+TEST(snowplow_smashes_only_taskbar_snowmen_and_they_regrow_without_losing_customization) {
+  World w;
+  auto cfg = Quiet();
+  cfg.snowing = false;
+  cfg.autoSnowplow = false;
+  w.configure(cfg);
+  w.setMonitors(OneMonitor());
+  auto bar = Win(1, {0, 1040, 200, 1080}, 0);
+  bar.isTaskbar = true;
+  const auto window = Win(2, {0, 500, 200, 700}, 1);
+  std::vector<SnowmanDecor> snowmen{
+      MakeSnowmanFromBalls(11, 1.4f, 0.5f, 0.2f, 0.16f, 0.1f, 3, 2, 4),
+      MakeSnowmanFromBalls(12, 0.9f, 0.5f, 0.2f, 0.16f, 0.1f, 3, 6, 7)};
+  snowmen[0].anchor.taskbar = true;
+  SnowmanRecovery onBar, onWindow, freeDecor;
+  SnowmanDecor free = snowmen[0];
+  free.free = true;
+  const Vec2 base(100.f, 1042.5f);
+  constexpr float dt = 0.025f;
+  constexpr float height = 100.f;
+  double now = 0.0;
+  int bursts = 0;
+  auto step = [&] {
+    now += dt;
+    w.update(now, dt, {bar, window});
+    if (w.checkSnowplowSnowman(bar.id, snowmen[0], base, height, onBar)) ++bursts;
+    // Deliberately use the same geometry to ensure that support identity,
+    // not merely the difference in Y, protects window and free decorations.
+    CHECK(!w.checkSnowplowSnowman(window.id, snowmen[1], base, height, onWindow));
+    CHECK(!w.checkSnowplowSnowman(bar.id, free, base, height, freeDecor));
+  };
+  w.triggerSnowplow();
+  for (int i = 0; i < 70 && !bursts; ++i) step();
+  CHECK(bursts == 1);
+  CHECK(!onBar.interactive(now));
+  CHECK(onBar.progress(now) == 0.f);
+  CHECK(onWindow.interactive(now));
+  CHECK(freeDecor.interactive(now));
+  CHECK(snowmen.size() == 2);
+  CHECK(w.particles().size() == 30);
+  int chunks = 0;
+  for (const auto& p : w.particles()) {
+    CHECK(p.vx > 0.f && p.vy < 0.f && p.snowMass == 0.f);
+    if (p.snowChunk) ++chunks;
+  }
+  CHECK(chunks == 6);
+
+  for (int i = 0; i < 150 && w.surface(bar.id)->snowplow.active; ++i) step();
+  CHECK(!w.surface(bar.id)->snowplow.active);
+  const double firstPassEnd = onBar.lastContact;
+  for (int i = 0; i < 80 && onBar.progress(now) == 0.f; ++i) step();
+  CHECK(onBar.progress(now) > 0.f);
+  CHECK(!onBar.interactive(now));
+  w.triggerSnowplow();
+  for (int i = 0; i < 100 && onBar.lastContact == firstPassEnd; ++i) step();
+  CHECK(onBar.lastContact > firstPassEnd);
+  CHECK(onBar.progress(now) == 0.f);
+  CHECK(w.surface(bar.id)->snowplow.direction == -1);
+  CHECK(bursts == 1);
+
+  for (int i = 0; i < 300 && !onBar.interactive(now); ++i) step();
+  CHECK(bursts == 1);
+  CHECK(onBar.interactive(now));
+  CHECK(onBar.progress(now) == 1.f);
+  CHECK(snowmen.size() == 2);
+  CHECK(snowmen[0].id == 11);
+  CHECK(snowmen[0].anchor.taskbar);
+  CHECK_NEAR(bar.rect.left + snowmen[0].relX * bar.rect.width(), base.x, 0.001f);
+  CHECK_NEAR(snowmen[0].scale, 1.4f, 0.001f);
+  CHECK(snowmen[0].hatColor == 2 && snowmen[0].scarf == 4);
+  CHECK(MakeSnowmanHitShape(snowmen[0], base, height, 0.f, 1.f, 99.f).contains({base.x, base.y - 20.f}));
+}
+
+TEST(snowman_regrowth_builds_three_balls_then_pops_in_the_accessories) {
+  SnowmanRecovery recovery;
+  CHECK(recovery.hit(10.0));
+  CHECK(!recovery.interactive(14.24));
+  CHECK(recovery.interactive(14.25));
+  CHECK(recovery.progress(11.5) == 0.f);
+  CHECK_NEAR(recovery.progress(12.875), 0.5f, 0.0001f);
+  const auto impact = SnowmanRegrowthAt(0.f, false);
+  CHECK(impact.mound == 1.f);
+  CHECK_NEAR(impact.accessories, 0.f, 0.0001f);
+  for (float scale : impact.ballScales) CHECK(scale == 0.f);
+  const auto bottom = SnowmanRegrowthAt(0.175f, false);
+  CHECK_NEAR(bottom.ballScales[0], 0.5f, 0.0001f);
+  CHECK(bottom.ballScales[1] == 0.f && bottom.ballScales[2] == 0.f);
+  CHECK_NEAR(bottom.mound, 0.5f, 0.0001f);
+  const auto middle = SnowmanRegrowthAt(0.525f, false);
+  CHECK(middle.ballScales[0] == 1.f && middle.ballScales[2] == 0.f);
+  CHECK_NEAR(middle.ballScales[1], 0.5f, 0.0001f);
+  const auto head = SnowmanRegrowthAt(0.80f, false);
+  CHECK(head.ballScales[0] == 1.f && head.ballScales[1] == 1.f);
+  CHECK_NEAR(head.ballScales[2], 0.5f, 0.0001f);
+  CHECK_NEAR(head.accessories, 0.f, 0.0001f);
+  CHECK(SnowmanRegrowthAt(0.96f, false).accessories > 1.f);
+  CHECK(SnowmanRegrowthAt(0.96f, true).accessories < 1.f);
+  CHECK(SnowmanRegrowthAt(1.f, false).accessories == 1.f);
+}
