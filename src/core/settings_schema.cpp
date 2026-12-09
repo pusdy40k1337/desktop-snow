@@ -44,6 +44,9 @@ std::vector<SchemaItem> BuildItems() {
   // General
   v.push_back(Make(ItemId::Enabled, S::General, K::Toggle, UiStr::SettingEnabled, UiStr::DescEnabled));
   v.push_back(Make(ItemId::Startup, S::General, K::Toggle, UiStr::SettingStartup, UiStr::DescStartup));
+  v.push_back(Make(ItemId::AutoUpdate, S::General, K::Toggle, UiStr::AutoUpdate, UiStr::AutoUpdateHint));
+  v.push_back(Buttons(ItemId::CheckUpdates, S::General, UiStr::Updates, kNoText,
+                      {{"check-updates", UiStr::CheckUpdates}}));
   v.push_back(Choice(ItemId::Language, S::General, UiStr::SettingLanguage, UiStr::DescLanguage,
                      {{"auto", UiStr::OptAuto},
                       {"en", kNoText, "English"},
@@ -76,7 +79,7 @@ std::vector<SchemaItem> BuildItems() {
   v.push_back(Make(ItemId::Piles, S::Snow, K::Toggle, UiStr::SettingPiles, UiStr::DescPiles));
   v.push_back(Slider(ItemId::PileHeight, UiStr::SettingPileHeight, kNoText, 6, 120, 1));
   v.push_back(Make(ItemId::TaskbarPile, S::Snow, K::Toggle, UiStr::SettingTaskbar, UiStr::DescTaskbar));
-  v.push_back(Slider(ItemId::ShakeOff, UiStr::SettingShakeOff, UiStr::DescShakeOff, 300, 3000, 50));
+  v.push_back(Slider(ItemId::ShakeOff, UiStr::SettingShakeOff, UiStr::DescShakeOff, 0, 2500, 25));
   v.push_back(Make(ItemId::CursorSweep, S::Snow, K::Toggle, UiStr::SettingCursorSweep));
   v.push_back(Make(ItemId::Melt, S::Snow, K::Toggle, UiStr::SettingMelt, UiStr::DescMelt));
   v.push_back(Make(ItemId::DayNight, S::Snow, K::Toggle, UiStr::SettingDayNight, UiStr::DescDayNight));
@@ -94,6 +97,10 @@ std::vector<SchemaItem> BuildItems() {
   v.push_back(Make(ItemId::Santa, S::Decorations, K::Toggle, UiStr::SettingSanta, UiStr::DescSanta));
   v.push_back(Make(ItemId::Train, S::Decorations, K::Toggle, UiStr::SettingTrain, UiStr::DescTrain));
   v.push_back(Make(ItemId::TrainKnocks, S::Decorations, K::Toggle, UiStr::SettingTrainKnocks, UiStr::DescTrainKnocks));
+  v.push_back(Make(ItemId::AutoSnowplow, S::Decorations, K::Toggle, UiStr::SettingAutoSnowplow,
+                   UiStr::DescAutoSnowplow));
+  v.push_back(Buttons(ItemId::SummonSnowplow, S::Decorations, UiStr::SettingSnowplow, kNoText,
+                      {{"snowplow", UiStr::BtnSummonSnowplow}}));
   v.push_back(Make(ItemId::Snowballs, S::Decorations, K::Toggle, UiStr::SettingSnowballs, UiStr::DescSnowballs));
   v.push_back(Make(ItemId::Yeti, S::Decorations, K::Toggle, UiStr::SettingYeti, UiStr::DescYeti));
   v.push_back(Buttons(ItemId::CallNow, S::Decorations, UiStr::SettingCallNow, kNoText,
@@ -141,6 +148,7 @@ std::vector<SchemaItem> BuildItems() {
 bool* ToggleField(Settings& s, ItemId id) {
   switch (id) {
     case ItemId::Enabled: return &s.enabled;
+    case ItemId::AutoUpdate: return &s.autoUpdate;
     case ItemId::Startup: return &s.launchAtStartup;
     case ItemId::PauseFullscreen: return &s.pauseFullscreen;
     case ItemId::PauseMaximized: return &s.pauseMaximized;
@@ -154,6 +162,7 @@ bool* ToggleField(Settings& s, ItemId id) {
     case ItemId::Santa: return &s.extras.santa;
     case ItemId::Train: return &s.extras.train;
     case ItemId::TrainKnocks: return &s.extras.trainKnocksSnowmen;
+    case ItemId::AutoSnowplow: return &s.extras.autoSnowplow;
     case ItemId::Snowballs: return &s.extras.snowballs;
     case ItemId::Yeti: return &s.extras.yeti;
     case ItemId::DebugOverlay: return &s.debugOverlay;

@@ -1,6 +1,42 @@
-# Window/pile synchronisation: design, measurements, limits
+# Window snow tracking
 
-## Pipeline (per frame)
+## Event-driven window canvases
+
+The tracker thread owns the canvas HWNDs. On `EVENT_OBJECT_LOCATIONCHANGE`
+for a top-level `OBJID_WINDOW`, it reads fresh
+`DWMWA_EXTENDED_FRAME_BOUNDS` and applies the top-left delta to the canvas
+with `SetWindowPos`. This path keeps the canvas size and the existing
+DirectComposition pixels. Snow simulation uses measured frames and computes
+velocity for shedding. The canvas position uses the measured delta directly.
+[SetWindowPos](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwindowpos)
+
+The render thread paints premultiplied-alpha Direct2D into a compact
+DirectComposition surface and commits changed canvases together. Piles retain
+their cached path during interactive resizing. During a shrink the tracker
+clips a pile-only canvas to the fresh right edge until the renderer publishes
+the updated bounds. A DPI change updates the content on the next render pass.
+Hidden, minimized, cloaked and destroyed hosts lose their canvases. Monitor
+visibility clips canvases at fullscreen boundaries, and a full pause releases
+them before they are recreated on resume.
+
+Each canvas occupies the host's z-order band immediately above it. DWM
+handles occlusion by higher windows, including shaped windows and their
+shadows. The main overlay clips desktop-level content against measured
+visible window bodies. WinEvents from Desktop Snow itself are skipped. The
+tracker also repairs z-order on foreground changes and in its periodic scan.
+
+Windows delivers out-of-context WinEvents asynchronously. A host move and
+the corresponding canvas move can appear in different DWM frames, especially
+under load or when the host changes its occlusion, size, or monitor. Windows
+can coalesce events, and some z-order changes surface only on the safety scan.
+Content animation, width and DPI changes become visible when the render
+thread next commits pixels. The harness measures composed output and native
+placement separately. The historical measurements below predate this
+implementation. [SetWinEventHook](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setwineventhook)
+
+## Historical implementation and measurements
+
+### Previous full-screen-overlay pipeline (per frame)
 
 1. **Pace.** Read DirectComposition frame statistics (`nextEstimatedFrameTime`,
    composition rate; fallback `DwmGetCompositionTimingInfo`). Wait until the swap

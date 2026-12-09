@@ -252,6 +252,7 @@ UiAction ActionFor(const std::string& key, bool& ok) {
   if (key == "decorate") return UiAction::Decorate;
   if (key == "santa") return UiAction::Santa;
   if (key == "train") return UiAction::Train;
+  if (key == "snowplow") return UiAction::Snowplow;
   if (key == "yeti") return UiAction::Yeti;
   if (key == "clear-decorations") return UiAction::ClearDecorations;
   if (key == "clear-snowmen") return UiAction::ClearSnowmen;
@@ -260,6 +261,7 @@ UiAction ActionFor(const std::string& key, bool& ok) {
   if (key == "save-diagnostics") return UiAction::SaveDiagnostics;
   if (key == "open-settings-folder") return UiAction::OpenSettingsFolder;
   if (key == "open-log-folder") return UiAction::OpenLogFolder;
+  if (key == "check-updates") return UiAction::CheckUpdates;
   if (key == "reset") return UiAction::ResetDefaults;
   ok = false;
   return UiAction::Decorate;

@@ -1,5 +1,6 @@
 // Windows platform helpers: clocks, monitors, DPI, paths, power, autostart, logging.
 #pragma once
+#include "../core/updates.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,9 +10,11 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "../core/train_visibility.h"
 #include "../core/world.h"
 
 namespace snow::win {
@@ -45,12 +48,26 @@ uint16_t UiLanguagePrimaryId();
 
 std::wstring ExePath();
 std::wstring ExeDir();
-std::wstring AppDataDir();    // %APPDATA%\DesktopSnow (created)
-std::wstring LogDir();        // %LOCALAPPDATA%\DesktopSnow\logs (created)
+// How the app was delivered: the archive with the marker file is portable and
+// keeps settings and logs beside the exe; a lone exe keeps them in
+// %LOCALAPPDATA%\DesktopSnow and leaves its own folder untouched.
+AppMode LaunchMode();
+std::wstring AppDataDir();          // data folder for the current mode (created)
+std::wstring PreviousRoamingDir();  // the pre-portable %APPDATA%\DesktopSnow
+std::wstring LogDir();              // <data>\logs (created)
 std::wstring LegacySettingsPath();  // the Electron app's settings.json
 
 // Visible frame bounds (no invisible resize borders). Falls back to GetWindowRect.
 bool GetFrameBounds(HWND hwnd, RECT& out);
+std::optional<RectI> ReadExtendedFrame(HWND hwnd);
+std::vector<TrainWindow> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds);
+// Physical left button as seen by the low-level hook (GetAsyncKeyState stays 0
+// when the hook swallows a click).
+bool HookLeftButtonDown();
+void SetHookLeftButton(bool down);
+// The window currently inside a user move/resize loop (GUI_INMOVESIZE + LMB),
+// or nullptr. Works even for Explorer's custom frame.
+HWND WindowInMoveSize();
 bool IsCloaked(HWND hwnd);
 std::string ProcessName(DWORD pid);  // lower-case exe file name, cached
 std::string WindowTitle(HWND hwnd);
@@ -67,7 +84,8 @@ PowerState QueryPower();
 bool SystemAnimationsEnabled();
 
 bool AutostartEnabled();
-bool SetAutostart(bool enable, const std::wstring& args);
+bool SetAutostart(bool enable);
+void RefreshStartupPath();
 
 void LogInit(const std::wstring& instance, bool console, const std::wstring& file = {});
 void Log(const char* fmt, ...);

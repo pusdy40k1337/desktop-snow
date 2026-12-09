@@ -1,5 +1,6 @@
 // Decorations: persistent model + layout and hit-testing helpers (portable).
 #pragma once
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -12,7 +13,7 @@ enum class OrnamentKind : int { Bauble = 0, CandyCane = 1 };
 // Free-standing decorations: placed anywhere on the desktop (not attached to a
 // tree or a window edge). Hat/Scarf pieces can additionally be worn by a
 // snowman when dropped onto it.
-enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf };
+enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf, Gift, Wreath, Stocking, Bell };
 
 struct FreeDecor {
   uint32_t id = 0;
@@ -28,6 +29,8 @@ struct Ornament {
   OrnamentKind kind = OrnamentKind::Bauble;
   float u = 0.5f, v = 0.5f;  // position inside the tree box, 0..1 (v=0 top, v=1 bottom)
   int color = 0;             // index into the theme ornament palette
+  int paletteColor = -1;     // direct decor swatch; -1 keeps the legacy theme colour
+  float scale = 1.f;
 };
 
 struct TreeDecor {
@@ -37,7 +40,10 @@ struct TreeDecor {
   float scale = 1.0f;
   float grow = 1.0f;         // 0..1 growth animation progress (runtime, persisted as 1)
   bool star = false;
+  float starScale = 1.f;
   bool lights = false;
+  float lightsScale = 1.f;
+  int foliageColor = -1, lightsColor = -1, starColor = -1;  // -1 uses the original theme
   std::vector<Ornament> ornaments;
 };
 
@@ -81,6 +87,8 @@ struct SnowmanParts {
 };
 
 SnowmanParts SnowmanProportions(const SnowmanDecor& sm);
+std::array<float, 4> SnowmanClassicBuildScales(float build);
+std::array<float, 3> SnowmanRolledBallScales(float settle);
 
 // Turns a tower of rolled balls into a complete snowman: the real radii and
 // tier count are kept, and it is dressed immediately (hat, scarf, face,
@@ -99,6 +107,117 @@ inline SnowmanDecor MakeSnowmanFromBalls(uint32_t id, float scale, float relX, f
   s.hatColor = hatColor;
   s.scarf = scarfColor;
   return s;
+}
+
+// ---- dressing after the third ball -----------------------------------------
+// The finished tower dresses in stages: the three balls settle first, then the
+// buttons and the face, the carrot nose, the twig arms, the scarf, and finally
+// the hat drops onto the head. The weights ease out and slightly overlap.
+struct SnowmanDress {
+  float settle = 0.f;  // balls drop into place (springy scale)
+  float face = 0.f;    // eyes, smile, buttons
+  float nose = 0.f;
+  float arms = 0.f;
+  float scarf = 0.f;
+  float hat = 0.f;     // the hat descends in the last step
+  bool done() const { return hat >= 1.f; }
+};
+inline constexpr float kSnowmanDressSeconds = 0.9f;
+SnowmanDress SnowmanDressAt(float seconds);
+
+// ---- carrying and throwing a finished snowman -------------------------------
+// Grabbing lifts the snowman off its edge into the hand; releasing lets it fall
+// under gravity or throws it with the pointer impulse. Portable, so the carry
+// rules are unit-tested on Linux.
+inline constexpr float kSnowmanGravity = 2400.f;  // px/s², the same pull the snowballs feel
+
+struct SnowmanCarry {
+  bool held = false, flying = false;
+  Vec2 pos;     // base point (feet) in screen space
+  Vec2 offset;  // pointer -> base offset fixed at the grab
+  float vx = 0.f, vy = 0.f;
+  void grab(Vec2 base, Vec2 pointer);
+  void drag(Vec2 pointer);
+  void release(Vec2 impulse);
+  void step(float dt);                              // gravity while flying
+  void land(Vec2 base) { pos = base; vx = vy = 0.f; flying = held = false; }
+};
+
+// A gentle lowering stays whole; a hard hit scatters the balls again.
+inline constexpr float kSnowmanShatterSpeed = 980.f;  // px/s at the landing
+inline bool SnowmanShatters(float impactSpeed) { return impactSpeed >= kSnowmanShatterSpeed; }
+
+// Per-snowman lean spring: a click or a landing rocks only that instance, the
+// drift's shared wobble never moves its neighbours.
+struct SnowmanLean {
+  float angle = 0.f;  // radians, + leans right
+  float vel = 0.f;
+  void kick(float impulse) { vel += impulse; }
+  void step(float dt);  // damped spring, clamped to kSnowmanLeanLimit
+};
+inline constexpr float kSnowmanLeanLimit = 0.6f;
+
+// The real ball radii (px) a snowman scatters into, bottom first.
+struct SnowmanBalls {
+  int count = 3;
+  float radius[3] = {0.f, 0.f, 0.f};  // bottom, middle (0 when two tiers), top
+};
+SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height);
+
+// ---- the landed pieces of a shattered snowman -------------------------------
+// One rolled ball of a shattered snowman: its real radius and the exact spot
+// around the impact point where it starts its spread (never the canvas origin).
+struct ScatteredBall {
+  float radius = 0.f;
+  float localX = 0.f;   // along the edge, from its left, clamped inside the canvas
+  float flightX = 0.f;  // absolute x the ball starts from
+  float y = 0.f;        // absolute y at that layer's height on the snowman
+  float vx = 0.f, vy = 0.f;
+};
+int SnowmanScatterBalls(const SnowmanDecor& sm, float height, Vec2 impact, float edgeLeft, float edgeWidth,
+                        ScatteredBall out[3]);
+
+// ---- the landing tick of a finished snowman ---------------------------------
+// One tick decides everything: above the shatter threshold the snowman is gone
+// in that same tick (retire it from every draw list before any render), and only
+// its rolled balls and clothes remain; below it the snowman lands upright.
+struct SnowmanLanding {
+  bool scattered = false;  // gone now: it must never be drawn standing again
+  bool landed = false;     // soft landing: it stands on the drift
+  int ballCount = 0;       // the balls it left behind when it scatters
+  float ballRadius[3] = {};
+};
+SnowmanLanding LandFinishedSnowman(const SnowmanDecor& sm, float height, float impactSpeed);
+
+// ---- clothes and parts thrown off a shattered snowman -----------------------
+// Every accessory becomes its own physical piece: it keeps the snowman's look
+// (shape, size, colours), flies off with a spin, lands on the snow instead of
+// sinking into it, lies there and fades out after a few seconds.
+enum class SnowmanPropKind { Hat, Carrot, Scarf, ArmLeft, ArmRight, Coal };
+
+struct SnowmanProp {
+  SnowmanPropKind kind = SnowmanPropKind::Coal;
+  Vec2 pos;            // world position of the part's pivot
+  float vx = 0.f, vy = 0.f;
+  float rot = 0.f, vr = 0.f;  // the tumble that stays frozen once it lands
+  float size = 1.f;    // draw scale in px: the same multiplier the snowman used
+  float life = 0.f, maxLife = 6.f;
+  int palette = 0;     // hat / scarf colour index
+  bool landed = false;
+};
+
+// The full set of pieces a shattering snowman sheds (hat, carrot, scarf, two
+// twig arms and five pieces of coal), each at the exact part position and with
+// deterministic-per-seed impulses.
+std::vector<SnowmanProp> SpawnSnowmanProps(const SnowmanDecor& sm, Vec2 base, float height, uint32_t seed);
+// Gravity, the landing on the snow top `floorY` (with a small damped bounce),
+// then a frozen pose while the piece lies on the drift. False = lifetime over.
+bool AdvanceSnowmanProp(SnowmanProp& p, float dt, float floorY);
+// Fades out over the last fifth of the piece's life.
+inline float PropAlpha(const SnowmanProp& p) {
+  if (p.maxLife <= 0.f) return 0.f;
+  const float t = clampf(p.life / p.maxLife, 0.f, 1.f);
+  return t < 0.8f ? 1.f : clampf((1.f - t) / 0.2f, 0.f, 1.f);
 }
 
 struct DecorState {
@@ -128,11 +247,35 @@ constexpr int kMaxOrnamentsPerTree = 40;
 
 // Shared colour palette for free decorations, scarves and hats.
 constexpr int kDecorColorCount = 10;
+enum class DecorColorPart { None, SnowmanHat, SnowmanScarf, Free, Foliage, Lights, Star, Ornament };
+int* DecorColorSlot(DecorState& decor, DecorColorPart part, uint32_t id, int ornament = -1);
+bool SetPlacedDecorColor(DecorState& decor, DecorColorPart part, uint32_t id, int color, int ornament = -1);
 uint32_t DecorColorRgb(int index);  // wraps around
 
-// Nominal size (height in px at scale 1 / 96 DPI) and width-to-height ratio.
+// Nominal size in px at scale 1 / 96 DPI.
 float FreeDecorBaseSize(FreeKind kind);
-float FreeDecorAspect(FreeKind kind);
+bool FreeDecorHit(const FreeDecor& item, Vec2 center, float size, Vec2 point);
+RectI FreeDecorBounds(const FreeDecor& item, Vec2 center, float size);
+inline constexpr float kDecorMinScale = 0.5f, kDecorMaxScale = 2.5f;
+inline constexpr int kWholeDecor = -1, kTreeStar = -2, kTreeLights = -3;
+struct DecorSelection {
+  uint32_t id = 0;
+  int attachment = kWholeDecor;  // index of a tree ornament, or one of the named sentinels
+};
+float ClampDecorScale(float scale);
+float PlacedDecorScale(const DecorState& state, DecorSelection selection);
+bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps);
+bool ErasePlacedDecor(DecorState& state, DecorSelection selection);
+inline constexpr std::array<int, 3> kTreeGarlandBulbs{5, 7, 9};
+inline constexpr float kTreeGarlandPivotY = -0.52f;
+Vec2 TreeGarlandPoint(int row, float along);
+int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point);
+RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, float height);
+struct DecorSelectionLayout {
+  RectI frame, toolbar, scaleLabel;
+  std::array<RectI, 4> buttons;  // minus, plus, colour, delete
+};
+DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi);
 
 // Tree geometry: base = bottom centre of the trunk; height in px.
 struct TreeBox {
@@ -148,6 +291,18 @@ bool TreeScreenToLocal(Vec2 base, float height, Vec2 p, float& u, float& v);
 
 // Snowman geometry: base = point on the edge it stands on.
 struct SnowmanBox { float left, top, right, bottom; };
+// The interactive contour is independent of the much wider paint footprint.
+inline constexpr SnowmanBox kSnowmanTopHatRect{-0.063f, -0.995f, 0.063f, -0.866f};
+struct SnowmanHitShape {
+  Vec2 base;
+  float height = 0.f, angle = 0.f;
+  SnowmanParts body;
+  SnowmanBox hatRect{};
+  float hatScale = 1.f, hatPivotY = 0.f, hatTilt = 0.f, hatDrop = 0.f;
+  bool contains(Vec2 screen) const;
+};
+SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float height,
+                                    float angle, float build, float dressSeconds);
 SnowmanBox SnowmanBounds(Vec2 base, float height);
 float SnowmanHeightPx(float scale, float dpiScale);  // default ~92 DIP
 float TreeHeightPx(float scale, float dpiScale);     // default ~230 DIP
@@ -168,7 +323,7 @@ constexpr int kAnchorMinScore = 40;
 std::string NormalizeTitle(const std::string& title);
 
 // Decorate-mode palette (drawn by the overlay, hit-tested by the input catcher).
-enum class Tool : int { Tree = 0, Bauble, Lights, CandyCane, Star, Snowman, Hat, Scarf, Erase, Done, Count };
+enum class Tool : int { Tree = 0, Bauble, Lights, CandyCane, Star, Snowman, Hat, Scarf, Erase, Done, Gift, Wreath, Stocking, Bell, Count };
 struct PaletteButton { Tool tool; RectI rect; };
 struct PaletteLayout { RectI bar; std::vector<PaletteButton> buttons; };
 // left/top: absolute position of the bar; -1 (or anything off-screen) keeps the

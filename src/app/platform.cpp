@@ -1,6 +1,9 @@
 #include "platform.h"
+#include "../core/updates.h"
 
 #include "../core/fullscreen.h"
+#include "../core/resize.h"
+#include "../core/train_visibility.h"
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
@@ -9,6 +12,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <unordered_map>
 
@@ -108,9 +112,13 @@ bool IsWindows11() { return OsBuild() >= 22000; }
 uint16_t UiLanguagePrimaryId() { return static_cast<uint16_t>(PRIMARYLANGID(GetUserDefaultUILanguage())); }
 
 std::wstring ExePath() {
-  wchar_t buf[MAX_PATH * 2];
-  DWORD n = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-  return std::wstring(buf, n);
+  for (DWORD size = 512; size <= 32768; size *= 2) {
+    std::wstring path(size, L' ');
+    const DWORD n = GetModuleFileNameW(nullptr, path.data(), size);
+    if (!n) return {};
+    if (n < size) return path.substr(0, n);
+  }
+  return {};
 }
 
 std::wstring ExeDir() {
@@ -127,19 +135,83 @@ static std::wstring KnownFolder(REFKNOWNFOLDERID id) {
   return out;
 }
 
+// Reads up to a few KB of a file; empty when it is missing or unreadable.
+static std::string ReadHead(const std::wstring& path, size_t limit) {
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return {};
+  std::string out;
+  char buf[2048];
+  for (size_t total = 0; total < limit;) {
+    DWORD n = 0;
+    if (!ReadFile(f, buf, sizeof(buf), &n, nullptr) || !n) break;
+    out.append(buf, n);
+    total += n;
+  }
+  CloseHandle(f);
+  return out;
+}
+
+static bool FilePresent(const std::wstring& path) {
+  const DWORD attrs = GetFileAttributesW(path.c_str());
+  return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static bool IsDefaultInstallDir(const std::wstring& dir) {
+  const auto local = KnownFolder(FOLDERID_LocalAppData);
+  if (local.empty()) return false;
+  const auto normalize = [](std::filesystem::path p) {
+    auto result = p.lexically_normal().make_preferred().wstring();
+    // GetModuleFileNameW may preserve a long-path prefix from the launcher.
+    if (result.starts_with(LR"(\\?\UNC\)")) result = L"\\\\" + result.substr(8);
+    else if (result.starts_with(LR"(\\?\)")) result.erase(0, 4);
+    return result;
+  };
+  const auto wanted = normalize(std::filesystem::path(local) / L"Programs" / L"DesktopSnow");
+  const auto actual = normalize(dir);
+  return CompareStringOrdinal(actual.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+AppMode LaunchMode() {
+  static const AppMode mode = [] {
+    // Setup / Restart Manager may supply System32 as the working folder.
+    // Distribution markers belong to the executable, never the process CWD.
+    const std::wstring path = ExePath();
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return AppMode::Standalone;
+    const std::wstring dir = path.substr(0, slash);
+    const bool uninstaller = FilePresent(dir + L"\\unins000.exe");
+
+    // The archive ships an empty marker file; older portable builds only had a
+    // README that names the app, which counts as portable too.
+    const bool marker = FilePresent(dir + L"\\desktop-snow.portable");
+    const bool scripts = FilePresent(dir + L"\\START.cmd") || FilePresent(dir + L"\\TEST.cmd");
+    std::string readme = ReadHead(dir + L"\\README.md", 4096);
+    if (readme.empty()) readme = ReadHead(dir + L"\\README.txt", 4096);
+    return DetectAppMode(marker, readme, uninstaller, scripts, !uninstaller && IsDefaultInstallDir(dir));
+  }();
+  return mode;
+}
+
 std::wstring AppDataDir() {
-  std::wstring d = KnownFolder(FOLDERID_RoamingAppData);
+  // Portable: the app folder itself holds every file it writes.
+  if (LaunchMode() == AppMode::Portable) return ExeDir();
+  std::wstring d = KnownFolder(FOLDERID_LocalAppData);
   if (d.empty()) d = ExeDir();
   d += L"\\DesktopSnow";
   CreateDirectoryW(d.c_str(), nullptr);
   return d;
 }
 
-std::wstring LogDir() {
-  std::wstring d = KnownFolder(FOLDERID_LocalAppData);
-  if (d.empty()) d = ExeDir();
+std::wstring PreviousRoamingDir() {
+  std::wstring d = KnownFolder(FOLDERID_RoamingAppData);
+  if (d.empty()) return {};
   d += L"\\DesktopSnow";
-  CreateDirectoryW(d.c_str(), nullptr);
+  return d;
+}
+
+std::wstring LogDir() {
+  std::wstring d = AppDataDir();
   d += L"\\logs";
   CreateDirectoryW(d.c_str(), nullptr);
   return d;
@@ -151,9 +223,82 @@ std::wstring LegacySettingsPath() {
   return d + L"\\\x0421\x043D\x0435\x0433 \x043D\x0430 \x0434\x0435\x0441\x043A\x0442\x043E\x043F\x0435\\settings.json";
 }
 
+namespace {
+snow::HookButtonState g_hookButton;
+}
+
+bool HookLeftButtonDown() { return snow::HoldUsesHookFlag(g_hookButton.held()); }
+void SetHookLeftButton(bool down) {
+  if (down) g_hookButton.onDown();
+  else g_hookButton.onUp();
+}
+
 bool GetFrameBounds(HWND hwnd, RECT& out) {
   if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &out, sizeof(out)))) return true;
   return GetWindowRect(hwnd, &out) != FALSE;
+}
+
+std::optional<RectI> ReadExtendedFrame(HWND hwnd) {
+  RECT rect{};
+  if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect)))) return std::nullopt;
+  const RectI result(rect.left, rect.top, rect.right, rect.bottom);
+  return result.empty() ? std::nullopt : std::optional<RectI>{result};
+}
+
+std::vector<TrainWindow> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds) {
+  std::vector<TrainWindow> coverage;
+  struct Context {
+    RectI strip;
+    HWND dragging;
+    const RectI* dragBounds;
+    std::vector<TrainWindow>& coverage;
+  } context{strip, dragging, dragBounds, coverage};
+  EnumWindows(
+      [](HWND hwnd, LPARAM param) -> BOOL {
+        auto& ctx = *reinterpret_cast<Context*>(param);
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+        std::string cls = WindowClass(hwnd);
+        if (!IsTrainOccluderClass(cls)) return TRUE;
+
+        RectI bounds;
+        if (hwnd == ctx.dragging && ctx.dragBounds) {
+          bounds = *ctx.dragBounds;
+        } else {
+          RECT frame{};
+          const bool measured = hwnd == ctx.dragging
+              ? SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))
+              : GetFrameBounds(hwnd, frame);
+          if (!measured) return TRUE;
+          bounds = RectI(frame.left, frame.top, frame.right, frame.bottom);
+        }
+        if (!ctx.strip.intersects(bounds)) return TRUE;
+        DWORD cloaked = 0;
+        std::optional<bool> cloakState;
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))))
+          cloakState = cloaked != 0;
+        BYTE alpha = 255;
+        DWORD flags = 0;
+        if ((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
+            GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
+          return TRUE;
+        ctx.coverage.push_back({bounds, std::move(cls), true, false, cloakState});
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&context));
+  return coverage;
+}
+
+HWND WindowInMoveSize() {
+  if (!HookLeftButtonDown()) return nullptr;  // physical state from the hook, not GetAsyncKeyState
+  HWND fg = GetForegroundWindow();
+  if (!fg) return nullptr;
+  DWORD pid = 0;
+  const DWORD tid = GetWindowThreadProcessId(fg, &pid);
+  GUITHREADINFO gti{};
+  gti.cbSize = sizeof(gti);
+  if (!GetGUIThreadInfo(tid, &gti)) return nullptr;
+  if ((gti.flags & GUI_INMOVESIZE) && gti.hwndMoveSize) return gti.hwndMoveSize;
+  return nullptr;
 }
 
 bool IsCloaked(HWND hwnd) {
@@ -232,19 +377,29 @@ static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\
 static const wchar_t* kRunValue = L"DesktopSnow";
 
 bool AutostartEnabled() {
-  wchar_t buf[1024];
-  DWORD size = sizeof(buf);
-  return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS;
+  DWORD bytes = 0;
+  return RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_ANY, nullptr, nullptr, &bytes) == ERROR_SUCCESS;
 }
 
-bool SetAutostart(bool enable, const std::wstring& args) {
+void RefreshStartupPath() {
+  if (!AutostartEnabled()) return;
+  const auto expected = StartupCommand(ExePath());
+  if (expected.empty()) return;
+  std::wstring value(32770, L' ');
+  DWORD size = static_cast<DWORD>(value.size() * sizeof(wchar_t));
+  const LONG rc = RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, value.data(), &size);
+  if (rc == ERROR_SUCCESS && expected == value.c_str()) return;
+  if (AutostartEnabled() && !SetAutostart(true)) Log("Could not refresh Windows startup path");
+}
+
+bool SetAutostart(bool enable) {
+  const auto cmd = StartupCommand(ExePath());
+  if (enable && cmd.empty()) return false;
   HKEY key = nullptr;
   if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
     return false;
   LONG rc;
   if (enable) {
-    std::wstring cmd = L"\"" + ExePath() + L"\"";
-    if (!args.empty()) cmd += L" " + args;
     rc = RegSetValueExW(key, kRunValue, 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
                         static_cast<DWORD>((cmd.size() + 1) * sizeof(wchar_t)));
   } else {

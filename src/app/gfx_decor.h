@@ -33,9 +33,11 @@ class DecorRenderer {
 
   // base = point between the snowman's "feet" (on the window's top edge).
   // build: 0..1 build-up animation (bottom ball, middle, head, then accessories).
+  // dressSeconds: seconds since the tower was assembled; the rolled snowman
+  // dresses in stages (see core/decor.h SnowmanDressAt).
   // wobble: lean angle in radians (window jolts, yeti scares).
   void DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                   float build, float wobble, bool highlight);
+                   float build, float wobble, bool highlight, float dressSeconds = 99.f);
   // A snowman hit by the train: every piece (three balls, stick arms, coal
   // buttons, scarf, face with the carrot, hat) flies on its own pose from
   // core/knock.h and is rebuilt on the spot when the tumble ends.
@@ -43,9 +45,13 @@ class DecorRenderer {
                          double t, int dir, uint32_t seed);
   // Snowman assembled from rolled balls: keeps the user's actual radii.
   void DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                         float wobble, bool highlight);
+                         float wobble, bool highlight, float dressSeconds = 99.f);
+  // One physical piece thrown off a shattered snowman: the same shape, size and
+  // colours it had on the snowman, at its own position and tumble angle.
+  void DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p);
 
   void DrawSanta(const DecorFrame& f, const SantaState& s);
+  static float TrainHeight(const TrainState& train);
   void DrawTrain(const DecorFrame& f, const TrainState& t);
   void DrawYeti(const DecorFrame& f, const YetiState& y);
 
@@ -54,6 +60,13 @@ class DecorRenderer {
   // The snowball being rolled: a shaded ball with snow crust details spinning
   // with the ball (radius in px, spin in radians).
   void DrawSnowball(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float spin);
+  // Shatter debris: irregular chunks, cold grains and a powder-mist puff.
+  void DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float rot, uint32_t rgb,
+                     float alpha = 1.f);
+  void DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F centre, float radius, uint32_t rgb, float alpha = 1.f);
+  void DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float alpha);
+  // Motion streak for fast grains.
+  void DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width, uint32_t rgb);
 
   // Colour picker popup for hats/scarves.
   void DrawColorPicker(const DecorFrame& f, const ColorPickerLayout& layout, int selected);
@@ -74,6 +87,7 @@ class DecorRenderer {
   ID2D1DeviceContext* dc_ = nullptr;
   ID2D1Factory1* factory_ = nullptr;
   SolidBrush brush_;
+  ComPtr<ID2D1RadialGradientBrush> spray_;  // cached soft spray for grains
   RadialCache radial_;
   bool built_ = false;
   ComPtr<ID2D1StrokeStyle> roundCap_;   // round caps + joins for outlines and limbs

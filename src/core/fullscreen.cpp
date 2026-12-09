@@ -57,6 +57,7 @@ float WorkCoverage(const FsMonitor& m, const std::vector<FsWindow>& windows) {
     for (int gx = 0; gx < kGX; ++gx) {
       const long cx = m.work.left + (static_cast<long>(gx) * 2 + 1) * m.work.width() / (2 * kGX);
       for (const FsWindow& w : windows) {
+        if (!CanAffectFullscreenPause(w) || (w.borderlessTool && !w.screenCapture)) continue;
         if (cx >= w.frame.left && cx < w.frame.right && cy >= w.frame.top && cy < w.frame.bottom) {
           ++covered;
           break;
@@ -70,6 +71,20 @@ float WorkCoverage(const FsMonitor& m, const std::vector<FsWindow>& windows) {
 constexpr float kCollectiveCoverage = 0.90f;
 
 }  // namespace
+
+bool CanAffectFullscreenPause(const FsWindow& w) {
+  return w.visible && !w.minimized && !w.cloaked && !w.clickThrough && w.frame.width() >= 2 &&
+         w.frame.height() >= 2 && (!w.screenCapture || w.foreground) &&
+         (!w.layered || w.foreground || w.foregroundProcess) &&
+         (!w.borderlessTool || w.screenCapture || w.layered);
+}
+
+bool IsScreenCaptureWindow(std::string_view process, bool captioned) {
+  // The clipping host is transient. Captioned Snipping Tool windows are the
+  // normal editor and should still obey the usual maximise/fullscreen rules.
+  return process == "screenclippinghost.exe" || process == "screenclipping.exe" ||
+         (!captioned && (process == "snippingtool.exe" || process == "screensketch.exe"));
+}
 
 const char* PauseReasonName(PauseReason r) {
   switch (r) {
@@ -91,7 +106,7 @@ std::vector<PauseDecision> DecidePause(const std::vector<FsMonitor>& monitors, c
     // Exclusive-mode D3D: the app's monitor (all of them if we can't tell which).
     int mi = -1, wi = -1;
     for (size_t i = 0; i < windows.size(); ++i)
-      if (windows[i].foreground) {
+      if (windows[i].foreground && CanAffectFullscreenPause(windows[i])) {
         mi = MonitorOf(monitors, windows[i].frame);
         wi = static_cast<int>(i);
       }
@@ -111,12 +126,17 @@ std::vector<PauseDecision> DecidePause(const std::vector<FsMonitor>& monitors, c
     int coverIdx = -1, workIdx = -1, topIdx = -1;
     for (size_t k = 0; k < windows.size(); ++k) {
       const FsWindow& w = windows[k];
+      if (!CanAffectFullscreenPause(w)) continue;
       RectI x = w.frame.intersect(m.rect);
       if (x.width() < kMinOverlap || x.height() < kMinOverlap) continue;
-      if (topIdx < 0) topIdx = static_cast<int>(k);
       // The shell's own "busy" verdict tolerates apps that stop a little further short.
       int tol = kCoverTolerance + (w.foreground && shell == ShellNotifyState::Busy ? 2 : 0);
-      if (coverIdx < 0 && Covers(w.frame, m.rect, tol) && !OrdinaryMaximised(w, m, tol))
+      const bool coversMonitor = Covers(w.frame, m.rect, tol);
+      // Layered media viewers can also be borderless tool windows. Allow a
+      // fullscreen viewer without counting smaller palettes towards coverage.
+      if (w.borderlessTool && !w.screenCapture && !coversMonitor) continue;
+      if (topIdx < 0) topIdx = static_cast<int>(k);
+      if (coverIdx < 0 && coversMonitor && !OrdinaryMaximised(w, m, tol))
         coverIdx = static_cast<int>(k);
       if (workIdx < 0 && Covers(w.frame, m.work, tol)) workIdx = static_cast<int>(k);
     }

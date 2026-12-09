@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -25,12 +26,13 @@ namespace {
 
 enum : UINT {
   ID_ENABLED = 100,
-  ID_SETTINGS,
+  ID_SETTINGS, ID_STARTUP, ID_AUTO_UPDATE, ID_CHECK_UPDATE,
   ID_PAUSE_HOUR,
+  ID_SUMMON_SNOWPLOW,
   ID_QUIT,
 };
 
-enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW };
+enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_AUTO, T_UPDATE_POLL };
 constexpr UINT HK_TOGGLE = 1, HK_DECORATE = 2;
 constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 10;
 constexpr size_t kDiagHistory = 200;  // decision changes kept for "Copy diagnostics"
@@ -72,13 +74,26 @@ const char* App::T(Str s) const { return Tr(s, lang_); }
 
 void App::LoadState() {
   std::wstring dir = AppDataDir();
-  std::wstring file = dir + L"\\" + (opts_.instance == L"main" ? std::wstring(L"state.json") : opts_.instance + L".json");
+  std::wstring name = opts_.instance == L"main" ? std::wstring(L"state.json") : opts_.instance + L".json";
+  std::wstring file = dir + L"\\" + name;
+  // One-time move of the pre-portable roaming state (written by older builds)
+  // into the mode's own folder, so an update never loses the settings.
+  if (LaunchMode() != AppMode::Portable && !std::filesystem::exists(file)) {
+    const std::wstring roaming = PreviousRoamingDir();
+    if (!roaming.empty()) {
+      std::error_code ec;
+      const auto previous = std::filesystem::path(roaming + L"\\" + name);
+      if (std::filesystem::exists(previous, ec))
+        std::filesystem::copy_file(previous, file, std::filesystem::copy_options::skip_existing, ec);
+      if (!ec) Log("state: moved the roaming settings into %%LOCALAPPDATA%%");
+    }
+  }
   store_ = std::make_unique<StateStore>(std::filesystem::path(file));
   LoadResult r = store_->load(state_, std::filesystem::path(LegacySettingsPath()));
   Log("state: file=%d backup=%d quarantined=%d legacy=%d newer=%d %s", r.fromFile, r.fromBackup,
       r.corruptFileQuarantined, r.migratedLegacy, r.newerVersion, r.message.c_str());
   if (r.corruptFileQuarantined) Balloon(T(Str::TipStateRecovered));
-  // The registry is the source of truth for autostart (users can remove it in Task Manager).
+  if (opts_.interactive) RefreshStartupPath();
   state_.settings.launchAtStartup = AutostartEnabled();
   // The debug layer is opt-in only: a persisted debugOverlay flag is ignored
   // unless this run was started with --debug (TEST.cmd/harness pass it).
@@ -128,6 +143,7 @@ void App::PushConfig() {
   cfg.decorateMode = decorate_;
   cfg.activeTool = tool_;
   cfg.hoverId = hoverId_;
+  cfg.selection = decorSelection_;
   cfg.paletteLeft = state_.settings.paletteLeft;
   cfg.paletteTop = state_.settings.paletteTop;
   cfg.pickerOpen = colorPopup_.open;
@@ -199,42 +215,57 @@ std::string DescribeWindow(HWND h, const RECT* frame = nullptr) {
 }
 
 // Top-level windows that could be a fullscreen app or a maximised window, in
-// z-order (topmost first); `hwnds` gets the matching handles. Our own windows
-// are skipped except `ownAllowed` (the settings window: while it is on top
-// the user wants to see the snow they are adjusting).
-std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAllowed) {
+// z-order (topmost first); hwnds gets the matching handles. Skip our process.
+std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds) {
   struct Ctx {
     std::vector<FsWindow> out;
     std::vector<HWND>* hwnds;
     HWND fgRoot;
-    HWND ownAllowed;
+    DWORD fgPid;
     DWORD ownPid;
-  } ctx{{}, &hwnds, nullptr, ownAllowed, GetCurrentProcessId()};
+  } ctx{{}, &hwnds, nullptr, 0, GetCurrentProcessId()};
   hwnds.clear();
   HWND fg = GetForegroundWindow();
   ctx.fgRoot = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+  if (fg) GetWindowThreadProcessId(fg, &ctx.fgPid);
   EnumWindows(
       [](HWND h, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(lp);
-        if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        FsWindow w;
+        w.visible = IsWindowVisible(h) != FALSE;
+        w.minimized = IsIconic(h) != FALSE;
+        if (!w.visible || w.minimized) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid);
-        if ((pid == c->ownPid && h != c->ownAllowed) || IsCloaked(h)) return TRUE;
+        w.cloaked = IsCloaked(h);
+        if (pid == c->ownPid || w.cloaked) return TRUE;
         LONG style = GetWindowLongW(h, GWL_STYLE), ex = GetWindowLongW(h, GWL_EXSTYLE);
         if (style & WS_CHILD) return TRUE;
-        if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) return TRUE;  // click-through overlays (GPU overlays...)
-        if (ex & WS_EX_LAYERED) {
+        w.foreground = h == c->fgRoot;
+        w.foregroundProcess = pid != 0 && pid == c->fgPid;
+        w.layered = (ex & WS_EX_LAYERED) != 0;
+        w.clickThrough = (ex & WS_EX_TRANSPARENT) != 0;
+        if (w.layered) {
           BYTE alpha = 255;
           DWORD flags = 0;
           if (GetLayeredWindowAttributes(h, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return TRUE;
         }
         std::string cls = WindowClass(h);
-        if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsShellPopupClass(cls)) return TRUE;
-        // Shell thumbnails / tool popups must not influence the pause decision.
-        if ((ex & WS_EX_TOOLWINDOW) && (style & WS_CAPTION) != WS_CAPTION) return TRUE;
+        w.captioned = (style & WS_CAPTION) == WS_CAPTION;
+        w.borderlessTool = (ex & WS_EX_TOOLWINDOW) != 0 && !w.captioned;
+        // Resolve process names for the foreground or borderless windows,
+        // including a possible capture overlay still present behind the editor.
+        w.screenCapture = (w.foreground || !w.captioned) && IsScreenCaptureWindow(ProcessName(pid), w.captioned);
+        if (!w.screenCapture &&
+            (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsShellPopupClass(cls))) return TRUE;
         RECT r;
-        if (!GetFrameBounds(h, r) || r.right - r.left < 2 || r.bottom - r.top < 2) return TRUE;
-        FsWindow w;
+        // Borderless layered viewers draw to their window bounds; a DWM
+        // visible-frame inset can hide the strip that covers the taskbar.
+        if (w.layered && !w.captioned) {
+          if (!GetWindowRect(h, &r)) return TRUE;
+        } else if (!GetFrameBounds(h, r)) {
+          return TRUE;
+        }
         w.frame = RectI(r.left, r.top, r.right, r.bottom);
         w.topmost = (ex & WS_EX_TOPMOST) != 0;
         WINDOWPLACEMENT wp{};
@@ -242,9 +273,8 @@ std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAll
         const bool placedMax = GetWindowPlacement(h, &wp) && PlacementSaysMaximized(wp.showCmd, wp.flags);
         // Pause from the first frame of the restore animation, not after it.
         w.zoomed = IsZoomed(h) != FALSE || placedMax;
-        w.captioned = (style & WS_CAPTION) == WS_CAPTION;
         w.floating = (ex & WS_EX_TOOLWINDOW) != 0 || GetWindow(h, GW_OWNER) != nullptr;
-        w.foreground = h == c->fgRoot;
+        if (!CanAffectFullscreenPause(w)) return TRUE;
         c->out.push_back(w);
         c->hwnds->push_back(h);
         return TRUE;
@@ -264,17 +294,22 @@ void App::CheckFullscreen(bool immediate) {
   for (const auto& m : mons) fm.push_back(FsMonitor{m.info.rect, m.info.work});
   ShellNotifyState shell = QueryShellState(diagShell_);
   std::vector<HWND> hwnds;
-  std::vector<FsWindow> wins = FullscreenCandidates(hwnds, settingsWnd_.Hwnd());
+  std::vector<FsWindow> wins = FullscreenCandidates(hwnds);
   PauseOptions po;
   po.fullscreen = state_.settings.pauseFullscreen;
   po.maximized = state_.settings.pauseMaximized;
   std::vector<PauseDecision> dec = DecidePause(fm, wins, shell, po);
 
   std::vector<std::string> raw;
+  bool capturePause = false;
   std::vector<MonitorDiag> diag;
   std::string key;
   for (size_t i = 0; i < mons.size(); ++i) {
-    if (dec[i].pause) raw.push_back(mons[i].info.id);
+    if (dec[i].pause) {
+      raw.push_back(mons[i].info.id);
+      if (dec[i].window >= 0 && wins[static_cast<size_t>(dec[i].window)].screenCapture)
+        capturePause = true;
+    }
     MonitorDiag d;
     d.id = mons[i].info.id;
     d.rect = mons[i].info.rect;
@@ -304,7 +339,8 @@ void App::CheckFullscreen(bool immediate) {
   }
   std::sort(raw.begin(), raw.end());
 
-  bool changed;
+  const bool captureFinished = capturePauseActive_ && !capturePause;
+  capturePauseActive_ = capturePause;
   // Hiding must feel instant: the moment a monitor becomes paused, apply the
   // new set in this very frame (no debounce, no fade). Only resuming waits for
   // the debounce so alt-tabbing does not make the snow flicker.
@@ -314,16 +350,13 @@ void App::CheckFullscreen(bool immediate) {
     for (const auto& id : raw)
       if (std::find(applied.begin(), applied.end(), id) == applied.end()) newlyPaused = true;
   }
-  if (immediate || newlyPaused) {
-    changed = raw != fsDebounce_.applied();
-    fsDebounce_.reset(raw);
-  } else {
-    changed = fsDebounce_.update(Now(), raw);
-  }
+  // A dismissed/cloaked capture is not an Alt+Tab transition; resume without delay.
+  if (immediate || newlyPaused || captureFinished) fsDebounce_.reset(raw);
+  else fsDebounce_.update(Now(), raw);
   double due = fsDebounce_.pendingIn(Now());
   if (due >= 0) SetTimer(hwnd_, T_FS_DEBOUNCE, static_cast<UINT>(due * 1000.0) + 15, nullptr);
   else KillTimer(hwnd_, T_FS_DEBOUNCE);
-  if (!changed) {
+  if (hiddenMonitors_ == fsDebounce_.applied()) {
     if (diagChanged && state_.settings.debugOverlay) PushConfig();  // debug layer shows the decision
     return;
   }
@@ -368,7 +401,7 @@ std::string App::DiagnosticsReport() const {
   for (const std::string& line : DiagnosticsLines()) r += "  " + line + "\r\n";
   r += "\r\nTop-level windows in z-order (first 20 candidates):\r\n";
   std::vector<HWND> hwnds;
-  std::vector<FsWindow> wins = FullscreenCandidates(hwnds, settingsWnd_.Hwnd());
+  std::vector<FsWindow> wins = FullscreenCandidates(hwnds);
   for (size_t i = 0; i < hwnds.size() && i < 20; ++i) {
     RECT fr{wins[i].frame.left, wins[i].frame.top, wins[i].frame.right, wins[i].frame.bottom};
     r += Fmt("  %2zu %s%s\r\n", i, DescribeWindow(hwnds[i], &fr).c_str(), wins[i].foreground ? " foreground" : "");
@@ -416,6 +449,41 @@ void App::SaveDiagnostics() {
   std::wstring args = L"/select,\"" + path + L"\"";
   ShellExecuteW(nullptr, L"open", L"explorer.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
   Balloon(std::string(UiTr(UiStr::DiagSaved, lang_)) + " " + Narrow(path));
+}
+
+void App::QuickForegroundPause() {
+  if (opts_.harness) return;
+  if (!state_.settings.pauseFullscreen && !state_.settings.pauseMaximized) return;
+  // During a capture, poll rapidly even without new WinEvents or a foreground
+  // change. DWM can cloak an HWND without destroying it.
+  if (capturePauseActive_) {
+    CheckFullscreen();
+    return;
+  }
+  HWND fg = GetForegroundWindow();
+  fg = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+  if (!fg || fg == hwnd_ || (settingsWnd_.Hwnd() && fg == settingsWnd_.Hwnd()) ||
+      !IsWindowVisible(fg) || IsIconic(fg)) return;
+  RECT wr{};
+  if (!GetWindowRect(fg, &wr) || wr.right - wr.left < 2 || wr.bottom - wr.top < 2) return;
+  const HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+  for (const auto& m : EnumerateMonitors()) {
+    if (m.handle != mon) continue;
+    const bool maxed = state_.settings.pauseMaximized && IsZoomed(fg);
+    const bool coversWork = state_.settings.pauseMaximized && wr.left <= m.info.work.left &&
+                            wr.top <= m.info.work.top && wr.right >= m.info.work.right &&
+                            wr.bottom >= m.info.work.bottom;
+    const bool full = state_.settings.pauseFullscreen && wr.left <= m.info.rect.left &&
+                      wr.top <= m.info.rect.top && wr.right >= m.info.rect.right &&
+                      wr.bottom >= m.info.rect.bottom;
+    if ((maxed || coversWork || full) &&
+        std::find(hiddenMonitors_.begin(), hiddenMonitors_.end(), m.info.id) == hiddenMonitors_.end()) {
+      // Resolve the real state in the same path used by WinEvents and the
+      // fallback poll. A speculative hide here can outlive its HWND forever.
+      CheckFullscreen();
+    }
+    break;
+  }
 }
 
 void App::RegisterHotkeys() {
@@ -551,6 +619,7 @@ void App::Balloon(const std::string& text) {
 }
 
 void App::ShowMenu(POINT pt) {
+  SyncStartup();
   const Settings& s = state_.settings;
   auto item = [](HMENU m, UINT id, const std::wstring& text, bool checked, bool isDefault = false) {
     MENUITEMINFOW mi{};
@@ -565,6 +634,10 @@ void App::ShowMenu(POINT pt) {
   HMENU menu = CreatePopupMenu();
   item(menu, ID_ENABLED, W(T(Str::MenuEnabled)) + L"\t" + Widen(s.hotkeyToggle), s.enabled);
   item(menu, ID_SETTINGS, W(UiStr::TraySettings, lang_), false, true);
+  item(menu, ID_STARTUP, W(UiStr::SettingStartup, lang_), s.launchAtStartup);
+  item(menu, ID_AUTO_UPDATE, W(UiStr::AutoUpdate, lang_), s.autoUpdate);
+  item(menu, ID_CHECK_UPDATE, W(UiStr::CheckUpdates, lang_), false);
+  item(menu, ID_SUMMON_SNOWPLOW, W(UiStr::BtnSummonSnowplow, lang_), false);
   bool paused = pauseUntil_ > 0;
   item(menu, ID_PAUSE_HOUR, W(paused ? UiStr::TrayResume : UiStr::TrayPauseHour, lang_), false);
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -588,8 +661,19 @@ void App::OnCommand(UINT id) {
       ApplySettings(s);
       break;
     }
-    case ID_SETTINGS: settingsWnd_.Show(); break;
+    case ID_STARTUP:
+    case ID_AUTO_UPDATE: {
+      SyncStartup();
+      Settings s = state_.settings;
+      if (id == ID_STARTUP) s.launchAtStartup = !s.launchAtStartup;
+      else s.autoUpdate = !s.autoUpdate;
+      ApplySettings(s);
+      break;
+    }
+    case ID_CHECK_UPDATE: CheckUpdates(true); break;
+    case ID_SETTINGS: SyncStartup(); settingsWnd_.Show(); break;
     case ID_PAUSE_HOUR: SetPauseHour(pauseUntil_ <= 0); break;
+    case ID_SUMMON_SNOWPLOW: engine_.TriggerSnowplow(); break;
     case ID_QUIT: DestroyWindow(hwnd_); break;
   }
 }
@@ -605,9 +689,111 @@ void App::SetPauseHour(bool on) {
 
 // --------------------------------------------------------- settings window
 
+void App::SyncStartup() {
+  const bool enabled = AutostartEnabled();
+  if (enabled == state_.settings.launchAtStartup) return;
+  state_.settings.launchAtStartup = enabled;
+  if (settingsWnd_.IsOpen()) settingsWnd_.Refresh();
+}
+
+void App::ArmAutomaticUpdateTimer(uint64_t nowMs) {
+  const auto delay = updateSchedule_.WaitMs(nowMs);
+  if (delay) {
+    if (!SetTimer(hwnd_, T_UPDATE_AUTO, std::max<uint32_t>(1, *delay), nullptr))
+      Log("update: could not schedule the next automatic check");
+  } else {
+    KillTimer(hwnd_, T_UPDATE_AUTO);
+  }
+}
+
+void App::SyncAutomaticUpdateTimer() {
+  const auto now = GetTickCount64();
+  updateSchedule_.SetEnabled(opts_.interactive && state_.settings.autoUpdate, now);
+  ArmAutomaticUpdateTimer(now);
+}
+
+void App::CheckUpdates(bool manual) {
+  if (!opts_.interactive) {
+    if (manual) Balloon(UiTr(UiStr::OfflineMode, lang_));
+    return;
+  }
+  if (checking_.valid() || staging_.valid() || prompting_) {
+    if (manual) {
+      manualCheck_ = true;
+      Balloon(UiTr(UiStr::UpdateBusy, lang_));
+    }
+    return;
+  }
+  if (!manual && !state_.settings.autoUpdate) return;
+  manualCheck_ = manual;
+  try {
+    checking_ = std::async(std::launch::async, CheckReleases);
+    SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
+  } catch (const std::exception& e) {
+    Log("update: %s", e.what());
+    if (manual) {
+      const std::wstring message = W(UiStr::UpdateError, lang_) + L"\n\n" + Widen(e.what());
+      MessageBoxW(hwnd_, message.c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
+  }
+}
+
+void App::PollUpdate() {
+  using namespace std::chrono_literals;
+  if (!opts_.interactive || prompting_) return;
+  const bool installing = staging_.valid();
+  try {
+    if (installing) {
+      if (staging_.wait_for(0ms) != std::future_status::ready) return;
+      KillTimer(hwnd_, T_UPDATE_POLL);
+      LaunchInstaller(staging_.get());
+      DestroyWindow(hwnd_);  // normal WM_DESTROY cleanup posts WM_QUIT
+      return;
+    }
+    if (!checking_.valid() || checking_.wait_for(0ms) != std::future_status::ready) return;
+    KillTimer(hwnd_, T_UPDATE_POLL);
+    const auto release = checking_.get();
+    if (!manualCheck_ && !state_.settings.autoUpdate) return;
+    const HWND owner = settingsWnd_.IsOpen() ? settingsWnd_.Hwnd() : hwnd_;
+    // A rebuild keeps the number but changes the tag (v1.2.37-dent-pre after
+    // v1.2.37-pre), so a same-number tag different from ours is an update.
+    const bool newer = NewerVersion(release.tag, SNOW_VERSION) ||
+                       (SameVersionNumber(release.tag, SNOW_VERSION) && release.tag != SNOW_VERSION);
+    if (!newer) {
+      if (manualCheck_) MessageBoxW(owner, W(UiStr::UpToDate, lang_).c_str(), L"Desktop Snow",
+                                    MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+      return;
+    }
+    if (!updatePromptSession_.ShouldOffer(release, manualCheck_)) return;
+    auto message = W(UiStr::UpdatePrompt, lang_);
+    message.replace(message.find(L"{version}"), 9, Widen(release.tag));
+    prompting_ = true;
+    const int answer = MessageBoxW(owner, message.c_str(), L"Desktop Snow",
+                                   MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST | MB_DEFBUTTON2);
+    prompting_ = false;
+    if (!IsWindow(hwnd_)) return;
+    if (answer != IDYES) {
+      updatePromptSession_.Decline(release);
+      return;
+    }
+    staging_ = std::async(std::launch::async, StageRelease, release);
+    SetTimer(hwnd_, T_UPDATE_POLL, 200, nullptr);
+  } catch (const std::exception& e) {
+    KillTimer(hwnd_, T_UPDATE_POLL);
+    Log("update: %s", e.what());
+    if (manualCheck_ || installing) {
+      const std::wstring message = W(UiStr::UpdateError, lang_) + L"\n\n" + Widen(e.what());
+      MessageBoxW(hwnd_, message.c_str(), L"Desktop Snow", MB_OK | MB_ICONERROR | MB_TOPMOST);
+    }
+  }
+}
+
 void App::InitSettingsWindow() {
   SettingsHost host;
-  host.get = [this] { return state_.settings; };
+  host.get = [this] {
+    state_.settings.launchAtStartup = AutostartEnabled();
+    return state_.settings;
+  };
   host.set = [this](const Settings& s) { ApplySettings(s); };
   host.action = [this](UiAction a) { SettingsAction(a); };
   host.monitors = [] {
@@ -639,11 +825,13 @@ void App::InitSettingsWindow() {
 void App::ApplySettings(Settings s) {
   const Settings old = state_.settings;
   Sanitize(s);
-  if (s.launchAtStartup != old.launchAtStartup && !SetAutostart(s.launchAtStartup, L"")) {
-    Log("autostart: could not %s", s.launchAtStartup ? "enable" : "disable");
-    s.launchAtStartup = old.launchAtStartup;
+  if (s.launchAtStartup != old.launchAtStartup) {
+    if (!opts_.interactive || !SetAutostart(s.launchAtStartup))
+      Balloon(UiTr(opts_.interactive ? UiStr::StartupError : UiStr::OfflineMode, lang_));
   }
+  s.launchAtStartup = AutostartEnabled();
   state_.settings = s;
+  if (s.autoUpdate != old.autoUpdate) SyncAutomaticUpdateTimer();
   RefreshSystemState();
   if (s.language != old.language) AddTrayIcon();  // tooltip language
   if (s.hotkeyToggle != old.hotkeyToggle || s.hotkeyDecorate != old.hotkeyDecorate) RegisterHotkeys();
@@ -656,6 +844,7 @@ void App::ApplySettings(Settings s) {
 
 void App::SettingsAction(UiAction a) {
   switch (a) {
+    case UiAction::CheckUpdates: CheckUpdates(true); break;
     case UiAction::Decorate:
       settingsWnd_.Hide();
       EnterDecorate();
@@ -678,6 +867,7 @@ void App::SettingsAction(UiAction a) {
       break;
     case UiAction::Santa: engine_.Command(EngineCommand::Santa); break;
     case UiAction::Train: engine_.Command(EngineCommand::Train); break;
+    case UiAction::Snowplow: engine_.TriggerSnowplow(); break;
     case UiAction::Yeti: engine_.Command(EngineCommand::Yeti); break;
     case UiAction::CopyDiagnostics: CopyDiagnostics(); break;
     case UiAction::SaveDiagnostics: SaveDiagnostics(); break;
@@ -721,7 +911,7 @@ UiStatus App::Status() {
   st.diagnosticsLogging = DiagnosticsLogging();
   st.pausedForHour = pauseUntil_ > 0;
   st.fps = engine_.Fps();
-  st.build = SNOW_BUILD_ID;
+  st.build = SNOW_VERSION " / " SNOW_BUILD_ID;
   return st;
 }
 
@@ -763,33 +953,76 @@ void App::ExitDecorate() {
   for (HWND h : catchers_) DestroyWindow(h);
   catchers_.clear();
   hoverId_ = 0;
+  decorSelection_ = {};
   PushConfig();
   SaveNow();
 }
 
 int App::HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree) {
   engine_.GetDecorLayout(layout);
-  float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
-  // Snowmen and free decorations sit in front of the desktop trees: test them first.
+  const Vec2 point(static_cast<float>(pt.x), static_cast<float>(pt.y));
+  // Frontmost items take precedence; the native overlay remains click-through
+  // outside the editor. Use the painted shapes, not their layout rectangles.
   for (int pass = 0; pass < 2; ++pass) {
-    for (size_t i = 0; i < layout.size(); ++i) {
+    for (size_t i = layout.size(); i-- > 0;) {
       const auto& it = layout[i];
-      if (!it.visible) continue;
-      const bool isTreeItem = it.cls == 0;
-      if (isTreeItem != (pass == 1)) continue;
-      if (x < it.left || x >= it.right || y < it.top || y >= it.bottom) continue;
-      if (isTreeItem) {
+      if (!it.visible || (it.cls == 0) != (pass == 1)) continue;
+      const Vec2 base(it.baseX, it.baseY);
+      if (it.cls == 1) {
+        if (!it.snowman.contains(point)) continue;
+      } else if (it.cls == 2) {
+        FreeDecor shape;
+        shape.kind = it.freeKind;
+        shape.variant = it.freeVariant;
+        if (!FreeDecorHit(shape, base, it.height, point)) continue;
+      } else if (DecorSelectionAt(it, pt).attachment == kWholeDecor) {
         float u, v;
-        TreeScreenToLocal(Vec2(it.baseX, it.baseY), it.height, Vec2(x, y), u, v);
-        bool trunk = v >= 0.86f && std::fabs(u - 0.5f) < 0.1f;
-        bool star = v < 0.12f && std::fabs(u - 0.5f) < 0.12f;
-        if (!TreeFoliageContains(u, v) && !trunk && !star) continue;
+        if (!TreeScreenToLocal(base, it.height, point, u, v)) continue;
+        const bool trunk = v >= 0.86f && std::fabs(u - 0.5f) < 0.1f;
+        if (!TreeFoliageContains(u, v) && !trunk) continue;
       }
-      isTree = isTreeItem;
+      isTree = it.cls == 0;
       return static_cast<int>(i);
     }
   }
   return -1;
+}
+
+DecorSelection App::DecorSelectionAt(const DecorLayoutItem& item, POINT pt) const {
+  if (item.cls == 0) {
+    for (const auto& t : state_.decor.trees)
+      if (t.id == item.id)
+        return {item.id, HitTreeAttachment(t, {item.baseX, item.baseY}, item.height,
+                                          {static_cast<float>(pt.x), static_cast<float>(pt.y)})};
+  }
+  return {item.id, kWholeDecor};
+}
+
+DecorSelectionLayout App::SelectionControls(HMONITOR monitor, const RectI& work, float dpi) {
+  if (!decorSelection_.id) return {};
+  std::vector<DecorLayoutItem> layout;
+  engine_.GetDecorLayout(layout);
+  for (const auto& it : layout) {
+    if (it.id != decorSelection_.id || !it.visible) continue;
+    if (MonitorFromPoint(POINT{static_cast<LONG>(it.baseX), static_cast<LONG>(it.baseY) - 1},
+                         MONITOR_DEFAULTTONEAREST) != monitor) return {};
+    RectI bounds = DecorItemBounds(it);
+    if (decorSelection_.attachment != kWholeDecor) {
+      for (const auto& tree : state_.decor.trees)
+        if (tree.id == it.id)
+          bounds = TreeAttachmentBounds(tree, decorSelection_.attachment, {it.baseX, it.baseY}, it.height);
+    }
+    return LayoutDecorSelection(bounds, work, dpi);
+  }
+  return {};
+}
+
+void App::ResizeDecorSelection(DecorSelection target, float steps) {
+  if (!ResizePlacedDecor(state_.decor, target, steps)) return;
+  decorSelection_ = target;
+  PushDecor();
+  PushConfig();
+  ScheduleSave();
 }
 
 bool App::AnchorAt(POINT pt, WindowAnchor& anchor, float& relX, bool* overWindow) {
@@ -826,40 +1059,43 @@ bool App::AnchorAt(POINT pt, WindowAnchor& anchor, float& relX, bool* overWindow
   return true;
 }
 
-void App::OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected) {
+void App::OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected, int ornament) {
   colorPopup_.open = true;
   colorPopup_.target = target;
   colorPopup_.snowmanId = snowmanId;
   colorPopup_.freeId = freeId;
+  colorPopup_.ornament = ornament;
   colorPopup_.at = at;
   colorPopup_.selected = selected;
   PushConfig();
 }
 
-void App::ApplyPickerColor(int index) {
+void App::OpenSelectedDecorColor(uint32_t id, POINT at, int ornament) {
+  RestoreHoverPreview();
   DecorState& d = state_.decor;
-  const int c = ((index % kDecorColorCount) + kDecorColorCount) % kDecorColorCount;
-  if (colorPopup_.target == 1) {
-    for (auto& s : d.snowmen)
-      if (s.id == colorPopup_.snowmanId) {
-        s.hatColor = c;
-        previewSaved_ = s.hat;
-        previewActive_ = false;
-      }
-  } else if (colorPopup_.target == 2) {
-    for (auto& s : d.snowmen)
-      if (s.id == colorPopup_.snowmanId) {
-        s.scarf = c;
-        previewSaved_ = s.scarf;
-        previewActive_ = false;
-      }
-  } else if (colorPopup_.target == 3) {
-    for (auto& f : d.free)
-      if (f.id == colorPopup_.freeId) f.color = c;
-  }
-  colorPopup_.selected = c;
-  // The chosen colour also sticks for the next hats/scarves the user places.
-  state_.settings.decorColor = c;
+  auto open = [&](DecorColorPart part) {
+    auto* slot = DecorColorSlot(d, part, id, ornament);
+    if (!slot) return false;
+    OpenColorPicker(static_cast<int>(part), 0, id, at, *slot, ornament);
+    return true;
+  };
+  if (ornament == kTreeStar && open(DecorColorPart::Star)) return;
+  if (ornament == kTreeLights && open(DecorColorPart::Lights)) return;
+  if (ornament >= 0 && open(DecorColorPart::Ornament)) return;
+  if (tool_ == Tool::Lights && open(DecorColorPart::Lights)) return;
+  if (tool_ == Tool::Star && open(DecorColorPart::Star)) return;
+  if (open(DecorColorPart::Foliage) || open(DecorColorPart::Free)) return;
+  open(tool_ == Tool::Scarf ? DecorColorPart::SnowmanScarf : DecorColorPart::SnowmanHat);
+}
+
+void App::ApplyPickerColor(int index) {
+  const auto part = static_cast<DecorColorPart>(colorPopup_.target);
+  const uint32_t id = colorPopup_.snowmanId ? colorPopup_.snowmanId : colorPopup_.freeId;
+  RestoreHoverPreview();
+  if (!SetPlacedDecorColor(state_.decor, part, id, index, colorPopup_.ornament)) return;
+  colorPopup_.selected = index;
+  // The same swatch is the default for the next decoration the user places.
+  state_.settings.decorColor = index;
   PushConfig();
   PushDecor();
   ScheduleSave();
@@ -950,6 +1186,8 @@ void App::DecorClick(POINT pt) {
     d.free.push_back(f);
     return &d.free.back();
   };
+  const int preferredColor = state_.settings.decorColor;
+  auto colorOr = [&](int fallback) { return preferredColor >= 0 ? preferredColor % kDecorColorCount : fallback; };
   bool changed = false;
   switch (tool_) {
     case Tool::Tree:
@@ -961,6 +1199,7 @@ void App::DecorClick(POINT pt) {
         TreeDecor t;
         t.id = d.nextId++;
         t.monitor = monId;
+        t.foliageColor = colorOr(-1);
         const float h = TreeHeightPx(1.f, dpi);
         const float baseX = clampf(static_cast<float>(pt.x), static_cast<float>(work.left) + 20.f * dpi,
                                    static_cast<float>(work.right) - 20.f * dpi);
@@ -980,29 +1219,39 @@ void App::DecorClick(POINT pt) {
         o.u = u;
         o.v = v;
         o.color = colorCycle_++ % kDecorColorCount;
+        o.paletteColor = colorOr(-1);
         tree->ornaments.push_back(o);
         changed = true;
-      } else if (!man && !tree) {
-        if (spawnFree(tool_ == Tool::Bauble ? FreeKind::Bauble : FreeKind::CandyCane, colorCycle_++ % kDecorColorCount, 1))
+      } else if (!man && !tree && !freeItem) {
+        if (spawnFree(tool_ == Tool::Bauble ? FreeKind::Bauble : FreeKind::CandyCane,
+                      colorOr(colorCycle_++ % kDecorColorCount), 1))
           changed = true;
       }
       break;
     case Tool::Lights:
       if (tree) {
         tree->lights = !tree->lights;
+        if (tree->lights) {
+          if (tree->lightsColor < 0) tree->lightsColor = colorOr(-1);
+          OpenColorPicker(static_cast<int>(DecorColorPart::Lights), 0, tree->id, pt, tree->lightsColor);
+        }
         changed = true;
       }
       break;
     case Tool::Star:
       if (tree) {
         tree->star = !tree->star;
+        if (tree->star) {
+          if (tree->starColor < 0) tree->starColor = colorOr(-1);
+          OpenColorPicker(static_cast<int>(DecorColorPart::Star), 0, tree->id, pt, tree->starColor);
+        }
         changed = true;
-      } else if (!man) {
-        if (spawnFree(FreeKind::Star, 2, 1)) changed = true;
+      } else if (!man && !freeItem) {
+        if (spawnFree(FreeKind::Star, colorOr(2), 1)) changed = true;
       }
       break;
     case Tool::Snowman:
-      if (!man) {
+      if (!man && !tree && !freeItem) {
         if (static_cast<int>(d.snowmen.size()) >= kMaxSnowmen) break;
         SnowmanDecor s;
         s.id = d.nextId++;
@@ -1034,7 +1283,7 @@ void App::DecorClick(POINT pt) {
         }
         changed = true;
         OpenColorPicker(1, man->id, 0, pt, man->hatColor);
-      } else if (!tree) {
+      } else if (!tree && !freeItem) {
         const int col = state_.settings.decorColor >= 0 ? state_.settings.decorColor % kDecorColorCount
                                                         : colorCycle_++ % kDecorColorCount;
         FreeDecor* f = spawnFree(FreeKind::Hat, col, (colorCycle_ % 3) + 1);
@@ -1051,7 +1300,7 @@ void App::DecorClick(POINT pt) {
           previewSaved_ = man->scarf;
         }
         OpenColorPicker(2, man->id, 0, pt, man->scarf);
-      } else if (!tree) {
+      } else if (!tree && !freeItem) {
         const int col = state_.settings.decorColor >= 0 ? state_.settings.decorColor % kDecorColorCount
                                                         : colorCycle_++ % kDecorColorCount;
         FreeDecor* f = spawnFree(FreeKind::Scarf, col, 1);
@@ -1059,6 +1308,17 @@ void App::DecorClick(POINT pt) {
           changed = true;
           OpenColorPicker(3, 0, f->id, pt, f->color);
         }
+      }
+      break;
+    case Tool::Gift:
+    case Tool::Wreath:
+    case Tool::Stocking:
+    case Tool::Bell:
+      if (!tree && !man && !freeItem) {
+        const auto kind = tool_ == Tool::Gift ? FreeKind::Gift : tool_ == Tool::Wreath ? FreeKind::Wreath :
+                          tool_ == Tool::Stocking ? FreeKind::Stocking : FreeKind::Bell;
+        const int fallback = tool_ == Tool::Bell ? 2 : 0;
+        if (spawnFree(kind, colorOr(fallback), 1)) changed = true;
       }
       break;
     case Tool::Erase:
@@ -1144,7 +1404,9 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       GetMonitorInfoW(mon, &mi);
       const RectI work(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
       const float dpi = MonitorScale(mon);
+      const auto controls = dragging_ ? DecorSelectionLayout{} : SelectionControls(mon, work, dpi);
       auto overUi = [&](const PaletteLayout& pl, const RectI& hint) {
+        if (controls.toolbar.contains(pt.x, pt.y)) return true;
         if (PaletteUiHit(pl, pt.x, pt.y, 8)) return true;
         if (pt.x >= hint.left - 8 && pt.x < hint.right + 8 && pt.y >= hint.top - 8 && pt.y < hint.bottom + 8) return true;
         if (colorPopup_.open) {
@@ -1189,6 +1451,27 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         // The toolbar is a UI element: a press on it never reaches the canvas.
         PaletteLayout pl = LayoutPalette(work, dpi, state_.settings.paletteLeft, state_.settings.paletteTop);
         const RectI hint = HintRect(work, pl.bar, dpi);
+        for (size_t action = 0; action < controls.buttons.size(); ++action) {
+          if (!controls.buttons[action].contains(pt.x, pt.y)) continue;
+          RestoreHoverPreview();
+          if (action < 2) {
+            ResizeDecorSelection(decorSelection_, action == 0 ? -1.f : 1.f);
+          } else if (action == 2) {
+            OpenSelectedDecorColor(decorSelection_.id, pt, decorSelection_.attachment);
+          } else if (ErasePlacedDecor(state_.decor, decorSelection_)) {
+            decorSelection_ = {};
+            hoverId_ = 0;
+            PushDecor();
+            PushConfig();
+            ScheduleSave();
+          }
+          swallowUp_ = true;
+          return 0;
+        }
+        if (controls.toolbar.contains(pt.x, pt.y)) {
+          swallowUp_ = true;
+          return 0;
+        }
         if (PaletteUiHit(pl, pt.x, pt.y, 6)) {
           Tool t;
           if (PaletteHit(pl, pt.x, pt.y, t)) {
@@ -1255,7 +1538,10 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         pressed_ = true;
         dragging_ = false;
         pressPt_ = pt;
-        dragId_ = hit >= 0 ? layout[static_cast<size_t>(hit)].id : 0;
+        dragSelection_ = hit >= 0 ? DecorSelectionAt(layout[static_cast<size_t>(hit)], pt) : DecorSelection{};
+        dragId_ = dragSelection_.id;
+        decorSelection_ = dragSelection_;
+        PushConfig();
         if (hit >= 0) {
           const DecorLayoutItem& it = layout[static_cast<size_t>(hit)];
           dragKind_ = it.cls == 0 ? DragKind::Tree : (it.cls == 2 ? DragKind::Free : DragKind::Snowman);
@@ -1358,45 +1644,32 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       pressed_ = dragging_ = false;
       dragKind_ = DragKind::None;
       if (wasDrag) ScheduleSave();
-      else DecorClick(pt);
+      else if (tool_ == Tool::Erase && dragSelection_.attachment != kWholeDecor) {
+        if (ErasePlacedDecor(state_.decor, dragSelection_)) {
+          decorSelection_ = {};
+          hoverId_ = 0;
+          PushDecor();
+          PushConfig();
+          ScheduleSave();
+        }
+      } else if (dragSelection_.attachment == kWholeDecor || tool_ == Tool::Hat || tool_ == Tool::Scarf) {
+        DecorClick(pt);
+      }
+      dragSelection_ = {};
       return 0;
     }
     case WM_MOUSEWHEEL: {
-      POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};  // screen coordinates for the wheel
-      std::vector<DecorLayoutItem> layout;
-      bool isTree = false;
-      int hit = HitItem(pt, layout, isTree);
-      if (hit >= 0) {
-        const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / static_cast<float>(WHEEL_DELTA);
-        const float k = std::pow(1.1f, steps);
-        const uint32_t id = layout[static_cast<size_t>(hit)].id;
-        const int cls = layout[static_cast<size_t>(hit)].cls;
-        DecorState& d = state_.decor;
-        bool done = false;
-        if (cls == 0) {
-          for (auto& t : d.trees)
-            if (t.id == id) {
-              t.scale = clampf(t.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        } else if (cls == 1) {
-          for (auto& s : d.snowmen)
-            if (s.id == id) {
-              s.scale = clampf(s.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        } else {
-          for (auto& f : d.free)
-            if (f.id == id) {
-              f.scale = clampf(f.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        }
-        if (done) {
-          PushDecor();
-          ScheduleSave();
-        }
+      const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};  // screen coordinates for the wheel
+      if (colorPopup_.open || paletteDrag_) return 0;
+      DecorSelection target = dragging_ ? dragSelection_ : DecorSelection{};
+      if (!target.id) {
+        std::vector<DecorLayoutItem> layout;
+        bool isTree = false;
+        const int hit = HitItem(pt, layout, isTree);
+        if (hit >= 0) target = DecorSelectionAt(layout[static_cast<size_t>(hit)], pt);
       }
+      const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / static_cast<float>(WHEEL_DELTA);
+      ResizeDecorSelection(target, steps);
       return 0;
     }
     case WM_CLOSE:
@@ -1472,14 +1745,21 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         changed = true;
       }
       for (const auto& up : ups) {
+        if (up.removed) {  // shattered on the drift or fell off the screen
+          const auto before = state_.decor.snowmen.size();
+          std::erase_if(state_.decor.snowmen, [&](const SnowmanDecor& s) { return s.id == up.id; });
+          changed = changed || state_.decor.snowmen.size() != before;
+          continue;
+        }
         for (auto& s : state_.decor.snowmen) {
           if (s.id != up.id) continue;
           if (std::fabs(s.relX - up.relX) > 1e-4f) {
             s.relX = up.relX;
             changed = true;
           }
-          if (up.anchorChanged && !s.anchor.taskbar &&
-              (s.anchor.hwnd != up.anchor.hwnd || s.anchor.title != up.anchor.title)) {
+          if (up.anchorChanged && (s.anchor.taskbar != up.anchor.taskbar ||
+                                   s.anchor.hwnd != up.anchor.hwnd || s.anchor.title != up.anchor.title)) {
+            s.anchor.taskbar = up.anchor.taskbar;
             s.anchor.hwnd = up.anchor.hwnd;
             s.anchor.title = up.anchor.title;
             changed = true;
@@ -1498,7 +1778,19 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       return 0;
     case WM_TIMER:
       switch (w) {
+        case T_FAST_FS:
+          QuickForegroundPause();
+          break;
+        case T_UPDATE_AUTO: {
+          const auto now = GetTickCount64();
+          const bool due = updateSchedule_.TakeDue(now);
+          ArmAutomaticUpdateTimer(now);
+          if (due) CheckUpdates(false);
+          break;
+        }
+        case T_UPDATE_POLL: PollUpdate(); break;
         case T_FULLSCREEN:
+          if (settingsWnd_.IsOpen()) SyncStartup();
           CheckFullscreen();
           if (DiagnosticsLogging())
             for (const std::string& line : DiagnosticsLines()) Log("diag: %s", line.c_str());
@@ -1607,6 +1899,8 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       KillTimer(h, T_FS_DEBOUNCE);
       KillTimer(h, T_SLOW);
       KillTimer(h, T_PAUSE_HOUR);
+      KillTimer(h, T_UPDATE_AUTO);
+      KillTimer(h, T_UPDATE_POLL);
       for (HPOWERNOTIFY& pn : powerNotify_) {
         if (pn) UnregisterPowerSettingNotification(pn);
         pn = nullptr;
@@ -1627,19 +1921,55 @@ int App::Run(const LaunchOptions& opts) {
   opts_ = opts;
   g_app = this;
   LogInit(opts_.instance, opts_.console, opts_.logPath);
+  Log("launch: mode=%s interactive=%d updateRelaunch=%d", AppModeName(LaunchMode()), opts_.interactive ? 1 : 0,
+      opts_.updateRelaunch ? 1 : 0);
   Log("Desktop Snow %s starting (instance %s, Windows build %lu, harness %d)", SNOW_BUILD_ID,
       Narrow(opts_.instance).c_str(), OsBuild(), opts_.harness);
 
-  // Single instance per instance name.
+  // Single instance per instance name. An updater-started successor must take
+  // over: the previous process still holds the mutex while it shuts down, so
+  // when the update signal is present, wait a couple of seconds for it.
   std::wstring mutexName = L"Local\\DesktopSnow." + opts_.instance;
   HANDLE mutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
   std::wstring ctlClass = L"DesktopSnowControl." + opts_.instance;
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
-    HWND other = FindWindowW(ctlClass.c_str(), nullptr);
-    if (other) PostMessageW(other, WM_APP_SECOND_INSTANCE, 0, 0);
-    Log("another instance is running; exiting");
+    const HANDLE takeover = OpenEventW(SYNCHRONIZE, FALSE, L"Local\\DesktopSnow.Updating");
+    bool acquired = false;
+    if (takeover || opts_.updateRelaunch) {
+      Log("update handover: waiting for the previous instance to release the mutex");
+      for (int attempt = 0; attempt < 30; ++attempt) {
+        if (mutex) CloseHandle(mutex);
+        Sleep(100);
+        mutex = CreateMutexW(nullptr, TRUE, mutexName.c_str());
+        if (GetLastError() != ERROR_ALREADY_EXISTS) {
+          acquired = true;
+          break;
+        }
+      }
+      Log(acquired ? "update handover: the new instance is taking over" : "update handover: the mutex stayed busy");
+      if (takeover) CloseHandle(takeover);
+    }
+    if (!acquired) {
+      HWND other = FindWindowW(ctlClass.c_str(), nullptr);
+      if (other) PostMessageW(other, WM_APP_SECOND_INSTANCE, 0, 0);
+      Log("another instance is running; exiting");
+      if (mutex) CloseHandle(mutex);
+      return 0;
+    }
+  }
+
+  // Local CI entry point: exercise the same Setup handoff with the main mutex
+  // held, without depending on a published release or a network download.
+  if (!opts_.applySetup.empty()) {
+    int code = 0;
+    try {
+      snow::win::LaunchSetupUpdate(std::filesystem::absolute(opts_.applySetup));
+    } catch (const std::exception& e) {
+      Log("update: Setup handoff failed: %s", e.what());
+      code = 2;
+    }
     if (mutex) CloseHandle(mutex);
-    return 0;
+    return code;
   }
 
   HINSTANCE hinst = GetModuleHandleW(nullptr);
@@ -1666,9 +1996,13 @@ int App::Run(const LaunchOptions& opts) {
   ChangeWindowMessageFilterEx(hwnd_, taskbarCreatedMsg_, MSGFLT_ALLOW, nullptr);
 
   LoadState();
+  if (opts_.noPause) {
+    state_.settings.pauseFullscreen = false;
+    state_.settings.pauseMaximized = false;
+  }
   RefreshSystemState();
   if (!opts_.harness) InitSettingsWindow();
-  tracker_.Start(hwnd_);
+  tracker_.Start(hwnd_, opts_.harness);
   engine_.Start(opts_, &tracker_, hwnd_);
   PushConfig();
   PushDecor();
@@ -1681,7 +2015,9 @@ int App::Run(const LaunchOptions& opts) {
   // Fullscreen: WinEvents (foreground, foreground moved/resized, windows shown,
   // hidden, closed) trigger a check; this timer is the fallback.
   CheckFullscreen(true);
+  SyncAutomaticUpdateTimer();
   SetTimer(hwnd_, T_FULLSCREEN, 500, nullptr);
+  SetTimer(hwnd_, T_FAST_FS, 45, nullptr);
   SetTimer(hwnd_, T_SLOW, 30000, nullptr);
   if (opts_.trainNow) SetTimer(hwnd_, T_TRAIN_NOW, 2000, nullptr);
   if (!opts_.harness && !opts_.noPersist && state_.decor.trees.empty() && state_.decor.snowmen.empty() &&
@@ -1719,6 +2055,17 @@ int App::Run(const LaunchOptions& opts) {
   }
 
   Log("shutting down");
+  // A normal quit during a confirmed download must not leave an installer
+  // behind or restart an application the user has just closed.
+  if (staging_.valid()) {
+    try {
+      const auto stage = staging_.get();
+      std::error_code ignored;
+      std::filesystem::remove_all(stage, ignored);
+    } catch (const std::exception& e) {
+      Log("update cancelled: %s", e.what());
+    }
+  }
   ExitDecorate();
   SaveNow();
   engine_.Stop();

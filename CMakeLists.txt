@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(DesktopSnow VERSION 1.1.11 LANGUAGES CXX)
+project(DesktopSnow VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,15 +60,18 @@ endif()
 if(WIN32)
   file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/app/*.cpp)
   add_executable(DesktopSnow WIN32 ${APP_SOURCES} ${CMAKE_SOURCE_DIR}/res/app.rc)
-  target_link_libraries(DesktopSnow PRIVATE snowcore
+  target_compile_definitions(DesktopSnow PRIVATE SNOW_VERSION="v${PROJECT_VERSION}")
+  target_link_libraries(DesktopSnow PRIVATE snowcore winhttp
     d3d11 dxgi d2d1 dwrite dcomp dwmapi shcore wtsapi32 powrprof windowscodecs
-    shell32 shlwapi ole32 oleaut32 user32 gdi32 advapi32 winmm uuid dbghelp)
+    shell32 shlwapi ole32 oleaut32 user32 gdi32 advapi32 winmm uuid dbghelp version)
   if(MSVC)
     # The manifest (PerMonitorV2 DPI awareness) is embedded through app.rc.
     target_link_options(DesktopSnow PRIVATE /MANIFEST:NO)
   endif()
   if(MINGW)
-    target_link_options(DesktopSnow PRIVATE -municode -static)
+    # Fully static: the exe must run on any Windows box with no libgcc,
+    # libstdc++ or winpthread DLLs beside it.
+    target_link_options(DesktopSnow PRIVATE -municode -static -static-libgcc -static-libstdc++)
   endif()
 
   file(GLOB HARNESS_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/harness/*.cpp)
@@ -77,7 +80,7 @@ if(WIN32)
     target_include_directories(SnowHarness PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(SnowHarness PRIVATE d3d11 dxgi dwmapi user32 gdi32 winmm shcore ole32 uuid)
     if(MINGW)
-      target_link_options(SnowHarness PRIVATE -municode -static)
+      target_link_options(SnowHarness PRIVATE -municode -static -static-libgcc -static-libstdc++)
     endif()
   endif()
 

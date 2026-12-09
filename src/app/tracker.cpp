@@ -1,11 +1,19 @@
 #include "tracker.h"
 
+#include "../core/drag_motion.h"
+#include "../core/fullscreen.h"
+
 #include <dwmapi.h>
+#include <synchapi.h>
+#include <winuser.h>
 
 #include <algorithm>
 
 #ifndef DWMWA_WINDOW_CORNER_PREFERENCE
 #define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
 #endif
 
 namespace snow::win {
@@ -13,6 +21,7 @@ namespace snow::win {
 namespace {
 WindowTracker* g_tracker = nullptr;  // WinEvent callbacks carry no user data
 DWORD g_ownPid = 0;
+constexpr double kSettleMargin = 0.0001;  // s past a canvas lead's settle time
 
 float CornerRadiusFor(HWND hwnd, LONG style, float scale) {
   if (!IsWindows11() || IsZoomed(hwnd)) return 0.f;
@@ -25,7 +34,7 @@ float CornerRadiusFor(HWND hwnd, LONG style, float scale) {
 }
 }  // namespace
 
-bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
+bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out) const {
   if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
   DWORD pid = 0;
   GetWindowThreadProcessId(hwnd, &pid);
@@ -36,7 +45,20 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
   if (style & WS_CHILD) return false;
   std::string cls = WindowClass(hwnd);
   bool taskbar = cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
+  // Desktop wallpaper hosts are not windows for snow purposes: they would sit
+  // under the taskbar and swallow its clicks.
+  if (!taskbar && (cls == "Progman" || cls == "WorkerW")) return false;
   if (!taskbar && IsShellPopupClass(cls)) return false;
+  // Tray flyouts and context/popup surfaces never host snow: otherwise the
+  // drift sits on them and dumps onto the taskbar when they close.
+  if (!taskbar && (cls == "NotifyIconOverflowWindow" || cls == "#32768" ||
+                   cls == "Windows.UI.Core.CoreWindow" || cls == "Xaml_WindowedPopupClass" ||
+                   cls == "TopLevelWindowForOverflowXamlIsland"))
+    return false;
+  const bool measurementTarget = measurementMode_ && cls == "SnowHarnessTarget";
+  if (!taskbar && !measurementTarget && (style & WS_POPUP) && (style & WS_CAPTION) != WS_CAPTION &&
+      (style & WS_THICKFRAME) == 0)
+    return false;
   // Floating tool windows without a title (shell previews, helper popups) must
   // never host snow: hovering taskbar icons used to tear the taskbar drift.
   if (!taskbar && (ex & WS_EX_TOOLWINDOW) && (style & WS_CAPTION) != WS_CAPTION) return false;
@@ -46,8 +68,16 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
     DWORD flags = 0;
     if (GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return false;
   }
-  RECT r;
-  if (!GetFrameBounds(hwnd, r)) return false;
+  RECT raw{}, after{}, r{};
+  const bool haveRaw = GetWindowRect(hwnd, &raw) != FALSE;
+  const bool haveVisible = SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof r));
+  if (!haveRaw && !haveVisible) return false;
+  if (haveVisible && haveRaw && GetWindowRect(hwnd, &after)) {
+    out.inset = MeasuredFrameInset(RectI(raw.left, raw.top, raw.right, raw.bottom),
+                                   RectI(r.left, r.top, r.right, r.bottom),
+                                   RectI(after.left, after.top, after.right, after.bottom));
+  }
+  if (!haveVisible && haveRaw) r = raw;
   int w = r.right - r.left, h = r.bottom - r.top;
   if (w < 2 || h < 2) return false;
 
@@ -75,16 +105,15 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out, bool withText) {
                     h >= static_cast<int>(48 * out.scale) && !IsZoomed(hwnd) &&
                     r.top > mi.rcWork.top + 1;  // maximised / snapped to the top: no room for snow
   }
-  if (withText) {
-    out.process = ProcessName(pid);
-    out.title = WindowTitle(hwnd);
-  }
+  out.process = ProcessName(pid);
+  out.title = WindowTitle(hwnd);
   return true;
 }
 
-bool WindowTracker::Start(HWND notify) {
+bool WindowTracker::Start(HWND notify, bool measurementMode) {
   if (running_) return true;
   notify_ = notify;
+  measurementMode_ = measurementMode;
   g_tracker = this;
   g_ownPid = GetCurrentProcessId();
   stopEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -124,8 +153,8 @@ void WindowTracker::TakeDestroyed(std::vector<HWND>& out) {
 void WindowTracker::RequestRescan() { rescan_ = true; }
 
 void CALLBACK WindowTracker::OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD,
-                                     DWORD) {
-  if (g_tracker) g_tracker->Handle(event, hwnd, idObject, idChild);
+                                     DWORD eventTime) {
+  if (g_tracker) g_tracker->Handle(event, hwnd, idObject, idChild, eventTime);
 }
 
 void WindowTracker::PostFullscreenCheck() {
@@ -135,24 +164,42 @@ void WindowTracker::PostFullscreenCheck() {
   PostMessageW(notify_, WM_APP_FS_CHECK, 0, 0);
 }
 
-void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) {
+void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime) {
+  if (event == EVENT_OBJECT_REORDER) {
+    if (!hwnd || idChild != CHILDID_SELF) return;
+    // The desktop container can report a change to its top-level children.
+    // Client-object reorders inside application windows concern their controls.
+    if (hwnd == GetDesktopWindow()) {
+      if (idObject != OBJID_WINDOW && idObject != OBJID_CLIENT) return;
+    } else if (idObject != OBJID_WINDOW || GetAncestor(hwnd, GA_ROOT) != hwnd) {
+      return;
+    }
+    dirtyOrder_ = dirtyStructure_ = true;
+    return;
+  }
+  // Explorer generates dozens of LOCATIONCHANGE events for its child controls
+  // while a window is resized: drop everything that is not a top-level window
+  // before doing any work at all.
+  if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+  const HWND ancestor = hwnd ? GetAncestor(hwnd, GA_ROOT) : nullptr;
+  if (!WindowEventIsTopLevel(idObject == OBJID_WINDOW, idChild == CHILDID_SELF, ancestor && ancestor != hwnd))
+    return;
   switch (event) {
     case EVENT_OBJECT_LOCATIONCHANGE: {
-      if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-      if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
-      double now = Now();
+      if (!hwnd || ancestor != hwnd) return;
+      canvases_.LocationChanged(hwnd);
+      const double now = Now() - static_cast<DWORD>(GetTickCount() - eventTime) / 1000.0;
       {
         std::lock_guard<std::mutex> lock(mu_);
         HotWindow& h = hot_[hwnd];
-        if (h.hwnd && now - h.lastEvent < 0.1) {
+        if (h.hwnd && now > h.lastEvent && now - h.lastEvent < 0.1) {
           double iv = now - h.lastEvent;
           h.interval = h.interval > 0 ? h.interval * 0.8 + iv * 0.2 : iv;
         }
         h.hwnd = hwnd;
-        h.lastEvent = now;
+        h.lastEvent = std::max(h.lastEvent, now);
       }
-      if (std::find(dirtyRects_.begin(), dirtyRects_.end(), hwnd) == dirtyRects_.end()) dirtyRects_.push_back(hwnd);
-      if (hwnd == GetForegroundWindow()) PostFullscreenCheck();  // F11, video player going fullscreen
+      if (!resizing_.load() && hwnd == GetForegroundWindow()) PostFullscreenCheck();
       return;
     }
     case EVENT_SYSTEM_MOVESIZESTART:
@@ -166,11 +213,15 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) 
         h.lastEvent = Now();
         dirtyStructure_ = true;
       }
-      if (event == EVENT_SYSTEM_MOVESIZEEND) PostFullscreenCheck();
+      if (event == EVENT_SYSTEM_MOVESIZEEND) {
+        canvases_.LocationChanged(hwnd);
+        PostFullscreenCheck();
+      }
       return;
     }
     case EVENT_OBJECT_DESTROY: {
       if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+      canvases_.HostHidden(hwnd);
       bool tracked = false;
       {
         std::lock_guard<std::mutex> lock(mu_);
@@ -195,22 +246,27 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild) 
     case EVENT_OBJECT_CLOAKED:
     case EVENT_OBJECT_UNCLOAKED: {
       if (!hwnd || idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
-      bool root = GetAncestor(hwnd, GA_ROOT) == hwnd;
+      const bool root = ancestor == hwnd;
       if (!root && event != EVENT_OBJECT_HIDE) return;
+      if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) canvases_.HostHidden(hwnd);
+      else if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_UNCLOAKED) canvases_.RepairOrder();
       dirtyStructure_ = true;
       if (root && event != EVENT_OBJECT_CREATE) PostFullscreenCheck();
       return;
     }
     case EVENT_SYSTEM_FOREGROUND:
+      canvases_.RepairOrder();
       dirtyStructure_ = true;
       if (notify_) PostMessageW(notify_, WM_APP_FOREGROUND, 0, 0);
       return;
     case EVENT_SYSTEM_MINIMIZESTART:
     case EVENT_SYSTEM_MINIMIZEEND:
+      if (event == EVENT_SYSTEM_MINIMIZESTART) canvases_.HostHidden(hwnd);
       dirtyStructure_ = true;
       PostFullscreenCheck();
       return;
     case EVENT_SYSTEM_DESKTOPSWITCH:
+      canvases_.Refresh();
       dirtyStructure_ = true;
       return;
     default:
@@ -232,56 +288,39 @@ void WindowTracker::Publish(std::shared_ptr<TrackerSnapshot> snap) {
 }
 
 void WindowTracker::FullRebuild() {
+  canvases_.Refresh();
   auto snap = std::make_shared<TrackerSnapshot>();
   struct Ctx {
+    const WindowTracker* tracker;
     TrackerSnapshot* snap;
     int z;
-  } ctx{snap.get(), 0};
+  } ctx{this, snap.get(), 0};
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(lp);
         TrackedWindow w;
-        if (Describe(hwnd, w, true)) {
+        if (c->tracker->Describe(hwnd, w)) {
           w.z = c->z++;
           c->snap->windows.push_back(std::move(w));
         }
         return TRUE;
       },
       reinterpret_cast<LPARAM>(&ctx));
+  if (const auto previous = Snapshot()) {
+    for (auto& window : snap->windows) {
+      if (window.inset) continue;
+      const auto old = std::find_if(previous->windows.begin(), previous->windows.end(),
+                                    [&](const TrackedWindow& w) { return w.hwnd == window.hwnd && w.pid == window.pid; });
+      if (old != previous->windows.end()) window.inset = old->inset;
+    }
+  }
   Publish(std::move(snap));
   dirtyStructure_ = false;
-  dirtyRects_.clear();
   lastFull_ = lastRebuild_ = Now();
 }
 
-void WindowTracker::UpdateRects() {
-  std::shared_ptr<const TrackerSnapshot> cur = Snapshot();
-  if (!cur) {
-    FullRebuild();
-    return;
-  }
-  auto snap = std::make_shared<TrackerSnapshot>(*cur);
-  for (HWND h : dirtyRects_) {
-    for (auto& w : snap->windows) {
-      if (w.hwnd != h) continue;
-      TrackedWindow fresh;
-      if (!Describe(h, fresh, false)) {
-        dirtyStructure_ = true;  // became invisible / cloaked: needs a full pass
-        break;
-      }
-      fresh.z = w.z;
-      fresh.process = std::move(w.process);
-      fresh.title = std::move(w.title);
-      w = std::move(fresh);
-      break;
-    }
-  }
-  dirtyRects_.clear();
-  Publish(std::move(snap));
-  lastRebuild_ = Now();
-}
-
 void WindowTracker::ThreadMain() {
+  canvases_.Start();
   // Hook only the event ranges we need; out-of-context, skipping our own process.
   const DWORD flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
   const DWORD ranges[][2] = {
@@ -289,8 +328,9 @@ void WindowTracker::ThreadMain() {
       {EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND},
       {EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND},
       {EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH},
-      {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},  // CREATE, DESTROY, SHOW, HIDE
       {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE},
+      {EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER},
+      {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},  // CREATE, DESTROY, SHOW, HIDE
       {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
   };
   std::vector<HWINEVENTHOOK> hooks;
@@ -301,31 +341,79 @@ void WindowTracker::ThreadMain() {
   }
   Log("tracker: %zu hooks installed", hooks.size());
   FullRebuild();
+  // Wakes the loop when an applied canvas lead must settle on its host frame.
+  HANDLE settleTimer =
+      CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!settleTimer) settleTimer = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
 
+  constexpr double orderRepairInterval = 1.0;
+  double lastOrderRepair = lastFull_;
   while (running_) {
     double now = Now();
     DWORD timeout = 1000;
-    if (dirtyStructure_ || !dirtyRects_.empty() || rescan_) {
+    if (!resizing_.load() && (dirtyStructure_ || rescan_)) {
       double wait = lastRebuild_ + 0.004 - now;  // coalesce bursts, at most ~250 Hz
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
-    } else {
-      double wait = lastFull_ + 1.0 - now;  // safety net: z-order changes have no event
+    } else if (!resizing_.load()) {
+      double wait = lastFull_ + 1.0 - now;
       timeout = wait <= 0 ? 0 : static_cast<DWORD>(wait * 1000.0) + 1;
     }
-    DWORD rc = MsgWaitForMultipleObjectsEx(1, &stopEvent_, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    const double orderWait = lastOrderRepair + orderRepairInterval - now;
+    timeout = std::min(timeout, orderWait <= 0 ? DWORD{0} : static_cast<DWORD>(orderWait * 1000.0) + 1);
+    if (const double settle = canvases_.NextSettle(); settle > 0) {
+      const double wait = settle + kSettleMargin - now;
+      if (wait <= 0) {
+        timeout = 0;
+      } else {
+        timeout = std::min(timeout, static_cast<DWORD>(wait * 1000.0) + 1);
+        if (settleTimer) {
+          LARGE_INTEGER due{};
+          due.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(wait * 1e7));  // relative, 100 ns
+          SetWaitableTimer(settleTimer, &due, 0, nullptr, nullptr, FALSE);
+        }
+      }
+    }
+    const HANDLE waits[] = {stopEvent_, settleTimer};
+    DWORD rc = MsgWaitForMultipleObjectsEx(settleTimer ? 2 : 1, waits, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
     if (rc == WAIT_OBJECT_0) break;
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {  // WinEvent callbacks run in here
+      if (!msg.hwnd && msg.message == kSyncCanvasWindows) {
+        canvases_.Sync();
+        continue;
+      }
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
     }
+    canvases_.Settle(Now());
     now = Now();
     if (rescan_.exchange(false)) dirtyStructure_ = true;
-    if (now - lastRebuild_ < 0.004 && (dirtyStructure_ || !dirtyRects_.empty())) continue;
-    if (dirtyStructure_ || now - lastFull_ >= 1.0) FullRebuild();
-    else if (!dirtyRects_.empty()) UpdateRects();
+    bool resizeLoop = false;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      for (const auto& [h, w] : hot_)
+        if (w.moveSize) {
+          resizeLoop = true;
+          break;
+        }
+    }
+    // The engine samples the moving window directly during the loop.
+    if (DwmReadAllowed(resizeLoop || resizing_.load()) && now - lastRebuild_ >= 0.004 &&
+        (dirtyStructure_ || now - lastFull_ >= 1.0)) {
+      dirtyOrder_ = false;
+      FullRebuild();
+      lastOrderRepair = lastFull_;
+    } else if (dirtyOrder_ || now - lastOrderRepair >= orderRepairInterval) {
+      // Some z-order changes arrive without a WinEvent. Repair without DWM
+      // reads even while move/resize suppresses a full tracker rebuild.
+      dirtyOrder_ = false;
+      canvases_.RepairOrder();
+      lastOrderRepair = Now();
+    }
   }
+  if (settleTimer) CloseHandle(settleTimer);
   for (HWINEVENTHOOK h : hooks) UnhookWinEvent(h);
+  canvases_.Stop();
   Log("tracker: hooks removed");
 }
 

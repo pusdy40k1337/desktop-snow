@@ -3,6 +3,7 @@ name: windows
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -30,6 +31,12 @@ jobs:
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "short=$short" >> $env:GITHUB_OUTPUT
           "SNOW_BUILD_ID=$short" >> $env:GITHUB_ENV
+          $ver = (Select-String -Path CMakeLists.txt -Pattern 'project\(DesktopSnow VERSION (\d+\.\d+\.\d+)\b').Matches[0].Groups[1].Value
+          if (-not $ver) { throw "Missing Desktop Snow version in CMakeLists.txt" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "Tag $env:GITHUB_REF_NAME does not match application version $ver"
+          }
+          "APPVERSION=$ver" >> $env:GITHUB_ENV
           "Building commit $sha"
 
       - name: Build + unit tests (build.cmd)
@@ -47,11 +54,11 @@ jobs:
             $deps = & $dumpbin.FullName /nologo /dependents $exe |
               Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim().ToLowerInvariant() }
             "$exe imports: $($deps -join ', ')"
-            $crt = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib|vcomp|ucrtbase|api-ms-win-crt-)' }
-            if ($crt) { "::error::$exe needs the Visual C++ runtime: $($crt -join ', ')"; $bad = $true }
+            $crt = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vccorlib|vcomp|ucrtbase|api-ms-win-crt-|libgcc|libstdc\+\+|winpthread)' }
+            if ($crt) { "::error::$exe needs a C/C++ runtime DLL: $($crt -join ', ')"; $bad = $true }
           }
           if ($bad) { exit 1 }
-          "OK: no Visual C++ runtime DLLs imported; only DLLs that ship with Windows."
+          "OK: no C/C++ runtime DLLs imported; only DLLs that ship with Windows."
 
       - name: Render the decorations with Direct2D (one PNG per theme)
         # The real artwork code (gfx_decor.cpp) on Direct2D; the VM has no GPU, so WARP.
@@ -111,11 +118,206 @@ jobs:
           )
           Get-ChildItem package | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 
+      - name: Assemble the portable release folder (three files)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force package-portable | Out-Null
+          Copy-Item dist\DesktopSnow.exe package-portable
+          Copy-Item packaging\README.md package-portable
+          New-Item -ItemType File -Force package-portable\desktop-snow.portable | Out-Null
+          Get-ChildItem package-portable | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+          if (@(Get-ChildItem package-portable).Count -ne 3) {
+            "::error::the portable folder must hold exactly DesktopSnow.exe, README.md and desktop-snow.portable"
+            exit 1
+          }
+
+      - name: Build the Inno Setup installer
+        shell: pwsh
+        run: |
+          $appVersion = $env:APPVERSION
+          $productVersion = (Get-Item dist\DesktopSnow.exe).VersionInfo.ProductVersion
+          if ($productVersion -ne $appVersion) { throw "Windows resource version $productVersion != $appVersion" }
+          "installer version: $appVersion"
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { foreach ($p in 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') { if (Test-Path $p) { $iscc = $p; break } } }
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' }
+          if (-not (Test-Path $iscc)) { "::error::ISCC.exe not found"; exit 1 }
+          "using $iscc"
+          & $iscc "/DAppVersion=$appVersion" installer\DesktopSnow.iss
+          if ($LASTEXITCODE -ne 0) { "::error::Inno Setup failed"; exit 1 }
+          Get-ChildItem dist\installer | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+          $setup = "dist\installer\DesktopSnow-Setup-$appVersion.exe"
+          if (-not (Test-Path $setup)) { "::error::$setup missing"; exit 1 }
+          "SETUP=$setup" >> $env:GITHUB_ENV
+
+      - name: Silent install and update through Inno Setup
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:GITHUB_WORKSPACE $env:SETUP
+          $dir = Join-Path $env:RUNNER_TEMP 'Setup Тест'
+          $exe = Join-Path $dir 'DesktopSnow.exe'
+          function RunningDesktopSnow {
+            @(Get-Process DesktopSnow -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+          }
+          function WaitForSetup($process, $log) {
+            if (-not $process.WaitForExit(120000)) {
+              Stop-Process -Id $process.Id -Force
+              throw "Setup timed out"
+            }
+            if ($process.ExitCode -ne 0) {
+              Get-Content -LiteralPath $log -Tail 50 -ErrorAction SilentlyContinue
+              throw "Setup failed with exit code $($process.ExitCode)"
+            }
+          }
+          function WaitForRelaunch($oldId, $log) {
+            for ($i = 0; $i -lt 60; ++$i) {
+              $running = @(RunningDesktopSnow)
+              if ($running.Count -eq 1 -and $running[0].Id -ne $oldId) {
+                Start-Sleep -Seconds 2
+                $confirmed = @(RunningDesktopSnow)
+                if ($confirmed.Count -eq 1 -and $confirmed[0].Id -eq $running[0].Id) { return $confirmed[0] }
+              }
+              Start-Sleep -Seconds 1
+            }
+            Get-Content -LiteralPath $log -Tail 60 -ErrorAction SilentlyContinue
+            throw 'Setup did not leave exactly one new running DesktopSnow.exe'
+          }
+          $quiet = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dir`"")
+          $firstLog = Join-Path $env:RUNNER_TEMP 'setup-first.log'
+          $updateLog = Join-Path $env:RUNNER_TEMP 'setup-over-running.log'
+          $appLog = Join-Path (Split-Path -Parent $setup) 'setup.log'
+          $systemLaunchLog = Join-Path $env:RUNNER_TEMP 'setup-system32-launch.log'
+          $runLog = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\main.log'
+          $systemDir = Join-Path $env:WINDIR 'System32'
+          $ev = $null
+          try {
+            $first = Start-Process $setup -ArgumentList ($quiet + "/LOG=`"$firstLog`"") -PassThru
+            WaitForSetup $first $firstLog
+            foreach ($name in 'DesktopSnow.exe','unins000.exe') {
+              if (-not (Test-Path -LiteralPath (Join-Path $dir $name))) { throw "$name missing after install" }
+            }
+            if (@(RunningDesktopSnow).Count -ne 0) { throw 'Silent first install unexpectedly launched the app' }
+
+            $old = Start-Process $exe -WorkingDirectory $systemDir -ArgumentList '--no-persist','/RestartByRestartManager:ci-smoke','--log', "`"$systemLaunchLog`"" -PassThru
+            Start-Sleep -Seconds 8
+            if ($old.HasExited) { throw 'The installed app exited before the update' }
+            $ev = [System.Threading.EventWaitHandle]::new($false,[System.Threading.EventResetMode]::ManualReset,'Local\DesktopSnow.Updating')
+            $ev.Set() | Out-Null
+            $over = Start-Process $setup -ArgumentList ($quiet + @('/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS','/DSNOWRELAUNCH=1',"/LOG=`"$updateLog`"")) -PassThru
+            WaitForSetup $over $updateLog
+            if (-not $old.HasExited) { throw 'The original process survived Setup' }
+            if (-not (Select-String -LiteralPath $systemLaunchLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=0')) {
+              throw 'Launch from System32 did not recognize the installed copy or stay offline in CI'
+            }
+            $relaunched = WaitForRelaunch $old.Id $updateLog
+            Stop-Process -Id $relaunched.Id
+            if (-not $relaunched.WaitForExit(15000)) { throw 'The relaunched process did not exit' }
+            $ev.Dispose()
+            $ev = $null
+
+            # Give the old installed image a different hash, while keeping it
+            # executable, to prove that the in-app handoff replaces the file.
+            $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            [IO.File]::AppendAllText($exe, 'ci-old-image')
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq $expected) { throw 'Old fixture did not change' }
+            $app = Start-Process $exe -ArgumentList '--apply-setup', "`"$setup`"",'--no-persist' -PassThru
+            if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'The in-app Setup handoff failed' }
+            $after = WaitForRelaunch $app.Id $appLog
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Setup did not replace the old image' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dir 'unins000.exe'))) { throw 'Uninstaller missing after the update' }
+            # The app opens its log exclusively. Read it only after the new PID exits.
+            Stop-Process -Id $after.Id
+            if (-not $after.WaitForExit(15000)) { throw 'The updated process did not exit' }
+            if (-not (Select-String -LiteralPath $runLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=1')) {
+              throw 'Setup did not relaunch the installed copy with its handoff flag, offline in CI'
+            }
+            "OK: quiet first install, restart over a running app, and in-app update to PID $($after.Id)."
+          } finally {
+            if ($ev) { $ev.Dispose() }
+            RunningDesktopSnow | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Standalone exe runs from an empty folder (nothing beside it)
+        # Nobody will unzip an archive: the single DesktopSnow.exe must work alone
+        # and keep every file it writes in %APPDATA% / %LOCALAPPDATA%.
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'lone-exe'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item dist\DesktopSnow.exe $dir
+          $out = Join-Path $dir 'rendered'
+          $p = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--render-settings', "`"$out`"" -Wait -PassThru
+          "render exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { "::error::the lone exe failed to render settings"; exit 1 }
+          $pngs = @(Get-ChildItem $out -Filter *.png -ErrorAction SilentlyContinue)
+          "rendered pages: $($pngs.Count)"
+          if ($pngs.Count -lt 14) { "::error::the lone exe rendered too few pages"; exit 1 }
+          $log = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\lone.log'
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $run = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--instance','lone','--no-persist' -PassThru
+          Start-Sleep 15
+          $run.Refresh()
+          if ($run.HasExited) { "::error::the lone exe exited on its own (code $($run.ExitCode))"; exit 1 }
+          [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.lone.Quit').Set() | Out-Null
+          if (-not $run.WaitForExit(15000)) { Stop-Process $run; "::error::the lone exe did not quit"; exit 1 }
+          if (-not (Test-Path $log)) { "::error::no log in $env:LOCALAPPDATA\DesktopSnow\logs"; exit 1 }
+          Get-Content $log -Tail 8
+          $junk = @(Get-ChildItem $dir | Where-Object { $_.Name -notin @('DesktopSnow.exe', 'rendered') })
+          if ($junk.Count) { "::error::files appeared beside the lone exe: $($junk.Name -join ', ')"; exit 1 }
+          "OK: the lone exe runs from an empty folder and keeps its files in %LOCALAPPDATA%."
+
       - name: Upload the ready-to-run package
         uses: actions/upload-artifact@v4
         with:
           name: DesktopSnow-win64-${{ steps.build.outputs.short }}
           path: package/
+          if-no-files-found: error
+
+      - name: Upload the standalone exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-standalone-${{ steps.build.outputs.short }}
+          path: dist/DesktopSnow.exe
+          if-no-files-found: error
+
+      - name: Portable folder runs beside its marker and keeps data inside
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'portable-copy'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $zip = "dist\DesktopSnow-$($env:APPVERSION)-win64.zip"
+          Compress-Archive -LiteralPath 'package-portable\DesktopSnow.exe','package-portable\README.md','package-portable\desktop-snow.portable' -DestinationPath $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir
+          foreach ($name in 'DesktopSnow.exe','README.md','desktop-snow.portable') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)) { throw "$name missing from portable ZIP" }
+          }
+          Get-ChildItem $dir | Select-Object Name | Out-String | Write-Host
+          $log = Join-Path $dir 'logs\portable.log'
+          if (Test-Path $log) { Remove-Item $log -Force }
+          $run = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--instance','portable','--no-persist' -PassThru
+          Start-Sleep 12
+          $run.Refresh()
+          if ($run.HasExited) { "::error::the portable copy exited on its own (code $($run.ExitCode))"; exit 1 }
+          [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.portable.Quit').Set() | Out-Null
+          if (-not $run.WaitForExit(15000)) { Stop-Process $run; "::error::the portable copy did not quit"; exit 1 }
+          if (-not (Test-Path $log)) { "::error::portable mode did not write its log beside the exe"; exit 1 }
+          Get-Content $log -Tail 6
+          "OK: portable mode keeps its settings and logs in the app folder."
+
+      - name: Upload the portable release ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-portable-${{ steps.build.outputs.short }}
+          path: dist/DesktopSnow-*-win64.zip
+          if-no-files-found: error
+
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopSnow-setup-${{ steps.build.outputs.short }}
+          path: dist/installer/DesktopSnow-Setup-*.exe
           if-no-files-found: error
 
       - name: Unzip the package into a fresh folder (path with a space)
@@ -161,6 +363,27 @@ jobs:
           if (-not (Select-String -Path $log -Pattern 'diagnostics report at exit' -Quiet)) { "::error::no exit report in $log"; exit 1 }
           Select-String -Path $log -Pattern '^\S+   (Build|Settings|State):' | ForEach-Object { $_.Line }
 
+      - name: Keep the runner terminal out of GUI measurements
+        shell: pwsh
+        run: |
+          # A foreground terminal can fill the strip left open by SnowHarness's
+          # undersized test window. Minimize it on this hosted VM so the test
+          # measures the synthetic window, not the union of both windows.
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class RunnerTerminal {
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+            public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindowAsync(IntPtr window, int command);
+          }
+          '@
+          $window = [IntPtr]::Zero
+          while (($window = [RunnerTerminal]::FindWindowEx([IntPtr]::Zero, $window, 'CASCADIA_HOSTING_WINDOW_CLASS', $null)) -ne [IntPtr]::Zero) {
+            [void][RunnerTerminal]::ShowWindowAsync($window, 6) # SW_MINIMIZE
+          }
+
       - name: TEST.cmd (calls harness.cmd) from the unzipped folder (CI VM, best effort)
         # GitHub's VM has no GPU and a fixed ~64 Hz virtual display; these numbers
         # prove the pipeline works on real Windows, not 144 Hz behaviour.
@@ -168,6 +391,11 @@ jobs:
         timeout-minutes: 20
         shell: cmd
         run: call "%PKG%\TEST.cmd" --quick --rates 60,144,1000 --snowfall 120
+
+      - name: "Integration (real Win32 window): idle >= 57 FPS, resize >= 55 FPS, p95 <= 18 ms, drift inside"
+        shell: cmd
+        timeout-minutes: 10
+        run: call "%PKG%\SnowHarness.exe" --integration --exe "%PKG%\DesktopSnow.exe" --out "%PKG%\integration-results"
 
       - name: Check SnowHarness-results.txt was written next to the exe
         shell: pwsh

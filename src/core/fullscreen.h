@@ -2,6 +2,7 @@
 // Windows side collects the windows, this decides. Unit-tested.
 #pragma once
 #include <string>
+#include <string_view>
 #include <vector>
 #include "geom.h"
 
@@ -17,7 +18,19 @@ struct FsWindow {
   bool captioned = false;   // has a title bar (WS_CAPTION)
   bool floating = false;    // tool window or owned popup (player controls, palettes)
   bool foreground = false;
+  bool visible = true;
+  bool minimized = false;
+  bool cloaked = false;
+  // Capture hosts can leave a full-monitor ghost behind after losing focus.
+  bool screenCapture = false;
+  bool layered = false;            // WS_EX_LAYERED, not by itself click-through
+  bool clickThrough = false;       // WS_EX_TRANSPARENT
+  bool foregroundProcess = false;  // another top-level window of the active app may own focus
+  bool borderlessTool = false;     // WS_EX_TOOLWINDOW without a caption
 };
+
+bool CanAffectFullscreenPause(const FsWindow& window);
+bool IsScreenCaptureWindow(std::string_view process, bool captioned);
 
 struct FsMonitor {
   RectI rect;  // full monitor
@@ -48,9 +61,10 @@ struct PauseDecision {
 };
 
 // `windows`: candidate top-level windows in z-order, topmost first. The caller
-// has already dropped hidden, minimised and cloaked windows, the desktop, the
-// taskbars, shell popups (Alt+Tab, Start), click-through overlays and our own
-// overlay windows. Returns one decision per monitor.
+// has already dropped the desktop, taskbars, shell popups (Alt+Tab, Start),
+// and our own windows. Hidden, minimised, cloaked and click-through windows,
+// inactive capture hosts and layered windows of background apps are ignored.
+// One decision per monitor.
 //
 // Per monitor the whole z-order is inspected, not just the top window:
 //  - any window that covers the monitor -> Fullscreen (a maximised window with
@@ -77,6 +91,13 @@ inline bool IsShellOverlayWindowClass(const std::string& cls) {
   return cls == "TaskListThumbnailWnd" || cls == "MultitaskingViewFrame" ||
          cls == "XamlExplorerHostIslandWindow" || cls == "NotifyIconOverflowWindow" ||
          cls == "Windows.UI.Core.CoreWindow";
+}
+
+// WinEvent hygiene: only top-level window objects matter. Child controls
+// (Explorer's DirectUIHWND, ribbon, tree view...) and child ids must never
+// reach the tracker - they generate dozens of events per pixel of a resize.
+inline bool WindowEventIsTopLevel(bool isWindowObject, bool isSelfChild, bool hasParent) {
+  return isWindowObject && isSelfChild && !hasParent;
 }
 
 // A window that is in (or is starting) the maximise animation counts as

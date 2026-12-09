@@ -106,7 +106,7 @@ TEST(schema_sliders_clamp_snap_and_survive_sanitize) {
   CHECK(!SetSlider(s, ItemId::Enabled, 1));
   CHECK(!SetSlider(s, ItemId::Wind, std::nan("")));
   s.scatter.speedOn = 9000;  // valid for Sanitize, beyond the slider: shown at the end of the track
-  CHECK_NEAR(GetSlider(s, ItemId::ShakeOff), 3000, 1e-6);
+  CHECK_NEAR(GetSlider(s, ItemId::ShakeOff), 2500, 1e-6);
 }
 
 TEST(schema_flake_size_keeps_min_below_max) {

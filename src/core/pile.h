@@ -41,37 +41,72 @@ class PileModel {
   int columnAt(float localX) const;          // clamped index
   float heightAt(float localX) const;        // linear interpolation, 0 outside
   float capAt(int i) const;                  // max height allowed at column i
-  float mass() const;
+  float mass() const;   // sum of column heights (height units)
+  float volume() const;  // physical snow volume: sum(height * columnStep)
+  size_t capacity() const { return h_.capacity(); }  // reusable buffer, no per-resize alloc
   float peak() const;
   bool empty() const { return peak() < 0.25f; }
   uint32_t version() const { return version_; }  // bumps whenever the shape changes
 
   // Adds `mass` around localX (small kernel). Returns mass that did not fit.
   float deposit(float localX, float mass, const std::vector<uint8_t>* exposed = nullptr);
+  // Volume-aware deposit for falling debris: `volume` is spread with the same
+  // normalised kernel and converted to height per column width, so
+  // sum(deltaHeight * columnStep) <= volume. Returns overflow volume.
+  float depositVolume(float localX, float volume, const std::vector<uint8_t>* exposed = nullptr);
+  // Settles a landing packet, using nearby exposed columns for kernel overflow.
+  float depositAvailable(float localX, float mass, const std::vector<uint8_t>& exposed);
   // Adds `heightPerSecond * dt` to every exposed column (ambient settling).
-  float settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed = nullptr);
+  float settle(float heightPerSecond, float dt, const std::vector<uint8_t>* exposed = nullptr,
+               const std::vector<uint8_t>* frozen = nullptr);
   // Mass-conserving slope relaxation + diffusion. Open ends: mass flowing past
   // either end leaves the pile and is returned (caller spawns falling particles).
-  float relax(float dt);
+  float relax(float dt, const std::vector<uint8_t>* frozen = nullptr);
   // Re-maps the profile for a new edge span [newLeft,newRight] (absolute px).
   // Left edge unchanged -> anchored left; right unchanged -> anchored right;
   // otherwise proportional resample. Returns the mass that no longer fits.
   float resize(float oldLeft, float oldRight, float newLeft, float newRight);
   // Uniform height scale (DPI change).
   void scaleHeights(float s);
-  // Removes `fraction` of the snow everywhere. Debris count is proportional to
-  // removed mass (one particle per `massPerParticle`, at most maxDebris; when
-  // capped, each particle carries proportionally more mass). Returns removed mass.
+  // Shake loose snow from a pile with at least a 1.5 px peak. Each particle
+  // carries snow from its source column. Columns without a particle keep their
+  // snow when the debris budget is limited. Returns the mass actually removed.
   float scatter(float fraction, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
+  // Wind erosion proportional to speed. Remove only mass carried by emitted debris.
+  float blowSnow(float speed, float dt, float massPerParticle, int maxDebris, std::vector<PileDebris>& out);
   // Same, restricted to [x0, x1) local px, fraction can taper towards the range ends.
   float removeRange(float x0, float x1, float fraction, float massPerParticle, int maxDebris,
                     std::vector<PileDebris>& out);
+  // A snowball resting/rolling on the drift presses it down along a circular
+  // arc: the contact columns drop to a cosine profile, the displaced snow is
+  // pushed into the rim just outside the contact. Idempotent (calling it every
+  // frame converges instead of digging forever). Returns the displaced mass.
+  float indent(float centerX, float ballRadius);
+  // Impact crater: a round dent plus a lopsided snow rim pushed towards `dir`
+  // (+1 = right, -1 = left), i.e. the direction the ball was thrown.
+  float crater(float centerX, float halfWidth, float depth, int dir);
+
   // Slow uniform melting, px per second.
   void melt(float pxPerSecond, float dt);
   // Snowball rolling: takes ALL snow in [x0, x1) local px (a ball scoops the
   // snow it rolls over). Returns the collected mass (height-px summed).
   float carveRange(float x0, float x1);
+  // Scoops the drift with the round underside of a ball across its full width
+  // [centerX-radius, centerX+radius], tapering smoothly `smoothPx` past the rim.
+  double carveBall(float centerX, float radius, float smoothPx = 5.f);
+  // Trim the blade's swept span without adding snow to shallow columns.
+  // Returns the number of cut columns that originally exceeded sprayHeight.
+  int plowRange(float left, float right, float residual, float sprayHeight);
+  // Impact crater from a breaking snowball: a round bowl as wide as the ball
+  // (`ballRadius`, floor 13 px), depth follows the impact speed only. The
+  // displaced snow plus the ball's collected volume are spread into a smooth
+  // apron over [dentRadius, 1.65*dentRadius]. Columns outside `exposed` and
+  // the centre are never touched.
+  void impact(float x, float speed, double budget, const std::vector<uint8_t>& exposed, float ballRadius = 5.f);
   void clear();
+  // Hard clamp every column to its visible cap (no invisible stock above the
+  // rendered ceiling after relax/resize/DPI scale).
+  void clampHeightsToCaps();
 
  private:
   void recap();
@@ -86,7 +121,8 @@ class PileModel {
 // exact target heights (mass, snowballs, melt), while `visual` approaches them
 // with an exponential ease so a mouse stroke never makes the drift jump.
 // Returns true when anything moved (the caller then rebuilds the geometry).
-inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& target, float k) {
+inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& target, float k,
+                          float downAlpha = -1.f) {
   if (visual.size() != target.size()) {
     visual = target;
     return true;
@@ -101,7 +137,10 @@ inline bool SmoothHeights(std::vector<float>& visual, const std::vector<float>& 
       }
       continue;
     }
-    visual[i] += d * k;
+    // Removal uses its own fast exponential ease (about 60-80 ms to settle):
+    // immediate enough to feel responsive, but never a one-frame hard snap.
+    if (d < 0.f) visual[i] += d * (downAlpha >= 0.f ? downAlpha : k);
+    else visual[i] += d * k;
     changed = true;
   }
   return changed;

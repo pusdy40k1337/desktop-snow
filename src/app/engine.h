@@ -15,20 +15,23 @@
 namespace snow::win {
 
 struct LaunchOptions {
+  bool interactive = false;  // registry writes and network checks require a normal user launch
   std::wstring instance = L"main";
   bool harness = false;       // measurement mode for SnowHarness.exe
   bool console = false;
   bool debug = false;         // force the debug overlay on
   bool noPersist = false;
+  bool noPause = false;       // --no-pause: ignore fullscreen/maximized pauses (tests)
   std::wstring telemetryPath; // per-frame CSV (window vs pile)
+  std::wstring frameTracePath; // per-frame CSV: frame, t_sample_ms (for integration FPS)
   std::wstring logPath;       // --log: append the log here instead of %LOCALAPPDATA%\DesktopSnow\logs
   bool diagnostics = false;   // --diagnostics: log every pause decision every 0.5 s
   bool trainNow = false;      // --train-now: send the gift train once, ~2 s after start
   int quitAfter = 0;          // --quit-after <s>: exit after this many seconds (0 = never)
   std::string syncOverride;   // "latch" | "vsync" | ""
-  int predictOverride = -1;   // -1 = settings, 0 off, 1 on
-  std::string predictorOverride;  // "linear" | "stepped" | ""
   float latchMarginOverride = -1;  // ms, -1 = settings
+  std::wstring applySetup;    // --apply-setup <file>: CI exercises the Setup handoff
+  bool updateRelaunch = false;  // successor from a successful installer update
 };
 
 struct EngineConfig {
@@ -42,6 +45,7 @@ struct EngineConfig {
   bool decorateMode = false;
   Tool activeTool = Tool::Tree;
   uint32_t hoverId = 0;
+  DecorSelection selection;
   // Toolbar position (absolute px, -1 = the default top-centre spot).
   int paletteLeft = -1;
   int paletteTop = -1;
@@ -54,7 +58,7 @@ struct EngineConfig {
   HWND keepAbove = nullptr;  // our settings window: overlays stay below it while it is topmost
 };
 
-enum class EngineCommand { ClearSnow, ClearSnowballs, Santa, Train, Yeti, MonitorsChanged, ReassertTopmost };
+enum class EngineCommand { ClearSnow, ClearSnowballs, Santa, Train, Yeti, Snowplow, MonitorsChanged, ReassertTopmost };
 
 struct DecorLayoutItem {
   uint32_t id = 0;
@@ -62,15 +66,24 @@ struct DecorLayoutItem {
   int cls = 0;         // 0 = tree, 1 = snowman, 2 = free decoration
   float left = 0, top = 0, right = 0, bottom = 0;  // hit box, absolute px
   float baseX = 0, baseY = 0, height = 0;
+  FreeKind freeKind = FreeKind::Bauble;
+  int freeVariant = 1;
   uint64_t hwnd = 0;   // snowman: window it stands on (0 = taskbar / ground)
   bool visible = true;
+  SnowmanHitShape snowman;
 };
+
+inline RectI DecorItemBounds(const DecorLayoutItem& it) {
+  return {static_cast<int>(std::floor(it.left)), static_cast<int>(std::floor(it.top)),
+          static_cast<int>(std::ceil(it.right)), static_cast<int>(std::ceil(it.bottom))};
+}
 
 struct SnowmanUpdate {
   uint32_t id = 0;
   float relX = 0.5f;
   bool anchorChanged = false;
   WindowAnchor anchor;
+  bool removed = false;  // the snowman shattered or fell off: drop it from decor
 };
 
 // A tower of snowballs rolled into a snowman: the app turns it into a real
@@ -97,6 +110,7 @@ class Engine {
   void SetConfig(const EngineConfig& cfg);
   void SetDecor(const DecorState& decor);
   void Command(EngineCommand c);
+  void TriggerSnowplow();
   void GetDecorLayout(std::vector<DecorLayoutItem>& out);
   void TakeSnowmanUpdates(std::vector<SnowmanUpdate>& out);
   void TakeSnowballSpawns(std::vector<SnowballSnowmanSpawn>& out);

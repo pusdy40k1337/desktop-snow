@@ -1,5 +1,6 @@
 // Desktop Snow - entry point.
 #include "app.h"
+#include "../core/updates.h"
 #include "platform.h"
 #include "settings_window.h"
 #include "snapshot.h"
@@ -14,11 +15,27 @@
 
 #include <cstdio>
 #include <cwctype>
+#include <filesystem>
 #include <string>
 
 namespace {
 
 std::wstring g_dumpDir;
+
+// A single-exe update swaps the running file through DesktopSnow.exe.old; if the
+// process was killed in the middle, the leftover is deleted on the next start.
+void CleanUpAfterSingleExeUpdate() {
+  const std::wstring exe = snow::win::ExePath();
+  if (exe.empty()) return;
+  const std::wstring old = snow::StaleOldPathW(exe, true);  // <exe>.old
+  if (old.empty() || GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+  // The previous image stays mapped until its process fully exits: retry.
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    if (DeleteFileW(old.c_str())) return;
+    if (GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    Sleep(300);
+  }
+}
 
 LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
   // Best effort minidump. WinEvent hooks, hotkeys and the tray icon are owned by
@@ -50,11 +67,10 @@ void EnablePerMonitorV2() {
 void PrintUsage() {
   std::printf(
       "DesktopSnow.exe [options]\n"
-      "  --debug              debug overlay (tracked rects, latency, error readout)\n"
+      "  --debug              debug overlay (tracked rects, cadence, canvas count)\n"
       "  --console            log to a console window as well as the log file\n"
       "  --sync latch|vsync   frame pacing mode (default: settings, latch)\n"
-      "  --predict on|off     one-frame-ahead extrapolation (default: settings, on)\n"
-      "  --telemetry <csv>    per-frame log of window vs drawn pile position\n"
+      "  --telemetry <csv>    per-frame log of window and canvas positions\n"
       "  --log <file>         append the log to this file (default: %%LOCALAPPDATA%%\\DesktopSnow\\logs)\n"
       "  --instance <name>    run a separate instance (own state file and mutex)\n"
       "  --no-persist         do not write the state file\n"
@@ -71,15 +87,24 @@ void PrintUsage() {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   EnablePerMonitorV2();
+  CleanUpAfterSingleExeUpdate();
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+
   snow::win::LaunchOptions opts;
+  wchar_t ci[16]{};
+  opts.interactive = argc > 0 && !GetEnvironmentVariableW(L"CI", ci, 16) &&
+                     !GetEnvironmentVariableW(L"GITHUB_ACTIONS", ci, 16);
+  const auto mode = snow::win::LaunchMode();
   bool help = false;
   std::wstring renderDecorDir, renderSettingsDir;
   for (int i = 1; i < argc; ++i) {
     std::wstring a = argv[i];
+    opts.interactive = opts.interactive && snow::InteractiveOption(mode, a);
     auto next = [&]() -> std::wstring { return i + 1 < argc ? std::wstring(argv[++i]) : std::wstring(); };
-    if (a == L"--debug") opts.debug = true;
+    if (a == L"--apply-setup") opts.applySetup = next();
+    if (a == L"--update-relaunch") opts.updateRelaunch = true;
+    else if (a == L"--debug") opts.debug = true;
     else if (a == L"--render-decor") renderDecorDir = next();
     else if (a == L"--render-settings") renderSettingsDir = next();
     else if (a == L"--diagnostics") opts.diagnostics = true;
@@ -90,12 +115,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       opts.harness = true;
       opts.noPersist = true;
     } else if (a == L"--no-persist") opts.noPersist = true;
+    else if (a == L"--no-pause") opts.noPause = true;
     else if (a == L"--instance") opts.instance = next();
     else if (a == L"--telemetry") opts.telemetryPath = next();
+    else if (a == L"--trace-frames") opts.frameTracePath = next();
     else if (a == L"--log") opts.logPath = next();
     else if (a == L"--sync") opts.syncOverride = snow::win::Narrow(next());
-    else if (a == L"--predict") opts.predictOverride = next() == L"off" ? 0 : 1;
-    else if (a == L"--predictor") opts.predictorOverride = snow::win::Narrow(next());
+    else if (a == L"--predict" || a == L"--predictor") next();  // legacy harness arguments
     else if (a == L"--latch-margin") opts.latchMarginOverride = static_cast<float>(_wtof(next().c_str()));
     else if (a == L"--help" || a == L"-h" || a == L"/?") help = true;
   }

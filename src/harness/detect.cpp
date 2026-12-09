@@ -24,7 +24,7 @@ struct LineHit {
 };
 
 // Scans `count` pixels starting at `first`, advancing `step` bytes per pixel.
-LineHit ScanLine(const uint8_t* first, int count, std::ptrdiff_t step) {
+LineHit ScanLine(const uint8_t* first, int count, std::ptrdiff_t step, int outlineSpan) {
   auto cls = [&](int i) {
     const uint8_t* p = first + static_cast<std::ptrdiff_t>(i) * step;
     return Classify(p[0], p[1], p[2]);
@@ -74,6 +74,19 @@ LineHit ScanLine(const uint8_t* first, int count, std::ptrdiff_t step) {
       tie = true;
     }
     i = e;
+  }
+  if (bestStart < 0 && outlineSpan > 0) {
+    // When the foreground frame is far from the marker, a pair of opposing
+    // one-pixel sides identifies the contour independently of the blue edge.
+    const auto isolated = [&](int i) {
+      return magenta(i) && (i == 0 || !magenta(i - 1)) && (i + 1 == count || !magenta(i + 1));
+    };
+    for (int i = 0; i + outlineSpan < count; ++i) {
+      if (!isolated(i) || !isolated(i + outlineSpan)) continue;
+      if (bestStart >= 0) return h;  // more than one candidate rectangle
+      bestStart = i;
+      bestLen = 1;
+    }
   }
   if (bestStart < 0 || tie || bestLen != 1) return h;
   h.ok = true;
@@ -167,12 +180,12 @@ Detection DetectOffsets(const uint8_t* bgra, int width, int height, int strideBy
   std::vector<LineHit> colHits;
   for (int col : {cx - qw, cx, cx + qw}) {
     if (col < 0 || col >= width) continue;
-    colHits.push_back(ScanLine(bgra + static_cast<std::ptrdiff_t>(col) * 4, height, strideBytes));
+    colHits.push_back(ScanLine(bgra + static_cast<std::ptrdiff_t>(col) * 4, height, strideBytes, hintHeight + 1));
   }
   std::vector<LineHit> rowHits;
   for (int row : {cy - qh, cy, cy + qh}) {
     if (row < 0 || row >= height) continue;
-    rowHits.push_back(ScanLine(bgra + static_cast<std::ptrdiff_t>(row) * strideBytes, width, 4));
+    rowHits.push_back(ScanLine(bgra + static_cast<std::ptrdiff_t>(row) * strideBytes, width, 4, hintWidth + 1));
   }
 
   const AxisResult ay = Combine(colHits);

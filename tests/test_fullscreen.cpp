@@ -1,6 +1,8 @@
 #include <string>
 #include <vector>
 
+#include "../src/core/resize.h"
+
 #include "../src/core/fullscreen.h"
 #include "../src/core/pacing.h"
 #include "../src/core/settings.h"
@@ -48,6 +50,28 @@ TEST(pacing_never_targets_a_composition_twice) {
   double period = 0.01;
   CHECK_NEAR(ChooseFrameTarget(1.0, 1.0, period, 60, true), 1.01, 1e-9);
   CHECK_NEAR(ChooseFrameTarget(1.0, 0.99, period, 60, true), 1.0, 1e-9);
+}
+
+TEST(pacing_late_start_spends_the_remaining_time_on_the_same_composition) {
+  const double target = 1.0, period = 0.015625;
+  const double now = target - 0.001;
+  CHECK_NEAR(UpcomingComposition(target, now, period), target, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, 0.004, 0.0015), now, 1e-9);
+  CHECK_NEAR(UpcomingComposition(target, target, period), target + period, 1e-9);
+  CHECK_NEAR(UpcomingComposition(target, target + 3.25 * period, period), target + 4 * period, 1e-9);
+}
+
+TEST(pacing_keeps_read_late_using_only_the_remaining_work) {
+  FrameCosts costs;
+  for (int i = 0; i < 31; ++i) costs.record(0.005, 0.001);
+  costs.record(0.008, 0.004);
+  const double target = 1.0, period = 0.015625, now = target - period, margin = 0.0015;
+  CHECK_NEAR(FrameWorkStart(target, now, period, costs.work(), margin), 0.9935, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, costs.render(), margin), 0.9975, 1e-9);
+  costs.record(0.009, 0.003);
+  CHECK_NEAR(costs.work(), 0.008, 1e-9);
+  CHECK_NEAR(costs.render(), 0.003, 1e-9);
+  CHECK_NEAR(FrameWorkStart(target, now, period, 0.030, margin), now, 1e-9);
 }
 
 // ---- fullscreen detection ---------------------------------------------------
@@ -312,6 +336,41 @@ TEST(pause_shell_states_name_their_rule) {
   CHECK(d[0].pause && d[0].window == 0 && std::string(d[0].rule) == "shell: exclusive fullscreen (D3D)");
 }
 
+TEST(pause_capture_resumes_when_the_host_becomes_invisible_cloaked_or_inactive) {
+  FsWindow capture = Fw(kM1);
+  capture.screenCapture = IsScreenCaptureWindow("screenclippinghost.exe", false);
+  capture.foreground = true;
+  FsWindow editor = Fw(RectI(160, 80, 1100, 820));
+  CHECK(Decide1({capture, editor}).pause);
+  capture.visible = false;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.visible = true;
+  capture.cloaked = true;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.cloaked = false;
+  capture.minimized = true;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.minimized = false;
+  capture.foreground = false;
+  editor.foreground = true;
+  CHECK(!Decide1({editor, capture}).pause);
+  capture.foreground = true;
+  capture.frame = RectI(0, 0, 0, 1080);
+  CHECK(!Decide1({capture, editor}).pause);
+  CHECK(IsScreenCaptureWindow("snippingtool.exe", false));
+  CHECK(!IsScreenCaptureWindow("snippingtool.exe", true));
+}
+
+TEST(pause_capture_dismissal_does_not_override_a_real_maximized_window) {
+  FsWindow capture = Fw(kM1);
+  capture.screenCapture = true;
+  capture.cloaked = true;
+  FsWindow maximized = Fw(kW1);
+  maximized.zoomed = maximized.captioned = maximized.foreground = true;
+  const auto d = Decide1({capture, maximized});
+  CHECK(d.pause && d.reason == PauseReason::Maximized && d.window == 1);
+}
+
 TEST(fullscreen_debounce) {
   FullscreenDebouncer d(0.3);
   std::vector<std::string> fs = {"M1"}, none;
@@ -467,6 +526,30 @@ TEST(pause_snapped_windows_covering_the_work_area) {
   CHECK(!Decide1({left, right}, off).pause);
 }
 
+TEST(fullscreen_pause_handles_foreground_layered_media_viewers) {
+  FsWindow viewer = Fw(kM1);
+  viewer.layered = true;
+  viewer.foreground = true;
+  CHECK(Decide1({viewer}).pause);
+  CHECK(Decide1({viewer}).reason == PauseReason::Fullscreen);
+  viewer.borderlessTool = true;
+  CHECK(Decide1({viewer}).reason == PauseReason::Fullscreen);
+  viewer.foreground = false;
+  viewer.foregroundProcess = true;
+  CHECK(Decide1({viewer}).pause);
+  viewer.clickThrough = true;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.clickThrough = false;
+  viewer.cloaked = true;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.cloaked = false;
+  viewer.foregroundProcess = false;
+  CHECK(!Decide1({viewer}).pause);
+  viewer.foregroundProcess = true;
+  viewer.frame = kW1;  // a tool palette still must not count
+  CHECK(!Decide1({viewer}).pause);
+}
+
 TEST(pause_placement_reports_maximize_during_the_animation) {
   // Win32 values: SW_SHOWMAXIMIZED = 3, WPF_RESTORETOMAXIMIZED = 0x0002.
   CHECK(PlacementSaysMaximized(3, 0));
@@ -482,4 +565,77 @@ TEST(shell_overlay_windows_are_never_snow_surfaces) {
   CHECK(IsShellOverlayWindowClass("Windows.UI.Core.CoreWindow"));
   CHECK(!IsShellOverlayWindowClass("Chrome_WidgetWin_1"));
   CHECK(!IsShellOverlayWindowClass("Shell_TrayWnd"));
+}
+
+TEST(win_events_ignore_child_controls_and_child_ids) {
+  // Top-level window: tracked.
+  CHECK(WindowEventIsTopLevel(true, true, false));
+  // Explorer child controls (DirectUIHWND, ribbon, tree view): ignored.
+  CHECK(!WindowEventIsTopLevel(true, true, true));
+  // Child object ids: ignored.
+  CHECK(!WindowEventIsTopLevel(true, false, false));
+  // Not a window object at all: ignored.
+  CHECK(!WindowEventIsTopLevel(false, true, false));
+}
+
+TEST(resize_loop_detection_and_shadow_inset_survive_fast_rects) {
+  // Explorer may skip MOVESIZESTART: the GUI flag + held LMB is authoritative.
+  CHECK(ResizeLoopActive(true, true));
+  CHECK(!ResizeLoopActive(true, false));
+  CHECK(!ResizeLoopActive(false, true));
+  // Cached DWM shadow inset: fast GetWindowRect reproduces the visible frame.
+  const RectI raw(100, 200, 900, 700);
+  const RectI dwm(108, 231, 892, 700);  // 8 px sides, 31 px caption above
+  const ShadowInset ins = ShadowInsetFrom(raw, dwm);
+  CHECK(ins.left == 8 && ins.top == 31 && ins.right == 8 && ins.bottom == 0);
+  const RectI again = ApplyShadowInset(raw, ins);
+  CHECK(again.left == dwm.left && again.top == dwm.top && again.right == dwm.right &&
+        again.bottom == dwm.bottom);
+  // While dragging, the raw rect changes but the inset does not: still exact.
+  const RectI moved(140, 240, 1040, 740);
+  const RectI fast = ApplyShadowInset(moved, ins);
+  CHECK(fast.left == 148 && fast.top == 271 && fast.right == 1032 && fast.bottom == 740);
+}
+
+TEST(resize_never_lowers_the_snow_frame_rate) {
+  // The snow keeps its native cadence even while a window is resized.
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) == 1.0 / 60.0);
+  CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
+  // No DWM IPC is allowed while any move/resize loop is active.
+  CHECK(!DwmReadAllowed(true));
+  CHECK(DwmReadAllowed(false));
+}
+
+TEST(move_keeps_full_fps_while_a_real_resize_uses_economy) {
+  // Same window, same size (title-bar drag): not a resize.
+  CHECK(!IsRealResize(true, 800, 600, 800, 600));
+  CHECK(!ResizeEconomyActive(true, true, 800, 600, 800, 600));
+  // A real width or height change with LMB held: economy mode.
+  CHECK(IsRealResize(true, 820, 600, 800, 600));
+  CHECK(IsRealResize(true, 800, 640, 800, 600));
+  CHECK(ResizeEconomyActive(true, true, 820, 600, 800, 600));
+  // Different window id or no LMB: never economy.
+  CHECK(!ResizeEconomyActive(true, false, 900, 600, 800, 600));
+  CHECK(!ResizeEconomyActive(false, true, 900, 600, 800, 600));
+  // Neither moving nor resizing lowers the snow frame rate.
+  CHECK(FrameIntervalFor(false, 1.0 / 60.0) == 1.0 / 60.0);
+  CHECK(FrameIntervalFor(true, 1.0 / 60.0) == 1.0 / 60.0);
+}
+
+TEST(hook_button_state_owns_sculpting_hold) {
+  HookButtonState btn;
+  CHECK(!btn.held());
+  btn.onDown();
+  CHECK(btn.held());
+  // Sculpting must use this flag even when GetAsyncKeyState would report 0.
+  CHECK(HoldUsesHookFlag(btn.held()));
+  btn.onUp();
+  CHECK(!btn.held());
+  CHECK(!HoldUsesHookFlag(btn.held()));
+}
+
+TEST(moving_window_rect_uses_cached_inset) {
+  const RectI raw(100, 200, 900, 700);
+  const ShadowInset ins(8, 31, 8, 0);
+  CHECK(ApplyShadowInset(raw, ins) == RectI(108, 231, 892, 700));
 }

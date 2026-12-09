@@ -29,7 +29,7 @@ struct PileSettings {
 };
 
 struct ScatterSettings {
-  float speedOn = 900;       // px/s
+  float speedOn = 600;       // px/s
   float hysteresis = 0.67f;  // speedOff = speedOn * hysteresis
   float accelOn = 22000;     // px/s^2
   float regrowDelay = 1.5f;  // s
@@ -52,6 +52,7 @@ struct ExtrasSettings {
   bool santa = true;
   bool train = true;
   bool trainKnocksSnowmen = true;
+  bool autoSnowplow = true;
   bool snowballs = true;
   bool yeti = true;
 };
@@ -65,6 +66,7 @@ struct Settings {
   int fpsCap = 60;           // 20..240
   std::string language = "auto";  // auto | en | ru | uk
   bool launchAtStartup = false;
+  bool autoUpdate = true;
   bool debugOverlay = false;
   std::string reducedMotion = "auto";  // auto | on | off
   bool batterySaver = true;  // halve intensity on battery / battery saver

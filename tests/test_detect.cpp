@@ -259,11 +259,19 @@ TEST(Detect_NoWindowInvalid) {
   CHECK(!d.validX && !d.validY);
 }
 
-TEST(Detect_OutlineBeyondSearchRangeInvalid) {
-  Scene s = MakeScene(0, -70);
-  Detection d = s.Detect();
-  CHECK(!d.validY);
-  CHECK(d.validX && d.dx == 0);
+TEST(Detect_MeasuresLargeOffsetsWhenBothSidesOfTheOutlineAreVisible) {
+  // The baseline DXGI dump had the upper rail 66 px above the blue edge.
+  for (const int dy : {-65, -68, 70}) {
+    Scene s = MakeScene(0, dy);
+    const Detection d = s.Detect();
+    CHECK(d.validY && d.dy == dy);
+    CHECK(d.validX && d.dx == 0);
+  }
+  Scene partial;
+  partial.DrawWindow();
+  for (int x = partial.winL; x < partial.winL + kWinW; ++x)
+    partial.img.BlendMagenta(x, partial.winT - 66);
+  CHECK(!partial.Detect().validY);
 }
 
 TEST(Detect_WindowEdgeAtRoiBorderInvalid) {
@@ -308,7 +316,7 @@ TEST(Detect_PerpendicularLineOnScanColumn) {
   CHECK(d.validY);
   CHECK(d.dy == 2);
   CHECK(d.linesY == 2);
-  CHECK(!d.validX);  // 120 px is beyond the outline search range
+  CHECK(d.validX && d.dx == -kWinW / 4);
 }
 
 TEST(Detect_ScanLinesOutsideRoi) {

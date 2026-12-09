@@ -55,8 +55,6 @@ build CMakeFiles/snowcore.dir/src/core/actors.cpp.o: CXX_COMPILER__snowcore_Rele
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/decor.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/decor.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/decor.cpp.o.d
@@ -64,8 +62,6 @@ build CMakeFiles/snowcore.dir/src/core/decor.cpp.o: CXX_COMPILER__snowcore_Relea
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/fullscreen.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/fullscreen.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/fullscreen.cpp.o.d
@@ -73,8 +69,6 @@ build CMakeFiles/snowcore.dir/src/core/fullscreen.cpp.o: CXX_COMPILER__snowcore_
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/json.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/json.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/json.cpp.o.d
@@ -82,8 +76,6 @@ build CMakeFiles/snowcore.dir/src/core/json.cpp.o: CXX_COMPILER__snowcore_Releas
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/motion.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/motion.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/motion.cpp.o.d
@@ -91,8 +83,6 @@ build CMakeFiles/snowcore.dir/src/core/motion.cpp.o: CXX_COMPILER__snowcore_Rele
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/pile.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/pile.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/pile.cpp.o.d
@@ -100,8 +90,6 @@ build CMakeFiles/snowcore.dir/src/core/pile.cpp.o: CXX_COMPILER__snowcore_Releas
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/settings.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/settings.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/settings.cpp.o.d
@@ -109,8 +97,6 @@ build CMakeFiles/snowcore.dir/src/core/settings.cpp.o: CXX_COMPILER__snowcore_Re
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/settings_schema.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/settings_schema.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/settings_schema.cpp.o.d
@@ -118,8 +104,6 @@ build CMakeFiles/snowcore.dir/src/core/settings_schema.cpp.o: CXX_COMPILER__snow
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/strings.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/strings.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/strings.cpp.o.d
@@ -127,8 +111,6 @@ build CMakeFiles/snowcore.dir/src/core/strings.cpp.o: CXX_COMPILER__snowcore_Rel
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/theme.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/theme.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/theme.cpp.o.d
@@ -136,8 +118,6 @@ build CMakeFiles/snowcore.dir/src/core/theme.cpp.o: CXX_COMPILER__snowcore_Relea
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/ui_strings.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/ui_strings.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/ui_strings.cpp.o.d
@@ -145,8 +125,6 @@ build CMakeFiles/snowcore.dir/src/core/ui_strings.cpp.o: CXX_COMPILER__snowcore_
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 build CMakeFiles/snowcore.dir/src/core/world.cpp.o: CXX_COMPILER__snowcore_Release /home/ubuntu/projects/desktop-snow/src/core/world.cpp || cmake_object_order_depends_target_snowcore
   DEP_FILE = CMakeFiles/snowcore.dir/src/core/world.cpp.o.d
@@ -154,8 +132,6 @@ build CMakeFiles/snowcore.dir/src/core/world.cpp.o: CXX_COMPILER__snowcore_Relea
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snowcore.dir
   OBJECT_FILE_DIR = CMakeFiles/snowcore.dir/src/core
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
-  TARGET_PDB = libsnowcore.pdb
 
 
 # =============================================================================
@@ -170,9 +146,8 @@ build libsnowcore.a: CXX_STATIC_LIBRARY_LINKER__snowcore_Release CMakeFiles/snow
   OBJECT_DIR = CMakeFiles/snowcore.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/snowcore.dir/snowcore.pdb
   TARGET_FILE = libsnowcore.a
-  TARGET_PDB = libsnowcore.pdb
+  TARGET_PDB = snowcore.a.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target snow_tests
@@ -189,8 +164,6 @@ build CMakeFiles/snow_tests.dir/tests/test_decor_ui.cpp.o: CXX_COMPILER__snow_te
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_detect.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_detect.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_detect.cpp.o.d
@@ -198,8 +171,6 @@ build CMakeFiles/snow_tests.dir/tests/test_detect.cpp.o: CXX_COMPILER__snow_test
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_fullscreen.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o.d
@@ -207,8 +178,6 @@ build CMakeFiles/snow_tests.dir/tests/test_fullscreen.cpp.o: CXX_COMPILER__snow_
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_knock.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_knock.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_knock.cpp.o.d
@@ -216,8 +185,6 @@ build CMakeFiles/snow_tests.dir/tests/test_knock.cpp.o: CXX_COMPILER__snow_tests
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_main.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_main.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_main.cpp.o.d
@@ -225,8 +192,6 @@ build CMakeFiles/snow_tests.dir/tests/test_main.cpp.o: CXX_COMPILER__snow_tests_
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_motion.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_motion.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_motion.cpp.o.d
@@ -234,8 +199,6 @@ build CMakeFiles/snow_tests.dir/tests/test_motion.cpp.o: CXX_COMPILER__snow_test
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_pile.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_pile.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_pile.cpp.o.d
@@ -243,8 +206,6 @@ build CMakeFiles/snow_tests.dir/tests/test_pile.cpp.o: CXX_COMPILER__snow_tests_
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_settings.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_settings.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_settings.cpp.o.d
@@ -252,8 +213,6 @@ build CMakeFiles/snow_tests.dir/tests/test_settings.cpp.o: CXX_COMPILER__snow_te
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_settings_schema.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_settings_schema.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_settings_schema.cpp.o.d
@@ -261,8 +220,6 @@ build CMakeFiles/snow_tests.dir/tests/test_settings_schema.cpp.o: CXX_COMPILER__
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_snowball.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_snowball.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_snowball.cpp.o.d
@@ -270,8 +227,6 @@ build CMakeFiles/snow_tests.dir/tests/test_snowball.cpp.o: CXX_COMPILER__snow_te
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/tests/test_world.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/tests/test_world.cpp.o.d
@@ -279,8 +234,6 @@ build CMakeFiles/snow_tests.dir/tests/test_world.cpp.o: CXX_COMPILER__snow_tests
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/tests
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 build CMakeFiles/snow_tests.dir/src/harness/detect.cpp.o: CXX_COMPILER__snow_tests_Release /home/ubuntu/projects/desktop-snow/src/harness/detect.cpp || cmake_object_order_depends_target_snow_tests
   DEP_FILE = CMakeFiles/snow_tests.dir/src/harness/detect.cpp.o.d
@@ -288,8 +241,6 @@ build CMakeFiles/snow_tests.dir/src/harness/detect.cpp.o: CXX_COMPILER__snow_tes
   INCLUDES = -I/home/ubuntu/projects/desktop-snow/src
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   OBJECT_FILE_DIR = CMakeFiles/snow_tests.dir/src/harness
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
-  TARGET_PDB = bin/snow_tests.pdb
 
 
 # =============================================================================
@@ -305,9 +256,8 @@ build bin/snow_tests: CXX_EXECUTABLE_LINKER__snow_tests_Release CMakeFiles/snow_
   OBJECT_DIR = CMakeFiles/snow_tests.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = CMakeFiles/snow_tests.dir/
   TARGET_FILE = bin/snow_tests
-  TARGET_PDB = bin/snow_tests.pdb
+  TARGET_PDB = snow_tests.dbg
 
 
 #############################################
@@ -382,14 +332,14 @@ build /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_glo
 #############################################
 # Re-run CMake if any of its inputs changed.
 
-build build.ninja: RERUN_CMAKE /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs | ../CMakeLists.txt /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/VerifyGlobs.cmake /usr/share/cmake-3.22/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.22/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.22/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.22/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.22/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.22/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-Determine-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCXXCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake
+build build.ninja: RERUN_CMAKE /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/cmake.verify_globs | ../CMakeLists.txt /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/VerifyGlobs.cmake /usr/share/cmake-3.22/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCXXCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake
   pool = console
 
 
 #############################################
 # A missing CMake input file is not an error.
 
-build ../CMakeLists.txt /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/VerifyGlobs.cmake /usr/share/cmake-3.22/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.22/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.22/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.22/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.22/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.22/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.22/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.22/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.22/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.22/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.22/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-Determine-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCXXCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake: phony
+build ../CMakeLists.txt /home/ubuntu/projects/desktop-snow/build-linux/CMakeFiles/VerifyGlobs.cmake /usr/share/cmake-3.22/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.22/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.22/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.22/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.22/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.22/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.22/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Compiler/GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.22/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.22/Modules/Platform/Linux.cmake /usr/share/cmake-3.22/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.22.1/CMakeCXXCompiler.cmake CMakeFiles/3.22.1/CMakeSystem.cmake: phony
 
 
 #############################################

@@ -1,20 +1,17 @@
-// Snowball rolling: where a press may start a ball (a grab zone that scales with
-// the pile height) and how the ball grows from the snow it has collected.
+// Snowball rolling: where a press may start a ball and how the ball grows
+// from the snow it has collected.
 // Portable and unit-tested; the Windows side feeds it piles and the cursor.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
+#include <span>
+#include <vector>
 
-#include "pile.h"
+#include "geom.h"
 
 namespace snow {
-
-// A snow layer thinner than this is not worth scooping.
-constexpr float kSnowballMinHeight = 4.f;
-// Base slack around the pile, scaled with the pile height: a tall drift is easy
-// to catch, a thin dusting only grabs within a few pixels of the edge.
-constexpr float kSnowballReachBase = 8.f;
-constexpr float kSnowballReachPerHeight = 0.9f;
 
 // A press over a drift must reach a notification/toast/popup that floats over
 // the taskbar instead of being eaten by snowball sculpting: only foreign popup
@@ -24,36 +21,204 @@ inline bool SnowballPressBelongsToPopup(bool windowFound, bool sameProcess, bool
   return windowFound && !sameProcess && !shellSurface && popupOrTool;
 }
 
-// Distance from the pile surface (positive = above it) at which a press still
-// catches the snow. Grows with the local height, so a tall pile reaches further.
-inline float SnowballReach(float pileHeight, float dpiScale) {
-  if (pileHeight < kSnowballMinHeight * dpiScale) return 0.f;
-  return (kSnowballReachBase + kSnowballReachPerHeight * pileHeight) * dpiScale;
+// ---- rolling growth ---------------------------------------------------------
+float BallSurfaceCenterY(float surfaceTop, float radius);
+float GrowSnowball(float& area, float eatenMass, float minRadius);
+
+struct SnowballRollState {
+  uint64_t surface = 0;
+  float localX = 0.f;
+  float y = 0.f;
+  float flightX = 0.f;
+  // The first scoop funds the seed. The minimum drawing radius creates no snow.
+  double collectedVolume = 0;  // sum of actual column height reductions
+  double sweptVolume = 0;      // height * source column width, for cross-DPI limits
+  float area = 0.f, radius0 = 6.f, radius = 6.f, spin = 0.f;
+  float grabOffsetX = 0.f;
+  float grabOffsetY = 0.f;
+  bool lifted = false;   // held above the surface: follows the cursor in the air
+};
+
+class World;
+enum class SnowballRoll { Held, FellLeft, FellRight, SupportLost };
+SnowballRoll MoveHeldSnowball(World& world, SnowballRollState& ball, std::optional<Vec2> pointer);
+
+struct SnowballSphere {
+  uint32_t id = 0;
+  Vec2 center;
+  float radius = 0.f;
+  uint64_t support = 0;
+};
+const SnowballSphere* SnowballAt(std::span<const SnowballSphere> balls, Vec2 point);
+
+// The hook and Raw Input report the same release through independent paths.
+class SnowballButton {
+ public:
+  void capture(uint32_t time);
+  bool release(uint32_t time);
+
+ private:
+  uint32_t pressedAt_ = 0;
+  bool captured_ = false;
+};
+
+// A stopped pointer in contact must not fling the ball: only a deliberate
+// flick above 280 px/s becomes a throw.
+inline float BallReleaseSpeed(float pointerSpeed, bool contact, float threshold = 280.f) {
+  return (contact && std::fabs(pointerSpeed) < threshold) ? 0.f : pointerSpeed;
 }
 
-// `localX` is px from the left end of the edge, `above`: how far above the pile
-// surface the cursor is (negative = inside the snow). A press outside the edge
-// span is ignored even when the pile is tall.
-inline bool SnowballGrabAt(const PileModel& pile, float localX, float above, float dpiScale) {
-  if (localX < -SnowballReach(pile.heightAt(std::clamp(localX, 0.f, pile.width())), dpiScale) ||
-      localX > pile.width() + SnowballReach(pile.heightAt(std::clamp(localX, 0.f, pile.width())), dpiScale))
-    return false;
-  const float h = pile.heightAt(std::clamp(localX, 0.f, pile.width()));
-  if (h < kSnowballMinHeight * dpiScale) return false;
-  const float reach = SnowballReach(h, dpiScale);
-  // From `reach` px above the snow surface down to a few px into the edge.
-  return above <= reach && above >= -(4.f * dpiScale);
+// The ball only rests on a window edge while its centre is inside the span
+// with a radius*0.4 margin: near a corner it slides off instead of sticking.
+inline bool BallOnEdgeSpan(float centerX, float left, float right, float radius) {
+  const float margin = radius * 0.4f;
+  return centerX >= left + margin && centerX <= right - margin;
 }
 
-// Ball radius from the snow it has collected (mass = height-px summed over the
-// carved columns). Starts at `radius0`, grows quickly - ~1.5-2 s of rolling
-// makes a proper big ball - then saturates so it cannot eat the whole drift.
-constexpr float kSnowballGrowth = 240.f;
-constexpr float kSnowballMaxRadiusFactor = 7.5f;
+// ---- flying, landing, bouncing and breaking -------------------------------
+inline constexpr float kBallGravity = 2400.f;
+inline constexpr float kBallShatterSpeed = 450.f;  // hard hit: it breaks apart
+inline constexpr float kBallMaxThrow = 2600.f;
 
-inline float SnowballRadius(float mass, float radius0) {
-  const float r = radius0 * std::sqrt(1.f + std::max(0.f, mass) / kSnowballGrowth);
-  return std::min(r, radius0 * kSnowballMaxRadiusFactor);
+struct WindowInput;
+class ThrowHistory {
+ public:
+  void start(Vec2 p, uint32_t ms);
+  void sample(Vec2 p, uint32_t ms);
+  Vec2 velocity(uint32_t ms) const;
+ private:
+  struct Sample { Vec2 p; uint32_t ms; };
+  std::array<Sample, 128> ring_{};
+  unsigned next_ = 0, count_ = 0;
+};
+
+uint64_t BallLayer(uint64_t support, bool lifted, bool flying);
+void AdvanceBall(Vec2& p, Vec2& v, float& spin, float radius, RectI bounds, float dt);
+struct BallContact {
+  uint64_t id = 0;
+  bool side = false;
+  float top = 0;
+};
+BallContact FindBallContact(const World& world, std::span<const WindowInput> windows,
+                            Vec2 from, Vec2 to, float radius);
+enum class BallResponse { Bounce, Break };
+BallResponse ResolveContact(Vec2& velocity, bool side);
+struct Spray {
+  Vec2 velocity;
+  float radius, life;
+};
+int SprayCount(float& carry, float distance, float radius);
+Spray MakeSpray(Vec2 velocity, float radius, bool rolling, uint32_t seed);
+
+// One decorated edge a flying ball can land on. `z` follows the window order
+// (0 = topmost): a lower window must never catch a ball the top one covers.
+struct BallEdge {
+  uint64_t id = 0;
+  float left = 0, right = 0, topY = 0;
+  int z = 0;
+  bool active = true;
+  bool taskbar = false;  // the Dock / taskbar: an unconditional floor
+};
+
+// Crossing test for a downward step: the ball's bottom passed the edge from
+// above to below while its centre is inside the span. Among several crossed
+// edges the topmost (smallest z) wins. Returns the index or -1.
+inline int BallLandingEdge(float prevBottom, float currBottom, float centerX, const BallEdge* edges, int n) {
+  int best = -1;
+  int bestZ = 0;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (!(prevBottom <= e.topY && currBottom >= e.topY)) continue;
+    if (best < 0 || e.z < bestZ) {
+      best = i;
+      bestZ = e.z;
+    }
+  }
+  return best;
+}
+
+// The taskbar is an absolute floor: the ball may already be a couple of pixels
+// into it (the drift holds it), so the crossing test cannot be used. A ball
+// whose bottom reached the taskbar top is put back on top of it.
+inline int BallTaskbarClamp(float currBottom, float centerX, const BallEdge* edges, int n) {
+  int best = -1;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active || !e.taskbar) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (currBottom >= e.topY) {
+      if (best < 0) best = i;
+    }
+  }
+  return best;
+}
+
+// Landing with a small tolerance: a ball released a couple of pixels into the
+// line still lands instead of falling through.
+inline int BallLandingEdgeTol(float prevBottom, float currBottom, float centerX, const BallEdge* edges, int n,
+                              float tol) {
+  int best = -1;
+  int bestZ = 0;
+  for (int i = 0; i < n; ++i) {
+    const BallEdge& e = edges[i];
+    if (!e.active) continue;
+    if (centerX < e.left || centerX > e.right) continue;
+    if (!(prevBottom <= e.topY + tol && currBottom >= e.topY)) continue;
+    if (best < 0 || e.z < bestZ) {
+      best = i;
+      bestZ = e.z;
+    }
+  }
+  return best;
+}
+
+inline bool BallShatters(float impactSpeed) { return impactSpeed >= kBallShatterSpeed; }
+
+struct BallDebris {
+  int kind = 0;  // 0 = rotating chunk, 1 = trail grain, 2 = powder
+  uint64_t host = 0;  // occlusion reference only, positions stay in screen space
+  float x = 0, y = 0, vx = 0, vy = 0, r = 2.f;
+  float rot = 0, vr = 0;
+  uint32_t tint = 0xFFFFFF;
+  float life = 0, maxLife = 1.2f, alpha = 1.f, initialAlpha = 1.f;
+};
+inline constexpr size_t kBallDebrisLimit = 512;
+std::vector<RectI> BurstVisibleBands(RectI bounds, uint64_t host, std::span<const WindowInput> windows,
+                                    std::span<const RectI> menus);
+void AdvanceDebris(BallDebris& d, float dt);
+
+struct BurstGrain {
+  float vx = 0, vy = 0, r = 1.5f;
+  int tint = 0;
+};
+
+// 15..25 debris pieces for a shattered ball, deterministic per ball id.
+struct ShatterPiece {
+  float vx = 0, vy = 0, r = 1.f;
+};
+inline int BallShatterPieces(float impactSpeed, uint32_t seed, ShatterPiece* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x9E3779B9u;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const float extra = std::clamp((impactSpeed - kBallShatterSpeed) / 45.f, 0.f, 10.f);
+  const int count = std::min(maxOut, 25 + static_cast<int>(extra));
+  for (int i = 0; i < count; ++i) {
+    // A left-right fan with lift: angles from -165° to -15° (0° = +x, y down).
+    const float t = count > 1 ? static_cast<float>(i) / static_cast<float>(count - 1) : 0.5f;
+    const float a = -2.88f + t * 2.62f + static_cast<float>(rnd() % 100) * 0.0006f;
+    const float sp = 150.f + static_cast<float>(rnd() % 1000) * 0.28f + extra * 12.f;
+    out[i].vx = std::cos(a) * sp;
+    out[i].vy = std::sin(a) * sp - 120.f;
+    out[i].r = 1.5f + static_cast<float>(rnd() % 300) / 100.f;  // 1.5 .. 4.5
+  }
+  return count;
 }
 
 // ---- lifting and dropping a ball ------------------------------------------
@@ -90,9 +255,119 @@ inline void BallFallStep(float& y, float& vy, float surfaceTopY, float radius, f
 
 // A released ball glues onto a host ball when it is above it and close enough
 // horizontally; the host must not be smaller (a big ball is the base).
+inline bool BallCanStackOnRoll(float dropX, float dropR, float hostX, float hostR) {
+  return std::fabs(dropX - hostX) <= (dropR + hostR) * 0.60f && dropR <= hostR * 1.30f;
+}
 inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, float hostY, float hostR) {
-  return std::fabs(dropX - hostX) <= (dropR + hostR) * 0.60f && dropY <= hostY - hostR * 0.40f &&
-         dropR <= hostR * 1.30f;
+  return BallCanStackOnRoll(dropX, dropR, hostX, hostR) && dropY <= hostY - hostR * 0.40f;
+}
+
+// ---- towers of stacked balls ------------------------------------------------
+// A tower is a base ball plus at most two balls resting on it; stacking the
+// third ball turns the tower into a snowman. The engine keeps the physics;
+// this class keeps the links, so the attach/grab/drop rules are portable and
+// unit-tested on Linux.
+inline constexpr int kTowerMaxChildren = 2;  // at most 3 balls in a tower
+
+class SnowballTower {
+ public:
+  struct Node {
+    uint32_t id = 0;
+    uint32_t parent = 0;  // ball this one rests on (0 = resting on the edge)
+    float localX = 0.f;
+    float radius = 6.f;
+  };
+
+  void ensure(uint32_t id, float localX, float radius);  // (re)register a ball
+  void forget(uint32_t id);                              // ball vanished
+  void clear() { nodes_.clear(); }
+  bool holds(uint32_t id) const;
+  uint32_t parent(uint32_t id) const;
+  uint32_t root(uint32_t id) const;  // base of the chain, 0 when unknown
+  int children(uint32_t id) const;   // balls resting directly on it
+  int tier(uint32_t id) const;       // 0 = base on the edge, 1, 2
+  float localX(uint32_t id) const;
+  float radius(uint32_t id) const;
+  // Every ball resting above `id`, top-down (grabbing `id` drops them free).
+  std::vector<uint32_t> above(uint32_t id) const;
+  // Rests `drop` on `host`: false when the tower is full or the ball is too
+  // far sideways. On success the caller re-reads localX(host) for the drop.
+  bool attach(uint32_t host, uint32_t drop, float dropX, float dropR);
+  // True when this tower holds three balls and must become a snowman.
+  bool completesSnowman(uint32_t host) const;
+  // Pulls `id` out; every ball above it comes free (returns them top-down).
+  std::vector<uint32_t> detach(uint32_t id);
+  const std::vector<Node>& nodes() const { return nodes_; }
+
+ private:
+  Node* find(uint32_t id);
+  const Node* find(uint32_t id) const;
+  std::vector<Node> nodes_;
+};
+
+// A held ball only settles back into rolling when its bottom is this close to
+// the edge; anything higher is airborne. The small, radius-aware cushion keeps
+// a ball grabbed from the middle of a tower from snapping down onto the edge.
+inline float BallSurfaceCushion(float radius) { return std::max(4.f, radius * 0.5f); }
+
+// A flying chunk sheds 1-2 grains every 25-35 ms: a live snow trail behind it.
+inline int BallChunkShedPieces(uint32_t seed) { return 1 + static_cast<int>(seed % 2u); }
+
+inline int BallChunkShed(uint32_t seed, float vx, float vy, BurstGrain* out, int maxOut) {
+  if (!out || maxOut <= 0) return 0;
+  uint32_t x = seed ? seed : 0x9E3779B9u;
+  auto rnd = [&x]() {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+  };
+  const int count = std::min(maxOut, 1 + static_cast<int>(rnd() % 2));
+  for (int i = 0; i < count; ++i) {
+    out[i].vx = vx * 0.22f + (static_cast<float>(rnd() % 200) - 100.f) * 0.9f;
+    out[i].vy = vy * 0.18f + (static_cast<float>(rnd() % 120) - 40.f);
+    out[i].r = 0.9f + static_cast<float>(rnd() % 130) / 100.f;  // 0.9..2.2
+    out[i].tint = static_cast<int>(rnd() % 3);
+  }
+  return count;
+}
+
+// Soft fade: full alpha until the last 25 % of life, then linear to zero.
+inline float ParticleFadeAlpha(float age, float life) {
+  if (life <= 0.f) return 0.f;
+  const float t = std::clamp(age / life, 0.f, 1.f);
+  if (t < 0.75f) return 1.f;
+  return 1.f - (t - 0.75f) / 0.25f;
+}
+
+// When a piece touches the drift it sinks 2-3 px while fading instead of
+// vanishing in one frame.
+inline float ParticleSinkOffset(float settleAge, float depth = 3.f) {
+  return std::clamp(settleAge / 0.15f, 0.f, 1.f) * depth;
+}
+
+// Debris must not fall back into the fresh crater and level it out: landings
+// inside the crater radius are pushed to its rim.
+inline float AvoidCraterDepositX(float x, float craterCenterX, float craterRadius) {
+  const float d = x - craterCenterX;
+  if (std::fabs(d) >= craterRadius || craterRadius <= 0.f) return x;
+  return craterCenterX + (d >= 0.f ? 1.f : -1.f) * craterRadius * 1.2f;
+}
+
+bool SnowballSurfaceHit(RectI edge, float clickX, float clickY, float pileWidth,
+                        float columnStep, std::span<const float> heights);
+
+inline bool SnowballTaskbarBodyHit(RectI taskbar, int x, int y) {
+  return taskbar.contains(x, y) && y > taskbar.top + 1;
+}
+
+inline bool BallOutsideEdge(float centerX, float left, float right) { return centerX < left || centerX > right; }
+
+// Click grab: the visual ball plus a 2 px tolerance.
+inline bool BallHitTest(float mouseX, float mouseY, float ballX, float ballY, float radius) {
+  const float dx = mouseX - ballX, dy = mouseY - ballY;
+  const float r = radius + 2.f;
+  return dx * dx + dy * dy <= r * r;
 }
 
 }  // namespace snow

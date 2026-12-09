@@ -41,6 +41,20 @@ Files
   README.txt            this file
 
 
+Startup and updates
+-------------------
+In General settings or the tray menu, choose whether Desktop Snow starts
+when you sign in. After moving the folder, launch the app once from its new
+location to refresh an enabled startup entry.
+
+Automatic updates are on by default. Four seconds after normal startup the
+app checks GitHub Releases, including previews. It asks before downloading
+and installing. You can turn off automatic checks and use Check for updates
+at any time. Keep the folder writable. The updater checks the ZIP against
+GitHub's SHA-256 digest, replaces the packaged files and restarts the app.
+Settings stay in %APPDATA%\DesktopSnow. Test runs skip update checks.
+
+
 More detail: unpacking
 ----------------------
   - Extract into a folder you can write to, for example Downloads or Desktop
@@ -127,3 +141,10 @@ Where things are stored
   To remove everything: Quit, turn off "Launch at Windows startup" in
   Settings > General first if you turned it on, then delete this folder,
   %APPDATA%\DesktopSnow and %LOCALAPPDATA%\DesktopSnow.
+
+A single file
+-------------
+You only need DesktopSnow.exe: copy it anywhere (for example into Downloads) and
+run it - no unzipping and no other files required. Settings live in
+%APPDATA%\DesktopSnow, logs and crash dumps in %LOCALAPPDATA%\DesktopSnow\logs.
+The updater can replace that one file in place when a new version is published.

@@ -112,6 +112,42 @@ TEST(motion_stepped_prediction_matches_periodic_input) {
   CHECK(exactStp >= n * 9 / 10);
 }
 
+TEST(motion_stepped_prediction_never_replays_a_step_already_due_at_the_read) {
+  MotionTracker m;
+  for (int i = 0; i < 10; ++i) {
+    const double t = i * 0.010;
+    m.addSample(t + 0.001, Vec2d(i * 10, 0));
+    m.noteInputEvent(t, 0.010);
+  }
+  CHECK(m.predictStepped(0.099, 0.091).x == 90);
+  CHECK(m.predictStepped(0.101, 0.091).x > 99);
+  CHECK(m.predictStepped(0.091, 0.091).x == 90);
+  m.addSample(0.101, Vec2d(90, 0));
+  CHECK(m.moving(0.101));
+  CHECK(m.predictStepped(0.102, 0.101).x == 90);
+  m.noteInputEvent(0.100, 0.010);  // an event without a matching position change
+  CHECK(m.predictStepped(0.111, 0.101).x == 90);
+}
+
+TEST(motion_stepped_prediction_bounds_a_jump_and_stops_at_a_reversal) {
+  MotionTracker m;
+  for (int i = 0; i < 10; ++i) {
+    const double t = i * 0.010;
+    m.addSample(t + 0.001, Vec2d(i * 10, i * 3));
+    m.noteInputEvent(t, 0.010);
+  }
+  m.addSample(0.101, Vec2d(450, 27));
+  m.noteInputEvent(0.100, 0.010);
+  CHECK(m.predictStepped(0.111, 0.101).x <= 460);
+  CHECK(m.predictStepped(0.111, 0.101).y == 27);
+  m.addSample(0.111, Vec2d(440, 27));
+  m.noteInputEvent(0.110, 0.010);
+  CHECK(m.predictStepped(0.121, 0.111).x == 440);
+  m.reset(0.112, Vec2d(50, 30));
+  m.addSample(0.121, Vec2d(40, 30));
+  CHECK(m.predictStepped(0.131, 0.121).x == 40);
+}
+
 TEST(scatter_slow_drag_stays_attached) {
   ScatterDetector s;
   int bursts = 0;

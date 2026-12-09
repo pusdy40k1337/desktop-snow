@@ -1,0 +1,5 @@
+/home/ubuntu/projects/desktop-snow/build-werror/CMakeFiles/snowcore.dir
+/home/ubuntu/projects/desktop-snow/build-werror/CMakeFiles/snow_tests.dir
+/home/ubuntu/projects/desktop-snow/build-werror/CMakeFiles/test.dir
+/home/ubuntu/projects/desktop-snow/build-werror/CMakeFiles/edit_cache.dir
+/home/ubuntu/projects/desktop-snow/build-werror/CMakeFiles/rebuild_cache.dir

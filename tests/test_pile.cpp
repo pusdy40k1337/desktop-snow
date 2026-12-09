@@ -123,12 +123,62 @@ TEST(pile_scatter_cap_keeps_total_mass) {
   PileModel m(300, Params());
   m.settle(20, 1, nullptr);
   std::vector<PileDebris> out;
+  const float before = m.mass();
+  const auto heights = m.heights();
   float removed = m.scatter(1.0f, 1.0f, 50, out);
   CHECK(out.size() == 50);
   float sum = 0;
   for (auto& d : out) sum += d.mass;
   CHECK_NEAR(sum, removed, 0.05);
-  CHECK(m.empty());
+  CHECK_NEAR(m.mass(), before - removed, 0.05);
+  std::vector<float> emitted(heights.size());
+  for (const auto& d : out) emitted[m.columnAt(d.localX)] += d.mass;
+  for (int i = 0; i < m.columns(); ++i)
+    CHECK_NEAR(heights[i] - m.height(i), emitted[i], 1e-5);
+}
+
+TEST(pile_shake_ignores_empty_and_subthreshold_snow) {
+  PileModel pile(90, Params());
+  std::vector<PileDebris> out;
+  CHECK(pile.scatter(1.f, 2.f, 20, out) == 0.f);
+  CHECK(out.empty());
+  pile.settle(1.49f, 1.f);
+  const float before = pile.mass();
+  CHECK(pile.scatter(1.f, 2.f, 20, out) == 0.f);
+  CHECK(pile.mass() == before && out.empty());
+  pile.settle(0.01f, 1.f);
+  CHECK_NEAR(pile.peak(), 1.5f, 1e-6);
+  CHECK(pile.scatter(0.5f, 0.5f, pile.columns(), out) > 0.f);
+  CHECK(pile.peak() < 1.5f && !out.empty());
+}
+
+TEST(pile_wind_thins_every_column_even_with_one_particle) {
+  PileModel pile(90.f, PileParams{});
+  pile.settle(10.f, 1.f);
+  std::vector<PileDebris> debris;
+  constexpr float dt = 1.f / 60.f;
+  const float before = pile.mass();
+  CHECK(pile.blowSnow(0.f, dt, 2.f, 1, debris) == 0.f);
+  CHECK(pile.blowSnow(660.f, dt, 2.f, 0, debris) == 0.f);
+  CHECK(debris.empty() && pile.mass() == before);
+  const float removed = pile.blowSnow(660.f, dt, 2.f, 1, debris);
+  CHECK(removed > 0.f);
+  CHECK_NEAR(removed, before - pile.mass(), 1e-4);
+  CHECK(debris.size() == 1u);
+  CHECK_NEAR(debris.front().mass, removed, 1e-5);
+  for (float height : pile.heights()) CHECK_NEAR(height, 10.f * std::exp(-660.f * dt / 480.f), 1e-5);
+}
+
+TEST(pile_wind_scales_with_speed_even_on_a_thin_drift_and_across_frame_rates) {
+  PileModel slow(90.f, PileParams{}), fast(90.f, PileParams{}), stepped(90.f, PileParams{});
+  for (auto* pile : {&slow, &fast, &stepped}) pile->settle(0.75f, 1.f);
+  std::vector<PileDebris> debris;
+  const float lower = slow.blowSnow(30.f, 0.02f, 2.f, 16, debris);
+  const float higher = fast.blowSnow(60.f, 0.02f, 2.f, 16, debris);
+  CHECK(lower > 0.f);
+  CHECK_NEAR(higher / lower, 2.f, 0.004f);
+  for (int i = 0; i < 4; ++i) stepped.blowSnow(60.f, 0.005f, 2.f, 16, debris);
+  CHECK_NEAR(fast.mass(), stepped.mass(), 1e-5f);
 }
 
 TEST(pile_remove_range_is_local) {
@@ -174,11 +224,11 @@ TEST(pile_version_changes_only_on_shape_change) {
 TEST(pile_visual_heights_ease_towards_the_target) {
   std::vector<float> target = {0.f, 10.f, 4.f};
   std::vector<float> visual = {8.f, 0.f, 4.f};
-  CHECK(SmoothHeights(visual, target, 0.5f));  // something moved
-  CHECK_NEAR(visual[0], 4.0, 1e-4);
-  CHECK_NEAR(visual[1], 5.0, 1e-4);
+  CHECK(SmoothHeights(visual, target, 0.5f, 0.2f));  // something moved
+  CHECK_NEAR(visual[0], 6.4, 1e-4);  // fast ease, not a one-frame snap
+  CHECK_NEAR(visual[1], 5.0, 1e-4);  // growth still eases
   // Converges without overshooting.
-  for (int i = 0; i < 40; ++i) SmoothHeights(visual, target, 0.5f);
+  for (int i = 0; i < 40; ++i) SmoothHeights(visual, target, 0.5f, 0.2f);
   CHECK_NEAR(visual[0], 0.0, 0.05);
   CHECK_NEAR(visual[1], 10.0, 0.05);
   CHECK_NEAR(visual[2], 4.0, 0.05);
@@ -210,4 +260,133 @@ TEST(pile_height_slider_clamps_existing_snow) {
   CHECK(m.peak() <= 8.f + 1e-3f);
   for (int i = 0; i < 100; ++i) m.deposit(200.f, 20.f, nullptr);
   CHECK(m.peak() > 8.f);
+}
+
+TEST(pile_heights_never_exceed_the_visible_cap_or_lag_removal) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 34.f;
+  PileModel pile(120.f, p);
+  for (int i = 0; i < 200; ++i) pile.deposit(60.f, 20.f);
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+  pile.relax(1.f / 60.f);
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+  pile.scaleHeights(3.f);  // DPI change must not create invisible stock
+  CHECK(pile.peak() <= p.maxHeight + 0.001f);
+
+  const float before = pile.heightAt(60.f);
+  std::vector<PileDebris> debris;
+  const float removed = pile.removeRange(42.f, 78.f, 0.25f, 0.f, 0, debris);
+  CHECK(removed > 0.f);
+  CHECK(debris.empty());  // no particles, but the snow is gone now
+  CHECK(pile.heightAt(60.f) < before - 0.5f);
+
+  std::vector<float> visual = {20.f, 5.f};
+  const std::vector<float> target = {5.f, 5.f};
+  const float dt = 1.f / 60.f;
+  const float down = 1.f - std::exp(-dt * 32.f);
+  SmoothHeights(visual, target, 0.2f, down);
+  CHECK(visual[0] < 20.f && visual[0] > 5.f);  // fast, but not a hard snap
+  for (int i = 0; i < 5; ++i) SmoothHeights(visual, target, 0.2f, down);
+  CHECK(visual[0] < 6.5f);  // essentially settled within ~80 ms
+  std::vector<float> grow = {5.f};
+  const std::vector<float> up = {20.f};
+  SmoothHeights(grow, up, 0.2f);
+  CHECK(grow[0] > 5.f && grow[0] < 20.f);
+}
+
+TEST(pile_volume_deposit_never_exceeds_the_carried_volume) {
+  PileParams p;
+  p.columnStep = 4.f;
+  p.maxHeight = 100.f;
+  PileModel pile(120.f, p);
+  const float before = pile.volume();
+  const float overflow = pile.depositVolume(60.f, 23.5f);
+  CHECK_NEAR(overflow, 0.0, 1e-4);
+  const float delta = pile.volume() - before;
+  CHECK(delta <= 23.5f + 1e-3f);
+  CHECK_NEAR(delta, 23.5, 1e-3);
+  // Cap overflow is reported in volume units, not silently stored.
+  for (int i = 0; i < 100; ++i) pile.depositVolume(60.f, 100.f);
+  CHECK(pile.peak() <= p.maxHeight + 1e-3f);
+  const float capOverflow = pile.depositVolume(60.f, 10.f);
+  CHECK(capOverflow >= 0.f);
+}
+
+TEST(pile_volume_landing_stays_under_the_impact_point) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 80.f;
+  PileModel pile(300.f, p);
+  const float beforeLeft = pile.volume();
+  pile.depositVolume(150.f, 12.f);
+  CHECK(pile.heightAt(0.f) == 0.f);
+  CHECK(pile.heightAt(60.f) == 0.f);
+  CHECK(pile.heightAt(150.f) > 0.f);
+  CHECK(pile.volume() - beforeLeft <= 12.f + 1e-3f);
+}
+
+TEST(visual_removal_eases_fast_but_is_not_a_one_frame_snap) {
+  std::vector<float> visual = {20.f};
+  const std::vector<float> target = {5.f};
+  const float dt = 1.f / 60.f;
+  const float alpha = 1.f - std::exp(-dt * 32.f);
+  SmoothHeights(visual, target, 0.2f, alpha);
+  CHECK(visual[0] > 5.f);       // no hard 0 ms snap
+  CHECK(visual[0] < 20.f);      // but it moves immediately
+  for (int i = 0; i < 4; ++i) SmoothHeights(visual, target, 0.2f, alpha);
+  CHECK(visual[0] < 6.5f);      // ~60-80 ms to settle, no 1-2 s lag
+}
+
+TEST(impact_bowl_is_round_and_as_wide_as_the_snowball) {
+  PileParams p;
+  p.columnStep = 3.f;
+  p.maxHeight = 80.f;
+  const float x = (60 + 0.5f) * 3.f;  // columnCenter(60)
+  auto carve = [&](float radius) {
+    PileModel pile(400.f, p);
+    const std::vector<uint8_t> exposed(pile.columns(), 1);
+    for (int i = 30; i <= 90; ++i) pile.deposit(pile.columnCenter(i), 12.f);
+    const std::vector<float> pre = pile.heights();
+    pile.impact(x, 650.f, 0.0, exposed, radius);
+    std::vector<float> cut(pre.size());
+    for (size_t i = 0; i < pre.size(); ++i) cut[i] = pre[i] - pile.height(static_cast<int>(i));
+    return cut;
+  };
+  const std::vector<float> small = carve(5.f), big = carve(34.f);
+  const auto span = [](const std::vector<float>& cut) {
+    int first = -1, last = -1;
+    for (size_t i = 0; i < cut.size(); ++i)
+      if (cut[i] > 0.01f) {
+        if (first < 0) first = static_cast<int>(i);
+        last = static_cast<int>(i);
+      }
+    return last - first + 1;
+  };
+  // The dent width follows the ball: dentRadius = max(13, radius*1.35), so the
+  // small ball carves 2*floor(13/3)+1 = 9 columns, the big one 31.
+  CHECK(span(small) == 9);
+  CHECK(span(big) == 31);
+  // Depth follows the impact speed alone (650/65 = 10 px) - a heavy, wide
+  // ball with 50000 collected snow cuts exactly as deep as a small one.
+  CHECK_NEAR(small[60], 10.f, 0.001);
+  CHECK_NEAR(big[60], 10.f, 0.001);
+  // Round hemispheric bowl, not a V: the cut at half the dent radius keeps
+  // ~87 % of the centre depth (a linear slope would keep exactly 50 %), and
+  // the profile falls monotonically to the rim.
+  CHECK(small[62] >= 0.8f * small[60] && small[58] >= 0.8f * small[60]);
+  CHECK(big[67] >= 0.85f * big[60] && big[53] >= 0.85f * big[60]);
+  for (int k = 1; k <= 14; ++k) CHECK(big[60 + k] <= big[60 + k - 1] + 0.001f);
+  // Outside the dent radius nothing is carved - the shoulder only adds snow.
+  CHECK(small[65] <= 0.001f && small[55] <= 0.001f);
+  CHECK(big[76] <= 0.001f && big[44] <= 0.001f);
+  // The rim band [dentRadius, 1.65*dentRadius] rises on both sides.
+  PileModel rim(400.f, p);
+  const std::vector<uint8_t> exposed(rim.columns(), 1);
+  for (int i = 30; i <= 90; ++i) rim.deposit(rim.columnCenter(i), 12.f);
+  const double before = rim.mass();
+  rim.impact(x, 650.f, 0.0, exposed, 34.f);
+  CHECK(rim.height(77) > 12.f && rim.height(43) > 12.f);  // d = 51 px, inside the band
+  // Mass is conserved: every displaced column reappears in the apron.
+  CHECK(rim.mass() >= before - 0.001);
 }

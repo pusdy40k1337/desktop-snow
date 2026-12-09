@@ -23,13 +23,6 @@ int ModIdx(int i, int n) {
   return r < 0 ? r + n : r;
 }
 
-float EaseOutBack(float t) {
-  t = clampf(t, 0.f, 1.f);
-  const float c1 = 1.70158f, c3 = c1 + 1.f;
-  const float u = t - 1.f;
-  return 1.f + c3 * u * u * u + c1 * u * u;
-}
-
 float Hash01(int k) {
   const float v = std::sin(static_cast<float>(k) * 12.9898f) * 43758.5453f;
   return v - std::floor(v);
@@ -43,16 +36,6 @@ constexpr int kTierScallops[3] = {3, 4, 5};
 constexpr float kTierDepth[3] = {0.020f, 0.024f, 0.028f};
 constexpr int kHemSeg = 10;
 constexpr uint32_t kTierGreen[3] = {0x45B368, 0x38A35A, 0x2C8F4B};
-constexpr float kGarlandV[3] = {0.25f, 0.47f, 0.71f};
-constexpr float kGarlandSag[3] = {0.045f, 0.058f, 0.070f};
-constexpr int kGarlandBulbs[3] = {5, 7, 9};
-
-void GarlandPoint(int g, float t, float& x, float& y) {
-  const float w = 0.9f * HalfWidth(kGarlandV[g]);
-  x = w * (2.f * t - 1.f);
-  y = kGarlandV[g] + kGarlandSag[g] * 4.f * t * (1.f - t) - 1.f;
-}
-
 constexpr float kTrainDesignLen = 316.f;
 
 // Santa hat (face radius = 1): the cone is shifted up so its base hides under the fur trim.
@@ -105,6 +88,7 @@ void DecorRenderer::Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory) {
   yetiHead_.Reset();
   yetiHorn_.Reset();
   brush_.reset(dc);
+  spray_.Reset();
 }
 
 void DecorRenderer::ensureGeometry() {
@@ -174,8 +158,7 @@ void DecorRenderer::ensureGeometry() {
     PathBuilder gb(factory_);
     constexpr int kN = 24;
     for (int i = 0; i <= kN; ++i) {
-      float x, y;
-      GarlandPoint(g, static_cast<float>(i) / static_cast<float>(kN), x, y);
+      const auto [x, y] = TreeGarlandPoint(g, static_cast<float>(i) / static_cast<float>(kN));
       if (i == 0) {
         gb.begin(x, y, false);
       } else {
@@ -404,23 +387,27 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     }
     const float topV = (j == 0) ? 0.14f : kTierBottom[j - 1];
     const float midY = 0.5f * (topV + kTierBottom[j]) - 1.f;
-    shadedGeometry(geo, GradKind::Shade, Hex(kTierGreen[j]), -0.04f, midY, 0.42f, 0.26f, -0.07f, -0.05f);
-    p.stroke(geo, Hex(0x14502B, 0.8f), 1.1f * px);
+    const auto tint = tree.foliageColor >= 0 ? Darken(Hex(DecorColorRgb(tree.foliageColor)), 0.86f - 0.12f * j) :
+                                               Hex(kTierGreen[j]);
+    shadedGeometry(geo, GradKind::Shade, tint, -0.04f, midY, 0.42f, 0.26f, -0.07f, -0.05f);
+    p.stroke(geo, tree.foliageColor >= 0 ? Darken(tint, 0.58f) : Hex(0x14502B, 0.8f), 1.1f * px);
     p.fill(treeFrost_[j].Get(), Hex(0xF4F8FF, 0.96f));
   }
   }  // tree body (skipped when a PNG sprite replaces it)
 
   if (tree.lights) {
+    TransformScope garlandScale(dc_);
+    garlandScale.set(ScaleAbout(tree.lightsScale, 0.f, kTreeGarlandPivotY));
     const D2D1_COLOR_F wire = Hex(0x14381F, 0.85f);
     for (int g = 0; g < 3; ++g) p.stroke(garland_[g].Get(), wire, 1.1f * px);
     const int nl = static_cast<int>(th.lights.size());
     for (int g = 0; g < 3; ++g) {
-      for (int i = 0; i < kGarlandBulbs[g]; ++i) {
-        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kGarlandBulbs[g]);
-        float x, y;
-        GarlandPoint(g, t, x, y);
+      for (int i = 0; i < kTreeGarlandBulbs[g]; ++i) {
+        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kTreeGarlandBulbs[g]);
+        const auto [x, y] = TreeGarlandPoint(g, t);
         const int k = g * 3 + i;
-        const D2D1_COLOR_F c = ToD2D(th.lights[static_cast<size_t>(ModIdx(k, nl))]);
+        const D2D1_COLOR_F c = tree.lightsColor >= 0 ? Hex(DecorColorRgb(tree.lightsColor)) :
+                                  ToD2D(th.lights[static_cast<size_t>(ModIdx(k, nl))]);
         const float rate = 0.35f + 0.11f * static_cast<float>(k % 4);
         const float br = Twinkle(f.time, 0.61f * static_cast<float>(k), rate, f.reducedMotion);
         const float rb = 0.0125f;
@@ -438,23 +425,23 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   for (const Ornament& o : tree.ornaments) {
     const float x = (o.u - 0.5f) * wu;
     const float y = o.v - 1.f;
-    const D2D1_COLOR_F c = ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
+    const D2D1_COLOR_F c = o.paletteColor >= 0 ? Hex(DecorColorRgb(o.paletteColor)) :
+                                ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
     if (o.kind == OrnamentKind::CandyCane) {
-      const float ch = 0.09f;
+      const float ch = 0.09f * o.scale;
       const float flip = (index & 1) ? -1.f : 1.f;
       TransformScope cs(dc_);
       cs.set(MakeM(ch * flip, 0.f, 0.f, ch, x - 0.25f * ch * flip, y));
       const float w = 0.25f;
       const float ol = px / ch;
-      D2D1_COLOR_F stripe = c;
-      if (std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}) < 0.15f) stripe = Hex(0xD8283A);
+      const auto stripe = std::min({c.r, c.g, c.b}) > 0.85f ? Darken(c, 0.65f) : c;
       p.stroke(candy_.Get(), Hex(0x5A1A22, 0.75f), w + 2.f * ol);
       p.stroke(candy_.Get(), Hex(0xFFFFFF), w);
       if (candyDash_ && candy_) {
         if (auto* sb = brush_(stripe)) dc_->DrawGeometry(candy_.Get(), sb, w, candyDash_.Get());
       }
     } else {
-      const float r = 0.035f;
+      const float r = 0.035f * o.scale;
       p.rounded(x - 0.26f * r, y - 1.28f * r, x + 0.26f * r, y - 0.82f * r, 0.12f * r, Hex(0xE6B93C));
       p.ring(x, y - 1.62f * r, 0.26f * r, Hex(0xE6B93C), 0.7f * px);
       shadedEllipse(GradKind::Shade, c, x, y, r, r, -0.34f * r, -0.4f * r);
@@ -465,10 +452,10 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   }
 
   if (tree.star) {
-    const D2D1_COLOR_F sc = ToD2D(th.star);
+    const D2D1_COLOR_F sc = tree.starColor >= 0 ? Hex(DecorColorRgb(tree.starColor)) : ToD2D(th.star);
     const float pulse = Twinkle(f.time, 0.2f, 0.4f, f.reducedMotion, 0.6f);
-    const float R = 0.052f, cx = 0.f, cy = 0.06f - 1.f;
-    glow(sc, cx, cy, 0.17f, 0.17f, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
+    const float R = 0.052f * tree.starScale, cx = 0.f, cy = 0.06f - 1.f;
+    glow(sc, cx, cy, 0.17f * tree.starScale, 0.17f * tree.starScale, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
     TransformScope ss(dc_);
     ss.set(MakeM(R, 0.f, 0.f, R, cx, cy));
     shadedGeometry(star_.Get(), GradKind::Shade, sc, 0.f, 0.f, 1.15f, 1.15f, -0.2f, -0.25f);
@@ -483,12 +470,12 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
 // Snowman
 
 void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base, float height,
-                                float build, float wobble, bool highlight) {
+                                float build, float wobble, bool highlight, float dressSeconds) {
   if (!dc_ || height < 4.f) return;
   build = clampf(build, 0.f, 1.f);
   if (build <= 0.001f) return;
   if (sm.rBottom > 0.01f) {  // rolled from real snowballs: keep their radii
-    DrawSnowmanCustom(f, sm, base, height, wobble, highlight);
+    DrawSnowmanCustom(f, sm, base, height, wobble, highlight, dressSeconds);
     return;
   }
   ensureGeometry();
@@ -500,12 +487,10 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   ts.set(Xf(height, height, wob, base.x, base.y));
   const Painter p(dc_, brush_, roundCap_.Get());
 
-  const float rb = 0.200f, rm = 0.150f, rh = 0.112f;
-  const float cbY = -rb, cmY = -0.515f, chY = -0.747f;
-  const float sB = EaseOutBack(build / 0.3f);
-  const float sM = EaseOutBack((build - 0.3f) / 0.25f);
-  const float sH = EaseOutBack((build - 0.55f) / 0.25f);
-  const float acc = EaseOutBack((build - 0.8f) / 0.2f);
+  const SnowmanParts parts = SnowmanProportions(sm);
+  const float rb = parts.rb, rm = parts.rm, rh = parts.rh;
+  const float cbY = parts.cbY, cmY = parts.cmY, chY = parts.chY;
+  const auto [sB, sM, sH, acc] = SnowmanClassicBuildScales(build);
   const float accC = std::min(acc, 1.f);
 
   const D2D1_COLOR_F snowC = Hex(0xF8FBFF);
@@ -531,11 +516,6 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     p.ring(0.f, cy, rr, outline, 1.1f * px);
   };
   ball(cbY, rb, sB);
-  if (sB > 0.01f) {  // the snow mound stays level while the snowman leans
-    TransformScope ms(dc_);
-    ms.set(Xf(1.f, 1.f, -wob, 0.f, 0.f));
-    shadedEllipse(GradKind::Snow, Hex(0xF4F8FF), 0.f, -0.03f, 0.255f * sB, 0.032f * sB, -0.05f, -0.01f);
-  }
   ball(cmY, rm, sM);
   ball(chY, rh, sH);
   if (acc <= 0.001f) return;
@@ -618,7 +598,8 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     const D2D1_COLOR_F black = Hex(0x25252D);
     p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38));
     p.ringE(0.f, -0.862f, 0.108f, 0.017f, Hex(0x0E0E12, 0.8f), 1.f * px);
-    p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, black);
+    p.rounded(kSnowmanTopHatRect.left, kSnowmanTopHatRect.top, kSnowmanTopHatRect.right,
+              kSnowmanTopHatRect.bottom, 0.012f, black);
     p.rect(-0.063f, -0.896f, 0.063f, -0.872f, Hex(DecorColorRgb(ModIdx(sm.hatColor, kDecorColorCount))));
     p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E));
     p.rect(-0.046f, -0.985f, -0.036f, -0.905f, Hex(0xFFFFFF, 0.14f));
@@ -665,9 +646,10 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
 // Snowman built from rolled balls: the balls keep the radii the user made,
 // stacked without gaps, and every accessory scales with the ball it sits on.
 void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,
-                                      float height, float wobble, bool highlight) {
+                                      float height, float wobble, bool highlight, float dressSeconds) {
   if (!dc_ || height < 4.f) return;
   ensureGeometry();
+  const SnowmanDress dress = SnowmanDressAt(dressSeconds);
   const SnowmanParts pr = SnowmanProportions(sm);
   const float px = 1.f / height;
   const float wob = f.reducedMotion ? 0.f : wobble;
@@ -680,6 +662,8 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   const float kM = pr.layers == 3 ? pr.rm / 0.150f : pr.rb / 0.200f;
   const float kT = pr.rh / 0.112f;
   const float kS = 0.5f * (kM + kT);
+  // The three balls drop into place one after another with a small overshoot.
+  const auto ballScale = SnowmanRolledBallScales(dress.settle);
 
   TransformScope ts(dc_);
   ts.set(Xf(height, height, wob, base.x, base.y));
@@ -700,16 +684,9 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
       p.ring(0.f, yy[i], rr[i], Fade(Hex(0x8CD9FF), 0.85f), 2.f * px);
     }
   }
-  // Snow mound under the bottom ball, matching its size.
-  {
-    TransformScope ms(dc_);
-    ms.set(Xf(1.f, 1.f, -wob, 0.f, 0.f));
-    shadedEllipse(GradKind::Snow, Hex(0xF4F8FF), 0.f, -0.03f * (pr.rb / 0.20f), 0.255f * (pr.rb / 0.20f),
-                  0.032f * (pr.rb / 0.20f), -0.05f, -0.01f);
-  }
-  ball(pr.cbY, pr.rb);
-  if (pr.layers == 3) ball(pr.cmY, pr.rm);
-  ball(pr.chY, pr.rh);
+  ball(pr.cbY, pr.rb * ballScale[0]);
+  if (pr.layers == 3) ball(pr.cmY, pr.rm * ballScale[1]);
+  ball(pr.chY, pr.rh * ballScale[2]);
 
   // Accessories keep their original geometry but are scaled/placed with the
   // ball they belong to.
@@ -720,91 +697,187 @@ void DecorRenderer::DrawSnowmanCustom(const DecorFrame& f, const SnowmanDecor& s
   };
 
   withAcc(kM, -0.515f, midY, [&]() {
-    const D2D1_COLOR_F wood = Hex(0x6A4426);
-    const float w = std::max(0.014f, 1.7f * px);
-    auto stick = [&](float x0, float y0, float x1, float y1) {
-      p.line(x0, y0, x1, y1, wood, w);
-      const float dx = x1 - x0, dy = y1 - y0;
-      const float len = std::sqrt(dx * dx + dy * dy);
-      if (len < 1e-4f) return;
-      const float ux = dx / len, uy = dy / len;
-      auto twig = [&](float sx, float sy, float ang, float l) {
-        const float c = std::cos(ang), sn = std::sin(ang);
-        p.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+    if (dress.arms > 0.005f) {  // twig arms grow out of the middle ball
+      const D2D1_COLOR_F wood = Fade(Hex(0x6A4426), dress.arms);
+      const float ext = dress.arms;
+      const float w = std::max(0.014f, 1.7f * px);
+      auto stick = [&](float x0, float y0, float x1, float y1) {
+        x1 = x0 + (x1 - x0) * ext;
+        y1 = y0 + (y1 - y0) * ext;
+        p.line(x0, y0, x1, y1, wood, w);
+        const float dx = x1 - x0, dy = y1 - y0;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        if (len < 1e-4f) return;
+        const float ux = dx / len, uy = dy / len;
+        auto twig = [&](float sx, float sy, float ang, float l) {
+          const float c = std::cos(ang), sn = std::sin(ang);
+          p.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+        };
+        twig(x0 + dx * 0.55f, y0 + dy * 0.55f, -0.8f, 0.05f);
+        twig(x1, y1, 0.55f, 0.032f);
+        twig(x1, y1, -0.45f, 0.032f);
       };
-      twig(x0 + dx * 0.55f, y0 + dy * 0.55f, -0.8f, 0.05f);
-      twig(x1, y1, 0.55f, 0.032f);
-      twig(x1, y1, -0.45f, 0.032f);
-    };
-    stick(-0.135f, -0.520f, -0.250f, -0.595f);
-    stick(0.135f, -0.520f, 0.250f, -0.635f);
-    for (int i = -1; i <= 1; ++i) {
-      const float by = -0.515f + 0.047f * static_cast<float>(i);
-      const float r = 0.0155f;
-      p.circle(0.f, by, r, coal);
-      p.circle(-0.004f, by - 0.004f, r * 0.3f, Hex(0xFFFFFF, 0.45f));
+      stick(-0.135f, -0.520f, -0.250f, -0.595f);
+      stick(0.135f, -0.520f, 0.250f, -0.635f);
+    }
+    if (dress.face > 0.005f) {  // coal buttons pop in with the face
+      for (int i = -1; i <= 1; ++i) {
+        const float by = -0.515f + 0.047f * static_cast<float>(i);
+        const float r = 0.0155f * (0.55f + 0.45f * dress.face);
+        p.circle(0.f, by, r, Fade(coal, dress.face));
+        p.circle(-0.004f, by - 0.004f, r * 0.3f, Hex(0xFFFFFF, 0.45f * dress.face));
+      }
     }
   });
 
   withAcc(kS, -0.64f, pr.chY + pr.rh, [&]() {
-    const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f);
-    p.rounded(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, scarfCol);
+    if (dress.scarf <= 0.005f) return;  // the scarf wraps the neck late
+    const D2D1_COLOR_F sc = Fade(scarfCol, dress.scarf);
+    const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f * dress.scarf);
+    p.rounded(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, sc);
     p.roundedStroke(0.04f, -0.64f, 0.10f, -0.50f, 0.014f, edge, 1.f * px);
-    p.line(0.045f, -0.508f, 0.095f, -0.508f, Lighten(scarfCol, 0.5f), 0.012f);
+    p.line(0.045f, -0.508f, 0.095f, -0.508f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.012f);
     for (int i = 0; i < 4; ++i) {
       const float fx = 0.05f + 0.014f * static_cast<float>(i);
-      p.line(fx, -0.502f, fx, -0.488f, Darken(scarfCol, 0.8f), 0.006f);
+      p.line(fx, -0.502f, fx, -0.488f, Fade(Darken(scarfCol, 0.8f), dress.scarf), 0.006f);
     }
-    p.rounded(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, scarfCol);
-    p.rounded(-0.115f, -0.676f, 0.115f, -0.658f, 0.018f, Hex(0xFFFFFF, 0.14f));
-    p.line(-0.05f, -0.668f, -0.05f, -0.634f, Lighten(scarfCol, 0.5f), 0.011f);
-    p.line(0.012f, -0.668f, 0.012f, -0.634f, Lighten(scarfCol, 0.5f), 0.011f);
+    p.rounded(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, sc);
+    p.rounded(-0.115f, -0.676f, 0.115f, -0.658f, 0.018f, Hex(0xFFFFFF, 0.14f * dress.scarf));
+    p.line(-0.05f, -0.668f, -0.05f, -0.634f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.011f);
+    p.line(0.012f, -0.668f, 0.012f, -0.634f, Fade(Lighten(scarfCol, 0.5f), dress.scarf), 0.011f);
     p.roundedStroke(-0.115f, -0.676f, 0.115f, -0.626f, 0.025f, edge, 1.f * px);
   });
 
   withAcc(kT, -0.747f, pr.chY, [&]() {
-    glow(Hex(0xFF8DA0), -0.066f, -0.721f, 0.032f, 0.026f, 0.5f);
-    glow(Hex(0xFF8DA0), 0.066f, -0.721f, 0.032f, 0.026f, 0.5f);
-    for (int side = -1; side <= 1; side += 2) {
-      const float ex = 0.04f * static_cast<float>(side);
-      p.circle(ex, -0.763f, 0.0125f, coal);
-      p.circle(ex - 0.003f, -0.767f, 0.004f, Hex(0xFFFFFF, 0.6f));
-    }
-    for (int i = 0; i < 5; ++i) {
-      const float u = (static_cast<float>(i) - 2.f) / 2.f;
-      p.circle(0.0225f * (static_cast<float>(i) - 2.f), -0.703f + 0.013f * (1.f - u * u), 0.0075f, coal);
-    }
-    if (carrot_) {
-      TransformScope ns(dc_);
-      ns.set(Xf(0.09f, 0.09f, 0.12f, -0.004f, -0.735f));
-      p.fill(carrot_.Get(), Hex(0xF28A25));
-      p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f), 0.035f);
-      p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f), 0.03f);
-      p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f), 1.f * px / 0.09f);
-    }
-    // Hat, drawn in the same scaled space.
-    if (sm.hat == 1) {
-      p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38));
-      p.rounded(-0.063f, -0.995f, 0.063f, -0.866f, 0.012f, Hex(0x25252D));
-      p.rect(-0.063f, -0.896f, 0.063f, -0.872f, hatCol);
-      p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E));
-      p.ellipse(0.f, -0.995f, 0.063f, 0.011f, Hex(0x383842));
-    } else if (sm.hat == 2) {
-      const D2D1_COLOR_F edge = Fade(Darken(hatCol, 0.55f), 0.9f);
-      {
-        TransformScope ds(dc_);
-        ds.set(MakeM(0.105f, 0.f, 0.f, 0.09f, 0.f, -0.85f));
-        p.fill(beanie_.Get(), hatCol);
-        p.stroke(beanie_.Get(), edge, 1.f * px);
+    if (dress.face > 0.005f) {  // eyes with rosy cheeks and the smile
+      glow(Hex(0xFF8DA0), -0.066f, -0.721f, 0.032f, 0.026f, 0.5f * dress.face);
+      glow(Hex(0xFF8DA0), 0.066f, -0.721f, 0.032f, 0.026f, 0.5f * dress.face);
+      for (int side = -1; side <= 1; side += 2) {
+        const float ex = 0.04f * static_cast<float>(side);
+        p.circle(ex, -0.763f, 0.0125f, Fade(coal, dress.face));
+        p.circle(ex - 0.003f, -0.767f, 0.004f, Hex(0xFFFFFF, 0.6f * dress.face));
       }
-      p.rounded(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, Lighten(hatCol, 0.35f));
-      p.roundedStroke(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, edge, 1.f * px);
-    } else if (sm.hat == 3) {
-      p.fill(bucket_.Get(), Hex(0x8E9AAA));
-      p.rect(-0.062f, -0.925f, 0.062f, -0.905f, hatCol);
-      p.stroke(bucket_.Get(), Hex(0x3E4756, 0.9f), 1.1f * px);
+      for (int i = 0; i < 5; ++i) {
+        const float u = (static_cast<float>(i) - 2.f) / 2.f;
+        p.circle(0.0225f * (static_cast<float>(i) - 2.f), -0.703f + 0.013f * (1.f - u * u), 0.0075f,
+                 Fade(coal, dress.face));
+      }
+    }
+    if (carrot_ && dress.nose > 0.005f) {  // the carrot grows out and forward
+      TransformScope ns(dc_);
+      const float cs = 0.09f * (0.25f + 0.75f * dress.nose);
+      ns.set(Xf(cs, cs, 0.12f, -0.004f, -0.735f));
+      p.fill(carrot_.Get(), Fade(Hex(0xF28A25), dress.nose));
+      p.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f * dress.nose), 0.035f);
+      p.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f * dress.nose), 0.03f);
+      p.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f * dress.nose), 1.f * px / 0.09f);
+    }
+    // Hat, drawn in the same scaled space; it descends onto the head last.
+    if (sm.hat != 0 && dress.hat > 0.005f) {
+      TransformScope hs(dc_);
+      hs.set(D2D1::Matrix3x2F::Translation(0.f, -(1.f - dress.hat) * 0.22f));
+      const float ha = dress.hat;
+      if (sm.hat == 1) {
+        p.ellipse(0.f, -0.862f, 0.108f, 0.017f, Hex(0x2F2F38, ha));
+        p.rounded(kSnowmanTopHatRect.left, kSnowmanTopHatRect.top, kSnowmanTopHatRect.right,
+                  kSnowmanTopHatRect.bottom, 0.012f, Hex(0x25252D, ha));
+        p.rect(-0.063f, -0.896f, 0.063f, -0.872f, Fade(hatCol, ha));
+        p.rect(-0.014f, -0.896f, 0.014f, -0.872f, Hex(0xE8B93E, ha));
+        p.ellipse(0.f, -0.995f, 0.063f, 0.011f, Hex(0x383842, ha));
+      } else if (sm.hat == 2) {
+        const D2D1_COLOR_F edge = Fade(Darken(hatCol, 0.55f), 0.9f * ha);
+        {
+          TransformScope ds(dc_);
+          ds.set(MakeM(0.105f, 0.f, 0.f, 0.09f, 0.f, -0.85f));
+          p.fill(beanie_.Get(), Fade(hatCol, ha));
+          p.stroke(beanie_.Get(), edge, 1.f * px);
+        }
+        p.rounded(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, Fade(Lighten(hatCol, 0.35f), ha));
+        p.roundedStroke(-0.113f, -0.872f, 0.113f, -0.836f, 0.014f, edge, 1.f * px);
+      } else if (sm.hat == 3) {
+        p.fill(bucket_.Get(), Hex(0x8E9AAA, ha));
+        p.rect(-0.062f, -0.925f, 0.062f, -0.905f, Fade(hatCol, ha));
+        p.stroke(bucket_.Get(), Hex(0x3E4756, 0.9f * ha), 1.1f * px);
+      }
     }
   });
+}
+
+// One physical piece thrown off a shattered snowman: identical shapes, sizes
+// and colours to the part it was on the snowman, with its own pose.
+void DecorRenderer::DrawSnowmanProp(const DecorFrame& f, const SnowmanProp& p) {
+  (void)f;
+  if (!dc_ || p.size <= 0.01f) return;
+  ensureGeometry();
+  const float alpha = PropAlpha(p);
+  if (alpha <= 0.01f) return;
+  TransformScope ts(dc_);
+  ts.set(Xf(p.size, p.size, p.rot, p.pos.x, p.pos.y));
+  const Painter pt(dc_, brush_, roundCap_.Get());
+  const float px = 1.f / p.size;
+  const D2D1_COLOR_F hatCol = Hex(DecorColorRgb(ModIdx(p.palette, kDecorColorCount)));
+  const D2D1_COLOR_F scarfCol = Hex(DecorColorRgb(ModIdx(p.palette, kDecorColorCount)));
+  switch (p.kind) {
+    case SnowmanPropKind::Hat: {  // top hat with the coloured band and buckle
+      pt.ellipse(0.f, 0.f, 0.108f, 0.017f, Hex(0x2F2F38, alpha));
+      pt.rounded(-0.063f, -0.133f, 0.063f, -0.004f, 0.012f, Hex(0x25252D, alpha));
+      pt.rect(-0.063f, -0.034f, 0.063f, -0.010f, Fade(hatCol, alpha));
+      pt.rect(-0.014f, -0.034f, 0.014f, -0.010f, Hex(0xE8B93E, alpha));
+      pt.ellipse(0.f, -0.133f, 0.063f, 0.011f, Hex(0x383842, alpha));
+      break;
+    }
+    case SnowmanPropKind::Carrot: {
+      if (!carrot_) break;
+      pt.fill(carrot_.Get(), Hex(0xF28A25, alpha));
+      pt.line(0.25f, -0.05f, 0.6f, -0.01f, Hex(0xB85A12, 0.7f * alpha), 0.035f);
+      pt.line(0.18f, 0.07f, 0.5f, 0.07f, Hex(0xB85A12, 0.6f * alpha), 0.03f);
+      pt.stroke(carrot_.Get(), Hex(0xA04A0E, 0.85f * alpha), 1.f * px);
+      break;
+    }
+    case SnowmanPropKind::Scarf: {
+      const D2D1_COLOR_F sc = Fade(scarfCol, alpha);
+      const D2D1_COLOR_F edge = Fade(Darken(scarfCol, 0.55f), 0.9f * alpha);
+      pt.rounded(-0.115f, -0.025f, 0.115f, 0.025f, 0.025f, sc);  // the neck ring
+      pt.rounded(-0.115f, -0.025f, 0.115f, -0.007f, 0.018f, Hex(0xFFFFFF, 0.14f * alpha));
+      pt.line(-0.05f, -0.017f, -0.05f, 0.017f, Fade(Lighten(scarfCol, 0.5f), alpha), 0.011f);
+      pt.line(0.012f, -0.017f, 0.012f, 0.017f, Fade(Lighten(scarfCol, 0.5f), alpha), 0.011f);
+      pt.roundedStroke(-0.115f, -0.025f, 0.115f, 0.025f, 0.025f, edge, 1.f * px);
+      pt.rounded(0.04f, 0.02f, 0.10f, 0.16f, 0.014f, sc);  // the hanging tail
+      pt.roundedStroke(0.04f, 0.02f, 0.10f, 0.16f, 0.014f, edge, 1.f * px);
+      for (int i = 0; i < 4; ++i) {
+        const float fx = 0.05f + 0.014f * static_cast<float>(i);
+        pt.line(fx, 0.158f, fx, 0.172f, Fade(Darken(scarfCol, 0.8f), alpha), 0.006f);
+      }
+      break;
+    }
+    case SnowmanPropKind::ArmLeft:
+    case SnowmanPropKind::ArmRight: {
+      const float dir = p.kind == SnowmanPropKind::ArmLeft ? -1.f : 1.f;
+      const D2D1_COLOR_F wood = Fade(Hex(0x6A4426), alpha);
+      const float w = std::max(0.014f, 1.7f * px);
+      const float x1 = dir * 0.115f;
+      const float y1 = p.kind == SnowmanPropKind::ArmLeft ? -0.075f : -0.115f;
+      pt.line(0.f, 0.f, x1, y1, wood, w);
+      const float dx = x1, dy = y1;
+      const float len = std::sqrt(dx * dx + dy * dy);
+      if (len > 1e-4f) {
+        const float ux = dx / len, uy = dy / len;
+        auto twig = [&](float sx, float sy, float ang, float l) {
+          const float c = std::cos(ang), sn = std::sin(ang);
+          pt.line(sx, sy, sx + (ux * c - uy * sn) * l, sy + (ux * sn + uy * c) * l, wood, w * 0.75f);
+        };
+        twig(dx * 0.55f, dy * 0.55f, -0.8f, 0.05f);
+        twig(x1, y1, 0.55f, 0.032f);
+        twig(x1, y1, -0.45f, 0.032f);
+      }
+      break;
+    }
+    case SnowmanPropKind::Coal: {
+      pt.circle(0.f, 0.f, 1.f, Hex(0x24242C, alpha));
+      pt.circle(-0.25f, -0.25f, 0.3f, Hex(0xFFFFFF, 0.45f * alpha));
+      break;
+    }
+  }
 }
 
 void DecorRenderer::DrawSnowmanBroken(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,
@@ -1054,6 +1127,12 @@ void DecorRenderer::DrawSanta(const DecorFrame& f, const SantaState& s) {
 
 // ---------------------------------------------------------------------------
 // Gift train
+
+float DecorRenderer::TrainHeight(const TrainState& train) {
+  // Upper bound in design coordinates, including the rising smoke puffs.
+  const float len = train.length > 1.f ? train.length : 330.f * (train.scale > 0.f ? train.scale : 1.f);
+  return 160.f * len / kTrainDesignLen;
+}
 
 void DecorRenderer::DrawTrain(const DecorFrame& f, const TrainState& t) {
   if (!dc_) return;
@@ -1429,6 +1508,14 @@ void DecorRenderer::DrawPalette(const DecorFrame& f, const PaletteLayout& layout
 
 void DecorRenderer::drawIcon(Tool tool, float cx, float cy, float size, const DecorFrame& f) {
   if (size < 2.f) return;
+  if (tool == Tool::Gift || tool == Tool::Wreath || tool == Tool::Stocking || tool == Tool::Bell) {
+    FreeDecor icon;
+    icon.kind = tool == Tool::Gift ? FreeKind::Gift : tool == Tool::Wreath ? FreeKind::Wreath :
+                tool == Tool::Stocking ? FreeKind::Stocking : FreeKind::Bell;
+    icon.color = tool == Tool::Bell ? 2 : 0;
+    DrawFreeDecor(f, icon, Pt(cx, cy), size, false);
+    return;
+  }
   const Theme& th = ThemeOf(f);
   TransformScope ts(dc_);
   ts.set(MakeM(size, 0.f, 0.f, size, cx, cy));  // icon box: -0.5 .. 0.5
@@ -1593,8 +1680,7 @@ void DecorRenderer::DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_
       cs.set(MakeM(ch, 0.f, 0.f, ch, -0.32f * ch, -0.5f));
       const float w = 0.25f;
       const float ol = px / ch;
-      D2D1_COLOR_F stripe = c;
-      if (std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}) < 0.15f) stripe = Hex(0xD8283A);
+      const auto stripe = std::min({c.r, c.g, c.b}) > 0.85f ? Darken(c, 0.65f) : c;
       p.stroke(candy_.Get(), Hex(0x5A1A22, 0.75f), w + 2.f * ol);
       p.stroke(candy_.Get(), Hex(0xFFFFFF), w);
       if (candyDash_ && candy_) {
@@ -1653,6 +1739,46 @@ void DecorRenderer::DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_
       p.roundedStroke(-0.30f, -0.46f, 0.30f, -0.36f, 0.05f, edge, 0.8f * px);
       break;
     }
+    case FreeKind::Gift: {
+      const auto ribbon = Lighten(c, 0.66f);
+      p.ellipse(-0.12f, -0.29f, 0.14f, 0.075f, ribbon);
+      p.ellipse(0.12f, -0.29f, 0.14f, 0.075f, ribbon);
+      p.rounded(-0.36f, -0.17f, 0.36f, 0.39f, 0.04f, c);
+      p.roundedStroke(-0.36f, -0.17f, 0.36f, 0.39f, 0.04f, Darken(c, 0.54f), px);
+      p.rect(-0.062f, -0.17f, 0.062f, 0.385f, ribbon);
+      p.rounded(-0.40f, -0.25f, 0.40f, -0.13f, 0.04f, Lighten(c, 0.23f));
+      p.rect(-0.062f, -0.25f, 0.062f, -0.13f, ribbon);
+      break;
+    }
+    case FreeKind::Wreath: {
+      p.ring(0.f, 0.f, 0.32f, Hex(0x246546), 0.18f);
+      for (int i = 0; i < 12; ++i) {
+        const float a = static_cast<float>(i) * (2.f * kPi / 12.f);
+        p.circle(0.32f * std::cos(a), 0.32f * std::sin(a), 0.034f,
+                 i % 3 == 0 ? Lighten(c, 0.22f) : Hex(0x407E52));
+      }
+      p.ellipse(-0.115f, 0.31f, 0.135f, 0.07f, c);
+      p.ellipse(0.115f, 0.31f, 0.135f, 0.07f, c);
+      p.circle(0.f, 0.31f, 0.065f, Lighten(c, 0.25f));
+      break;
+    }
+    case FreeKind::Stocking: {
+      p.ellipse(-0.08f, 0.20f, 0.28f, 0.18f, c);
+      p.rounded(-0.14f, -0.35f, 0.20f, 0.20f, 0.07f, c);
+      p.ellipse(-0.26f, 0.20f, 0.075f, 0.105f, Lighten(c, 0.42f));
+      p.rounded(-0.20f, -0.41f, 0.26f, -0.24f, 0.055f, Hex(0xF4F8FF));
+      p.rounded(-0.17f, -0.32f, 0.23f, -0.27f, 0.024f, Lighten(c, 0.53f));
+      p.circle(0.03f, 0.01f, 0.045f, Lighten(c, 0.62f));
+      break;
+    }
+    case FreeKind::Bell: {
+      p.ring(0.f, -0.36f, 0.065f, Darken(c, 0.80f), 0.045f);
+      p.circle(0.f, 0.27f, 0.08f, Darken(c, 0.63f));
+      shadedEllipse(GradKind::Shade, c, 0.f, -0.06f, 0.30f, 0.29f, -0.10f, -0.11f);
+      p.ellipse(0.f, 0.19f, 0.36f, 0.09f, Darken(c, 0.68f));
+      p.ellipse(0.f, 0.175f, 0.30f, 0.042f, Lighten(c, 0.50f));
+      break;
+    }
   }
 }
 
@@ -1674,6 +1800,92 @@ void DecorRenderer::DrawSnowball(const DecorFrame& f, D2D1_POINT_2F c, float r, 
     p.circle(c.x + std::cos(a) * rr, c.y + std::sin(a) * rr * 0.9f, std::max(0.6f, r * 0.055f), Hex(0xFFFFFF, 0.6f));
   }
   p.circle(c.x - r * 0.3f, c.y - r * 0.34f, r * 0.16f, Hex(0xFFFFFF, 0.85f));
+}
+
+// Shatter visuals: irregular chunks, cold grains and a powder-mist puff.
+void DecorRenderer::DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F c, float r, float rot, uint32_t rgb,
+                                  float alpha) {
+  (void)f;
+  if (!dc_ || r < 0.5f || alpha <= 0.01f) return;
+  const Painter p(dc_, brush_, roundCap_.Get());
+  // Keep the silhouette stable as it rotates, including negative angles.
+  uint32_t seed = static_cast<uint32_t>(r * 1000.f) ^ 0x9E3779B9u;
+  auto rnd = [&seed]() {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return seed;
+  };
+  // Soft cold shadow under the lump (no silhouette).
+  p.ellipse(c.x, c.y + r * 0.55f, r * 0.95f, r * 0.55f, Hex(0xC4D9F2, 0.30f * alpha));
+  // 3-5 overlapping spheres read as a lumpy snow clump, no borders anywhere.
+  const int balls = 3 + static_cast<int>(rnd() % 3u);
+  for (int i = 0; i < balls; ++i) {
+    const float a = rot + static_cast<float>(i) * 2.3999632f;
+    const float rr = r * (0.34f + static_cast<float>(rnd() % 100) * 0.0026f);
+    const float ox = std::cos(a) * r * 0.34f;
+    const float oy = std::sin(a) * r * 0.24f;
+    p.circle(c.x + ox, c.y + oy + r * 0.10f, rr, Hex(0xC4D9F2, 0.55f * alpha));
+    p.circle(c.x + ox - r * 0.05f, c.y + oy - r * 0.08f, rr * 0.88f, Hex(rgb, 0.97f * alpha));
+    p.circle(c.x + ox - rr * 0.3f, c.y + oy - rr * 0.35f, rr * 0.32f, Hex(0xFFFFFF, 0.7f * alpha));
+  }
+}
+
+void DecorRenderer::DrawSnowGrain(const DecorFrame& f, D2D1_POINT_2F c, float r, uint32_t rgb, float alpha) {
+  (void)f;
+  if (!dc_ || r < 0.3f || alpha <= 0.01f) return;
+  if (!spray_) {
+    D2D1_GRADIENT_STOP stops[2];
+    stops[0].position = 0.f;
+    stops[0].color = Hex(0xFFFFFF, 1.f);
+    stops[1].position = 1.f;
+    stops[1].color = Hex(0xE1EEFF, 0.f);
+    ComPtr<ID2D1GradientStopCollection> coll;
+    if (FAILED(dc_->CreateGradientStopCollection(stops, 2, &coll))) return;
+    D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props;
+    props.center = c;
+    props.gradientOriginOffset = D2D1::Point2F(0.f, 0.f);
+    props.radiusX = r * 1.4f;
+    props.radiusY = r * 1.4f;
+    if (FAILED(dc_->CreateRadialGradientBrush(props, coll.Get(), &spray_))) return;
+  }
+  spray_->SetCenter(c);
+  spray_->SetRadiusX(r * 1.45f);
+  spray_->SetRadiusY(r * 1.45f);
+  spray_->SetOpacity(std::clamp(alpha, 0.f, 1.f));
+  dc_->FillEllipse(D2D1::Ellipse(c, r * 1.45f, r * 1.45f), spray_.Get());
+  // A tiny tinted core gives the flake its cold shade without an outline.
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.circle(c.x, c.y, r * 0.42f, Hex(rgb, 0.55f * alpha));
+}
+
+void DecorRenderer::DrawSnowStreak(const DecorFrame& f, D2D1_POINT_2F from, D2D1_POINT_2F to, float width,
+                                   uint32_t rgb) {
+  (void)f;
+  if (!dc_ || width < 0.2f) return;
+  const Painter p(dc_, brush_, roundCap_.Get());
+  p.line(from.x, from.y, to.x, to.y, Hex(rgb, 0.5f), width);
+  p.circle(to.x, to.y, width * 0.65f, Hex(rgb, 0.9f));
+}
+
+void DecorRenderer::DrawSnowMist(const DecorFrame& f, D2D1_POINT_2F c, float r, float alpha) {
+  (void)f;
+  if (!dc_ || r < 0.5f || alpha <= 0.005f) return;
+  D2D1_GRADIENT_STOP stops[2];
+  stops[0].position = 0.f;
+  stops[0].color = Hex(0xF4F9FF, std::clamp(alpha, 0.f, 1.f));
+  stops[1].position = 1.f;
+  stops[1].color = Hex(0xDCE9FF, 0.f);
+  ComPtr<ID2D1GradientStopCollection> coll;
+  if (FAILED(dc_->CreateGradientStopCollection(stops, 2, &coll))) return;
+  D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES props;
+  props.center = c;
+  props.gradientOriginOffset = D2D1::Point2F(0.f, 0.f);
+  props.radiusX = r;
+  props.radiusY = r * 0.78f;
+  ComPtr<ID2D1RadialGradientBrush> brush;
+  if (FAILED(dc_->CreateRadialGradientBrush(props, coll.Get(), &brush))) return;
+  dc_->FillEllipse(D2D1::Ellipse(c, r, r * 0.78f), brush.Get());
 }
 
 void DecorRenderer::DrawColorPicker(const DecorFrame& f, const ColorPickerLayout& layout, int selected) {

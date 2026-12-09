@@ -6,6 +6,8 @@
 #include "tracker.h"
 
 #include <deque>
+#include <future>
+#include "updater.h"
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +39,17 @@ class App {
   LRESULT HandleCatcher(HWND, UINT, WPARAM, LPARAM);
 
   void LoadState();
+  void SyncStartup();
+  void CheckUpdates(bool manual);
+  void PollUpdate();
+  void SyncAutomaticUpdateTimer();
+  void ArmAutomaticUpdateTimer(uint64_t nowMs);
+  UpdateCheckSchedule updateSchedule_;
+  UpdatePromptSession updatePromptSession_;
+  std::future<Release> checking_;
+  std::future<std::filesystem::path> staging_;
+  bool manualCheck_ = false;
+  bool prompting_ = false;
   void ScheduleSave();
   void SaveNow();
   void PushConfig();
@@ -45,6 +58,9 @@ class App {
   // Re-evaluates which monitors show a fullscreen app or a maximised window;
   // changes apply after the debounce unless `immediate`.
   void CheckFullscreen(bool immediate = false);
+  // Cheap 45 ms foreground probe: hides the snow the moment the active window is
+  // maximised/fullscreen, without EnumWindows or a full re-scan.
+  void QuickForegroundPause();
   void RegisterHotkeys();
   void UnregisterHotkeys();
 
@@ -75,8 +91,13 @@ class App {
   void ExitDecorate();
   void DecorClick(POINT pt);
   int HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree);
+  DecorSelection DecorSelectionAt(const DecorLayoutItem& item, POINT pt) const;
+  DecorSelectionLayout SelectionControls(HMONITOR monitor, const RectI& work, float dpi);
+  void ResizeDecorSelection(DecorSelection target, float steps);
   bool AnchorAt(POINT pt, WindowAnchor& anchor, float& relX, bool* overWindow = nullptr);
-  void OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected);
+  void OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected,
+                       int ornament = -1);
+  void OpenSelectedDecorColor(uint32_t id, POINT at, int ornament = -1);
   void ApplyPickerColor(int index);
   void UpdateHoverPreview(uint32_t hover);
   void RestoreHoverPreview();
@@ -100,6 +121,7 @@ class App {
   float night_ = 0;
   std::vector<std::string> hiddenMonitors_;
   FullscreenDebouncer fsDebounce_{0.3};
+  bool capturePauseActive_ = false;
   bool hotkeyFailedShown_ = false;
   HANDLE quitEvent_ = nullptr;
   HPOWERNOTIFY powerNotify_[3] = {};
@@ -118,6 +140,7 @@ class App {
   Tool tool_ = Tool::Tree;
   std::vector<HWND> catchers_;
   uint32_t hoverId_ = 0;
+  DecorSelection decorSelection_;
   bool dragging_ = false, pressed_ = false;
   bool swallowUp_ = false;  // the press was consumed by the toolbar/picker: ignore its release
   // Toolbar drag (the whole bar can be pulled around the work area).
@@ -127,6 +150,7 @@ class App {
   enum class DragKind { None = 0, Tree, Snowman, Free };
   DragKind dragKind_ = DragKind::None;
   uint32_t dragId_ = 0;
+  DecorSelection dragSelection_;
   float dragOffX_ = 0, dragOffY_ = 0;
   POINT pressPt_{};
   int colorCycle_ = 0;
@@ -134,7 +158,8 @@ class App {
   struct ColorPopup {
     bool open = false;
     POINT at{};
-    int target = 0;  // 1 = snowman hat, 2 = snowman scarf, 3 = free decoration
+    int target = 0;  // DecorColorPart; 1/2 are also used by the hat/scarf tools
+    int ornament = -1;
     uint32_t snowmanId = 0;
     uint32_t freeId = 0;
     int selected = 0;

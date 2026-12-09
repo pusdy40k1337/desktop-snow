@@ -20,11 +20,13 @@ enum class UiAction {
   ClearSnowmen,
   Santa,
   Train,
+  Snowplow,
   Yeti,
   CopyDiagnostics,
   SaveDiagnostics,
   OpenSettingsFolder,
   OpenLogFolder,
+  CheckUpdates,
   ResetDefaults,
 };
 

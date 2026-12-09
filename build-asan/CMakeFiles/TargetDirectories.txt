@@ -1,0 +1,5 @@
+/home/ubuntu/projects/desktop-snow/build-asan/CMakeFiles/snowcore.dir
+/home/ubuntu/projects/desktop-snow/build-asan/CMakeFiles/snow_tests.dir
+/home/ubuntu/projects/desktop-snow/build-asan/CMakeFiles/test.dir
+/home/ubuntu/projects/desktop-snow/build-asan/CMakeFiles/edit_cache.dir
+/home/ubuntu/projects/desktop-snow/build-asan/CMakeFiles/rebuild_cache.dir

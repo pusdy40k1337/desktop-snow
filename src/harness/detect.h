@@ -9,7 +9,7 @@ namespace snowharness {
 
 // Per-channel tolerance used by Classify (DWM composition rounding).
 inline constexpr int kColorTolerance = 6;
-// Search range (rows/columns) around the window edge for the overlay outline.
+// Search range for an outline when only the near side can be identified.
 inline constexpr int kOutlineSearchRange = 64;
 // Consecutive window-coloured pixels required to accept a window edge.
 inline constexpr int kMinWindowRun = 3;
