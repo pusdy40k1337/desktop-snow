@@ -202,6 +202,54 @@ TEST(update_prefers_the_standalone_exe_asset) {
   CHECK(newer.has_value() && !newer->exe && newer->tag == "v1.2.46-pre");
 }
 
+TEST(stable_setup_beats_zip_for_all_nonportable_modes) {
+  const std::string base = "https://github.com/pusdy40k1337/desktop-snow/releases/download/v1.3.0/";
+  for (const std::string name : {"DesktopSnow-Setup-1.3.0.exe",
+                                 "DesktopSnow-Setup-1.3.0-win64.exe",
+                                 "DesktopSnow-Setup-1.3.0-UK.EXE"}) {
+    const std::string json = R"({"tag_name":"v1.3.0","assets":[{"name":"DesktopSnow-1.3.0-win64.zip","browser_download_url":")" +
+      base + R"(DesktopSnow-1.3.0-win64.zip"},{"name":")" + name + R"(","browser_download_url":")" + base + name + R"("}]})";
+    const auto release = LatestPackage(json);
+    CHECK(release && release->HasSetup() && release->HasZip());
+    if (!release) continue;
+    CHECK(release->setupUrl == base + name);
+    for (auto mode : {AppMode::Installed, AppMode::Standalone})
+      CHECK(PickUpdateAssetByMode(mode, release->HasSetup(), release->HasExe(), release->HasZip()) == UpdateAsset::Setup);
+    CHECK(PickUpdateAssetByMode(AppMode::Portable, release->HasSetup(), release->HasExe(), release->HasZip()) ==
+          UpdateAsset::Zip);
+  }
+}
+
+TEST(rate_limited_release_asset_lookup_keeps_setup_and_per_asset_digest) {
+  const AtomRelease feed{"v1.3.0", "2026-12-09T14:57:21Z"};
+  const std::string html = R"html(
+<li class="Box-row">
+  <a href="/pusdy40k1337/desktop-snow/releases/download/v1.3.0/DesktopSnow-1.3.0-win64.zip">ZIP</a>
+  <clipboard-copy value="sha256:4daa0674e54e8055334e406a29e1ce8dbea15ac29e83e7e59a22e11186d74475"/>
+</li>
+<li class="Box-row">
+  <a href="/pusdy40k1337/desktop-snow/releases/download/v1.3.0/DesktopSnow-Setup-1.3.0.exe">Installer</a>
+  <clipboard-copy value="sha256:10908a530e0af51074cb8f31d6dee6cc15dbae7f456a654673dad4bc83f0db44"/>
+</li>
+<li class="Box-row">
+  <a href="/pusdy40k1337/desktop-snow/releases/download/v1.3.0/DesktopSnow-Setup-1.3.0-unsigned.exe">No digest</a>
+</li>
+)html";
+  const auto release = ParseExpandedReleaseAssets(feed, html);
+  CHECK(release && release->HasSetup() && release->HasZip());
+  if (!release) return;
+  CHECK(release->setupUrl == SetupUrlForTag(feed.tag));
+  CHECK(release->setupDigest == "sha256:10908a530e0af51074cb8f31d6dee6cc15dbae7f456a654673dad4bc83f0db44");
+  CHECK(release->zipDigest == "sha256:4daa0674e54e8055334e406a29e1ce8dbea15ac29e83e7e59a22e11186d74475");
+  CHECK(!ParseExpandedReleaseAssets({"v1.3.1", ""}, html));
+  CHECK(!ParseExpandedReleaseAssets(feed, R"html(
+<li class="Box-row">
+  <a href="/pusdy40k1337/desktop-snow/releases/download/v1.3.0/DesktopSnow-Setup-1.3.0.exe">No digest</a>
+</li>
+<li class="Box-row"><clipboard-copy value="sha256:10908a530e0af51074cb8f31d6dee6cc15dbae7f456a654673dad4bc83f0db44"/></li>
+)html"));
+}
+
 TEST(app_mode_and_both_assets_follow_the_shipment) {
   // The archive with its marker file is the portable edition.
   CHECK(DetectAppMode(true, "") == AppMode::Portable);

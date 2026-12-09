@@ -169,17 +169,19 @@ static bool IsDefaultInstallDir(const std::wstring& dir) {
   };
   const auto wanted = normalize(std::filesystem::path(local) / L"Programs" / L"DesktopSnow");
   const auto actual = normalize(dir);
-  return CompareStringOrdinal(actual.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL;
+  if (actual.size() < wanted.size()) return false;
+  if (actual.size() > wanted.size() && actual[wanted.size()] != L'\\') return false;
+  const int baseLength = static_cast<int>(wanted.size());
+  return CompareStringOrdinal(actual.c_str(), baseLength, wanted.c_str(), baseLength, TRUE) == CSTR_EQUAL;
 }
 
 AppMode LaunchMode() {
   static const AppMode mode = [] {
     // Setup / Restart Manager may supply System32 as the working folder.
     // Distribution markers belong to the executable, never the process CWD.
-    const std::wstring path = ExePath();
-    const size_t slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos) return AppMode::Standalone;
-    const std::wstring dir = path.substr(0, slash);
+    const std::filesystem::path path(ExePath());
+    if (!path.is_absolute()) return AppMode::Standalone;
+    const std::wstring dir = path.parent_path().wstring();
     const bool uninstaller = FilePresent(dir + L"\\unins000.exe");
 
     // The archive ships an empty marker file; older portable builds only had a

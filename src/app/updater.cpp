@@ -1,4 +1,5 @@
 #include "updater.h"
+#include "../core/portable_package.h"
 #include "platform.h"
 #include "../core/json.h"
 #include "../core/sha256.h"
@@ -174,12 +175,8 @@ std::string OneLine(std::string script) {
   return script;
 }
 
-constexpr char prepare[] = R"PS(
+constexpr char prepareZip[] = R"PS(
 $ErrorActionPreference='Stop';
-$logDir=$env:DSNOW_LOG_DIR;
-if ($logDir) {[void][IO.Directory]::CreateDirectory($logDir); $log=Join-Path $logDir 'updater.log'} else {$log=$null};
-function Step([string]$m) { if ($log) {Add-Content -LiteralPath $log -Value ((Get-Date).ToString('yyyy-MM-dd HH:mm:ss')+' '+$m)} };
-Step 'prepare: verifying the archive';
 $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
 $stream=[IO.File]::OpenRead((Join-Path $PWD 'package.zip'));
 $sha=[Security.Cryptography.SHA256]::Create();
@@ -187,25 +184,54 @@ try {$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')} 
 if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)};
 Add-Type -AssemblyName System.IO.Compression.FileSystem;
 $zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PWD 'package.zip'));
+$newDir=Join-Path $PWD 'new';
 try {
-  $seen=@{}; $total=0;
+  if ($zip.Entries.Count -gt 128) {throw 'Too many ZIP entries'};
+  $seen=@{}; $total=0; $rootEntries=@();
   foreach ($e in $zip.Entries) {
-    if ($c.files -notcontains $e.FullName -or $seen.ContainsKey($e.FullName)) {throw 'Unexpected ZIP entry'} ;
-    if ((($e.ExternalAttributes -shr 16) -band 61440) -eq 40960) {throw 'ZIP link rejected'} ;
-    $seen[$e.FullName]=$true; $total+=$e.Length;
-    if ($total -gt 268435456) {throw 'Archive too large'}
+    $name=$e.FullName;
+    if ([string]::IsNullOrEmpty($name) -or $seen.ContainsKey($name)) {throw 'Invalid or duplicate ZIP entry'};
+    $seen[$name]=$true;
+    $attrs=$e.ExternalAttributes;
+    $unixType=($attrs -shr 16) -band 61440;
+    if (($attrs -band 1024) -or ($unixType -notin 0,16384,32768)) {throw 'ZIP link or special file rejected'};
+    if ($name.EndsWith('/')) {
+      if ($e.Length -ne 0 -or $unixType -eq 32768 -or $name -cnotmatch '^(?:[A-Za-z0-9_. -]+/)+$' -or
+          $name -match '(^|/)\.{1,2}(/|$)') {throw 'Unsafe ZIP directory entry'};
+      continue
+    };
+    if (($attrs -band 16) -or $unixType -eq 16384 -or $c.files -cnotcontains $name) {throw ('Unexpected ZIP entry: '+$name)};
+    if ($e.Length -lt 0 -or $e.Length -gt (268435456-$total)) {throw 'ZIP expands beyond the size limit'};
+    $total+=$e.Length;
+    $rootEntries+=$e
   };
-  if (!$seen.ContainsKey('DesktopSnow.exe')) {throw 'Missing application'}
-} finally { $zip.Dispose() };
-Step 'prepare: extracting the archive';
-[void][IO.Directory]::CreateDirectory((Join-Path $PWD 'new'));
-& (Join-Path ([Environment]::SystemDirectory) 'tar.exe') -xf package.zip -C new;
-if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'} ;
-$exe=Join-Path $PWD 'new\DesktopSnow.exe';
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
-$probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
-[IO.File]::Create($probe).Dispose(); [IO.File]::Delete($probe);
-Step 'prepare: done, the archive is verified and extracted';
+  [void][IO.Directory]::CreateDirectory($newDir);
+  $buffer=New-Object byte[] 65536;
+  foreach ($e in $rootEntries) {
+    $target=Join-Path $newDir $e.FullName;
+    $inputStream=$e.Open();
+    try {
+      $outputStream=[IO.File]::Open($target,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);
+      try {
+        $written=0;
+        while (($n=$inputStream.Read($buffer,0,$buffer.Length)) -gt 0) {
+          $written+=$n;
+          if ($written -gt $e.Length) {throw 'ZIP entry expands beyond its declared size'};
+          $outputStream.Write($buffer,0,$n)
+        };
+        if ($written -ne $e.Length) {throw 'ZIP entry length mismatch'}
+      } finally {$outputStream.Dispose()}
+    } finally {$inputStream.Dispose()}
+  }
+} finally {$zip.Dispose()};
+$exe=Join-Path $newDir 'DesktopSnow.exe';
+if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or
+    [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductName -ne 'Desktop Snow') {throw 'Wrong or missing executable'};
+if ($c.portable) {
+  $probe=Join-Path $c.dest ([IO.Path]::GetRandomFileName());
+  [IO.File]::Open($probe,[IO.FileMode]::CreateNew).Dispose();
+  [IO.File]::Delete($probe)
+};
 )PS";
 
 constexpr char installPortable[] = R"PS(
@@ -270,34 +296,6 @@ try {
 }
 )PS";
 
-constexpr char prepareZipToExe[] = R"PS(
-$ErrorActionPreference='Stop';
-$c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
-$stream=[IO.File]::OpenRead((Join-Path $PWD 'package.zip'));
-$sha=[Security.Cryptography.SHA256]::Create();
-try {$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')} finally {$stream.Dispose(); $sha.Dispose()};
-if ($c.hash -and $hash -ne $c.hash) {throw ('Checksum mismatch: expected '+$c.hash+', got '+$hash)} ;
-Add-Type -AssemblyName System.IO.Compression.FileSystem;
-$zip=[IO.Compression.ZipFile]::OpenRead((Join-Path $PWD 'package.zip'));
-try {
-  $seen=@{}; $total=0;
-  foreach ($e in $zip.Entries) {
-    if ($c.files -notcontains $e.FullName -or $seen.ContainsKey($e.FullName)) {throw 'Unexpected ZIP entry'} ;
-    if ((($e.ExternalAttributes -shr 16) -band 61440) -eq 40960) {throw 'ZIP link rejected'} ;
-    $seen[$e.FullName]=$true; $total+=$e.Length;
-    if ($total -gt 268435456) {throw 'Archive too large'}
-  };
-  if (!$seen.ContainsKey('DesktopSnow.exe')) {throw 'Missing application'}
-} finally { $zip.Dispose() };
-[void][IO.Directory]::CreateDirectory((Join-Path $PWD 'new'));
-& (Join-Path ([Environment]::SystemDirectory) 'tar.exe') -xf package.zip -C new;
-if ($LASTEXITCODE -ne 0) {throw 'Extraction failed'} ;
-Move-Item -LiteralPath (Join-Path $PWD 'new\DesktopSnow.exe') -Destination (Join-Path $PWD 'package.exe') -Force;
-Remove-Item -LiteralPath (Join-Path $PWD 'package.zip') -Force -ErrorAction SilentlyContinue;
-Remove-Item -LiteralPath (Join-Path $PWD 'new') -Recurse -Force -ErrorAction SilentlyContinue;
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PWD 'package.exe')).ProductName -ne 'Desktop Snow') {throw 'Wrong executable'} ;
-)PS";
-
 constexpr char installExeFallback[] = R"PS(
 $ErrorActionPreference='Stop';
 $c=Get-Content -LiteralPath .\update.json -Raw -Encoding UTF8 | ConvertFrom-Json;
@@ -329,26 +327,87 @@ try {
   exit 1
 }
 )PS";
+fs::path CreateUpdateStage() {
+  GUID id{};
+  wchar_t name[40]{};
+  Require(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, 40),
+          UpdateErrorText(UpdateStage::Extract, "temporary name"));
+  const auto stage = fs::temp_directory_path() / L"DesktopSnowUpdate" / name;
+  fs::create_directories(stage.parent_path());
+  Require(fs::create_directory(stage), UpdateErrorText(UpdateStage::Extract, "temporary folder"));
+  return stage;
+}
+
+void AddPortableZipPlan(json::Value& data, bool checkDestination) {
+  // The helper materializes only these regular files, then the portable
+  // checker below verifies that they form one complete release layout.
+  auto files = json::Value::array();
+  for (const auto file : kPortablePackageFiles) files.push(std::string(file));
+  for (const auto file : kLegacyPortablePackageFiles)
+    if (file != "DesktopSnow.exe") files.push(std::string(file));
+  data.set("files", files);
+  data.set("portable", checkDestination);
+}
+
+void PreparePortableZip(const fs::path& stage) {
+  Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
+      L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(prepareZip)) + L"\"",
+      stage, true, UpdateStage::Extract, stage / L"prepare-log.txt");
+  std::vector<std::string> entries;
+  const auto extracted = stage / L"new";
+  for (const auto& entry : fs::directory_iterator(extracted))
+    entries.push_back(Narrow(entry.path().filename().wstring()));
+  Require(DetectPortablePackageLayout(entries) != PortablePackageLayout::Invalid,
+          UpdateErrorText(UpdateStage::Extract, "unexpected portable ZIP layout"));
+}
+
 }  // namespace
 
-// The releases.atom feed needs no API quota: on a 403/429 rate limit the
-// newest entry still names its tag, and the ZIP URL follows our asset naming.
+bool ValidatePortableZip(const std::filesystem::path& zip, std::string& error) {
+  fs::path stage;
+  const auto cleanup = [&] {
+    if (stage.empty()) return;
+    std::error_code ignored;
+    fs::remove_all(stage, ignored);
+  };
+  try {
+    Require(fs::file_size(zip) <= 128 * 1024 * 1024,
+            UpdateErrorText(UpdateStage::Extract, "ZIP exceeds download size limit"));
+    stage = CreateUpdateStage();
+    fs::copy_file(zip, stage / L"package.zip");
+    auto data = json::Value::object();
+    AddPortableZipPlan(data, false);
+    Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
+    PreparePortableZip(stage);
+    cleanup();
+    return true;
+  } catch (const std::exception& e) {
+    error = e.what();
+    cleanup();
+    return false;
+  }
+}
+
+// The Atom feed identifies the tag when the API is throttled. Fetch the
+// public asset list as well: do not guess a ZIP URL or skip integrity checks.
 Release CheckFeed() {
   const std::string xml =
       Fetch(L"github.com", L"/pusdy40k1337/desktop-snow/releases.atom", 1024 * 1024, UpdateStage::Check);
   AtomRelease atom;
   Require(ParseAtomLatest(xml, &atom), UpdateErrorText(UpdateStage::Check, "release feed named no version"));
-  Release r;
-  r.tag = atom.tag;
-  r.published = atom.published;
-  // The feed names no assets: the archive URL is the convention, and the bare
-  // exe can always be taken out of it. The setup installer is unknown offline,
-  // so it is not promised here.
-  r.zipUrl = AssetUrlForTag(atom.tag, false);
-  r.url = r.zipUrl;
-  // The feed carries no digest: the checksum step is skipped, extraction and the
-  // file whitelist still guard the install.
-  return r;
+  Require(!atom.tag.empty() &&
+              atom.tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") ==
+                  std::string::npos,
+          UpdateErrorText(UpdateStage::Check, "invalid release tag"));
+  const auto html = Fetch(L"github.com", L"/pusdy40k1337/desktop-snow/releases/expanded_assets/" + Widen(atom.tag),
+                          1024 * 1024, UpdateStage::Check);
+  const auto release = ParseExpandedReleaseAssets(atom, html);
+  const bool portable = LaunchMode() == AppMode::Portable;
+  // An incomplete public listing must never send an installed/standalone app
+  // down the ZIP extraction path while the installer metadata is unavailable.
+  Require(release && (portable ? release->HasZip() : release->HasSetup()),
+          UpdateErrorText(UpdateStage::Check, portable ? "verified portable ZIP not found" : "verified installer not found"));
+  return *release;
 }
 
 Release CheckReleases() {
@@ -357,16 +416,20 @@ Release CheckReleases() {
   constexpr size_t limit = 4 * 1024 * 1024;
   // /latest answers 404 whenever every release is a preview, so the list is
   // always fetched and the newest release with a Windows .zip asset wins.
+  std::string latest;
   std::optional<Release> best;
   try {
-    best = PickRelease(Fetch(api, base + L"/latest", limit, UpdateStage::Check, true),
-                       Fetch(api, base + L"?per_page=10", limit, UpdateStage::Check));
+    latest = Fetch(api, base + L"/latest", limit, UpdateStage::Check, true);
+    best = PickRelease(latest, Fetch(api, base + L"?per_page=10", limit, UpdateStage::Check));
   } catch (const HttpError& apiError) {
     if (!UpdateRateLimited(apiError.status)) throw;
     // The per-IP quota is gone (VPN or shared address): the web feed still works.
     try {
       return CheckFeed();
     } catch (const std::exception& feedError) {
+      if (const auto stable = LatestPackage(latest);
+          stable && (LaunchMode() == AppMode::Portable ? stable->HasZip() : stable->HasSetup()))
+        return *stable;
       throw std::runtime_error(UpdateErrorText(
           UpdateStage::Check, "GitHub API is rate limited (HTTP " + std::to_string(apiError.status) +
                                   ") and the release feed failed too: " + feedError.what()));
@@ -445,13 +508,7 @@ std::filesystem::path StageRelease(const Release& release) {
             UpdateErrorText(UpdateStage::Checksum, "malformed sha256 digest"));
     hash = digest.substr(7);
   }
-  GUID id{};
-  wchar_t name[40]{};
-  Require(SUCCEEDED(CoCreateGuid(&id)) && StringFromGUID2(id, name, 40),
-          UpdateErrorText(UpdateStage::Extract, "temporary name"));
-  const auto stage = fs::temp_directory_path() / L"DesktopSnowUpdate" / name;
-  fs::create_directories(stage.parent_path());
-  Require(fs::create_directory(stage), UpdateErrorText(UpdateStage::Extract, "temporary folder"));
+  const auto stage = CreateUpdateStage();
   try {
     const fs::path original(ExePath());
     Require(original.is_absolute(), UpdateErrorText(UpdateStage::Extract, "application path"));
@@ -460,11 +517,7 @@ std::filesystem::path StageRelease(const Release& release) {
     data.set("original", Narrow(original.wstring()));
     data.set("pid", static_cast<unsigned>(GetCurrentProcessId()));
     data.set("hash", hash);
-    // The portable archive ships exactly these three files; the extraction
-    // whitelist rejects anything else.
-    auto files = json::Value::array();
-    for (auto file : {"DesktopSnow.exe", "README.md", "desktop-snow.portable"}) files.push(file);
-    data.set("files", files);
+    AddPortableZipPlan(data, mode == AppMode::Portable);
     Write(stage / L"update.json", json::dump(data), UpdateStage::Extract);
     if (asset == UpdateAsset::Setup || asset == UpdateAsset::Exe) {
       Require(!hash.empty(), UpdateErrorText(UpdateStage::Checksum, "missing SHA-256 digest"));
@@ -478,12 +531,9 @@ std::filesystem::path StageRelease(const Release& release) {
     Write(stage / L"package.zip", Fetch(L"github.com", Widen(assetUrl.substr(prefix.size())), 128 * 1024 * 1024,
                                         UpdateStage::Download),
           UpdateStage::Download);
-    // Portable installs unpack the whole archive; a standalone install without
-    // an exe asset takes just DesktopSnow.exe out of it and swaps that file.
-    Run(SystemTool(L"WindowsPowerShell\\v1.0\\powershell.exe"),
-        L"-NoProfile -NonInteractive -Command \"" + Widen(OneLine(mode == AppMode::Portable ? prepare : prepareZipToExe)) +
-            L"\"",
-        stage, true, UpdateStage::Extract, stage / L"prepare-log.txt");
+    PreparePortableZip(stage);
+    // A standalone fallback uses only the app, never the launch scripts.
+    if (mode != AppMode::Portable) fs::rename(stage / L"new" / L"DesktopSnow.exe", stage / L"package.exe");
     return stage;
   } catch (...) {
     std::error_code ignored;

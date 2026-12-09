@@ -14,9 +14,11 @@ self-contained exe, no runtime dependencies.
 [**Latest release**](../../releases/latest):
 
 - **DesktopSnow-Setup-<version>.exe**: recommended for everyday use. Installs per user without administrator rights.
-- **DesktopSnow-<version>-win64.zip**: extract the entire folder and run `DesktopSnow.exe`. Keep the portable marker beside it so your settings stay in the folder.
+- **DesktopSnow-<version>-win64.zip**: extract the entire folder and run `DesktopSnow.exe`. Keep the included launchers beside it so the app runs in portable mode and saves its settings in the folder.
 
 Works on Windows 10 (2004+) and Windows 11, x64.
+
+If the updater in 1.3.0 or earlier rejects the ZIP, quit Desktop Snow and update once by hand: run Setup for an installed copy, or back up your portable settings and extract the new ZIP over the old portable folder.
 
 ## Install & run
 

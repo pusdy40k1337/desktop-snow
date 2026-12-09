@@ -58,6 +58,9 @@ struct AtomRelease {
 };
 // The newest <entry> of a releases.atom document.
 bool ParseAtomLatest(std::string_view xml, AtomRelease* out);
+// On API limits, read GitHub's public release asset list. Only an exact link
+// for the tag and a valid SHA-256 in that asset's row are eligible.
+std::optional<Release> ParseExpandedReleaseAssets(const AtomRelease& release, std::string_view html);
 // The asset a mode must download: a standalone (or installed) app takes the
 // Setup installer first (CloseApplications/RestartApplications handle a running
 // copy), then the single-file exe, then the archive to extract it from; a

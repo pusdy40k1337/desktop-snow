@@ -118,18 +118,19 @@ jobs:
           )
           Get-ChildItem package | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 
-      - name: Assemble the portable release folder (three files)
+      - name: Assemble the portable release folder (five files)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force package-portable | Out-Null
           Copy-Item dist\DesktopSnow.exe package-portable
-          Copy-Item packaging\README.md package-portable
-          New-Item -ItemType File -Force package-portable\desktop-snow.portable | Out-Null
-          Get-ChildItem package-portable | Format-Table Name, Length -AutoSize | Out-String | Write-Host
-          if (@(Get-ChildItem package-portable).Count -ne 3) {
-            "::error::the portable folder must hold exactly DesktopSnow.exe, README.md and desktop-snow.portable"
-            exit 1
+          foreach ($name in 'START.cmd','TEST.cmd','FULLSCREEN-CHECK.cmd','README.txt') {
+            Copy-Item -LiteralPath "packaging\portable\$name" -Destination package-portable
           }
+          $actual = @(Get-ChildItem -LiteralPath package-portable -Force)
+          if ($actual.Count -ne 5 -or @($actual | Where-Object PSIsContainer).Count -ne 0) {
+            throw 'The portable folder must contain exactly five regular files'
+          }
+          $actual | Format-Table Name, Length -AutoSize | Out-String | Write-Host
 
       - name: Build the Inno Setup installer
         shell: pwsh
@@ -281,30 +282,77 @@ jobs:
           path: dist/DesktopSnow.exe
           if-no-files-found: error
 
-      - name: Portable folder runs beside its marker and keeps data inside
+      - name: Verify the exact portable ZIP and run all three launch scripts
         shell: pwsh
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'portable-copy'
-          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
-          New-Item -ItemType Directory -Force $dir | Out-Null
+          $dir = Join-Path $env:RUNNER_TEMP ('portable copy ' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $dir | Out-Null
           $zip = "dist\DesktopSnow-$($env:APPVERSION)-win64.zip"
-          Compress-Archive -LiteralPath 'package-portable\DesktopSnow.exe','package-portable\README.md','package-portable\desktop-snow.portable' -DestinationPath $zip
+          $files = @('DesktopSnow.exe','START.cmd','TEST.cmd','FULLSCREEN-CHECK.cmd','README.txt')
+          Compress-Archive -LiteralPath @($files | ForEach-Object { Join-Path 'package-portable' $_ }) -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $reader = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).Path)
+          try {
+            $entries = @($reader.Entries | ForEach-Object FullName)
+            if ($entries.Count -ne 5 -or @(Compare-Object -CaseSensitive $files $entries).Count -ne 0) {
+              throw "Unexpected ZIP entries: $($entries -join ', ')"
+            }
+          } finally { $reader.Dispose() }
+
+          $app = (Resolve-Path -LiteralPath 'dist\DesktopSnow.exe').Path
+          function Test-ZipFixture($path, $expectedExit) {
+            $fixture = (Resolve-Path -LiteralPath $path).Path
+            $probe = Start-Process $app -ArgumentList '--validate-portable-zip', "`"$fixture`"" -Wait -PassThru
+            if ($probe.ExitCode -ne $expectedExit) {
+              throw "Portable ZIP validator gave exit $($probe.ExitCode) for $path, expected $expectedExit"
+            }
+          }
+          Test-ZipFixture $zip 0
+          $legacy = Join-Path $env:RUNNER_TEMP ("portable-legacy-" + [guid]::NewGuid() + ".zip")
+          $archive = [IO.Compression.ZipFile]::Open($legacy, [IO.Compression.ZipArchiveMode]::Create)
+          try {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $app, 'DesktopSnow.exe')
+            [void]$archive.CreateEntry('README.md')
+            [void]$archive.CreateEntry('desktop-snow.portable')
+            [void]$archive.CreateEntry('empty/')
+          } finally { $archive.Dispose() }
+          Test-ZipFixture $legacy 0
+          $invalid = Join-Path $env:RUNNER_TEMP ("portable-invalid-" + [guid]::NewGuid() + ".zip")
+          Copy-Item -LiteralPath $zip -Destination $invalid
+          $archive = [IO.Compression.ZipFile]::Open($invalid, [IO.Compression.ZipArchiveMode]::Update)
+          try { [void]$archive.CreateEntry('extra.txt') } finally { $archive.Dispose() }
+          Test-ZipFixture $invalid 2
+
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
-          foreach ($name in 'DesktopSnow.exe','README.md','desktop-snow.portable') {
+          foreach ($name in $files) {
             if (-not (Test-Path -LiteralPath (Join-Path $dir $name) -PathType Leaf)) { throw "$name missing from portable ZIP" }
           }
-          Get-ChildItem $dir | Select-Object Name | Out-String | Write-Host
+          $exe = Join-Path $dir 'DesktopSnow.exe'
           $log = Join-Path $dir 'logs\portable.log'
-          if (Test-Path $log) { Remove-Item $log -Force }
-          $run = Start-Process (Join-Path $dir 'DesktopSnow.exe') -ArgumentList '--instance','portable','--no-persist' -PassThru
-          Start-Sleep 12
-          $run.Refresh()
-          if ($run.HasExited) { "::error::the portable copy exited on its own (code $($run.ExitCode))"; exit 1 }
-          [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.portable.Quit').Set() | Out-Null
-          if (-not $run.WaitForExit(15000)) { Stop-Process $run; "::error::the portable copy did not quit"; exit 1 }
-          if (-not (Test-Path $log)) { "::error::portable mode did not write its log beside the exe"; exit 1 }
-          Get-Content $log -Tail 6
-          "OK: portable mode keeps its settings and logs in the app folder."
+          Push-Location -LiteralPath $dir
+          try {
+            & cmd.exe /d /c 'START.cmd --instance portable --no-persist'
+            if ($LASTEXITCODE -ne 0) { throw 'Portable START.cmd failed' }
+            Start-Sleep 8
+            $run = @(Get-Process DesktopSnow -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })
+            if ($run.Count -ne 1) { throw 'Portable START.cmd did not launch exactly one instance' }
+            try {
+              [System.Threading.EventWaitHandle]::OpenExisting('Local\DesktopSnow.portable.Quit').Set() | Out-Null
+              if (-not $run[0].WaitForExit(15000)) { throw 'Portable START.cmd instance did not quit' }
+            } finally {
+              if (-not $run[0].HasExited) { Stop-Process $run[0] -ErrorAction SilentlyContinue }
+            }
+            if (-not (Select-String -LiteralPath $log -SimpleMatch -Quiet 'launch: mode=portable')) {
+              throw 'Portable START.cmd did not identify its distribution or write its log beside the app'
+            }
+            & cmd.exe /d /c TEST.cmd
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath 'TEST-log.txt')) { throw 'Portable TEST.cmd failed' }
+            & cmd.exe /d /c 'FULLSCREEN-CHECK.cmd --quit-after 6'
+            if ($LASTEXITCODE -ne 0 -or -not (Select-String -LiteralPath 'FULLSCREEN-CHECK-log.txt' -SimpleMatch -Quiet 'diag: mon=')) {
+              throw 'Portable FULLSCREEN-CHECK.cmd did not write fullscreen diagnostics'
+            }
+          } finally { Pop-Location }
+          "OK: exact portable ZIP, strict updater ZIP validation, and three working launch scripts."
 
       - name: Upload the portable release ZIP
         uses: actions/upload-artifact@v4

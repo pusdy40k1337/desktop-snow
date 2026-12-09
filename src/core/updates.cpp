@@ -5,6 +5,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <utility>
 #include <vector>
 
 namespace snow {
@@ -128,9 +129,15 @@ std::optional<Release> LatestPackage(std::string_view text) {
           url != prefix + name) continue;
       auto digest = asset["digest"].asString();
       if (digest.empty()) digest = BodyDigest(item["body"].asString());
-      if (name.starts_with("DesktopSnow-Setup-") && name.ends_with(".exe")) {
-        setupUrl = url;
-        setupDigest = digest;
+      std::string lower = name;
+      std::transform(lower.begin(), lower.end(), lower.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      if (lower.starts_with("desktopsnow-setup-") && lower.ends_with(".exe")) {
+        // Prefer the canonical installer when multiple variants are present.
+        if (setupUrl.empty() || lower == "desktopsnow-setup-" + (tag[0] == 'v' ? tag.substr(1) : tag) + ".exe") {
+          setupUrl = url;
+          setupDigest = digest;
+        }
       } else if (name == "DesktopSnow.exe") {
         exeUrl = url;
         exeDigest = digest;
@@ -213,6 +220,45 @@ bool ParseAtomLatest(std::string_view xml, AtomRelease* out) {
   out->tag = bestTag;
   out->published = bestWhen;
   return true;
+}
+
+std::optional<Release> ParseExpandedReleaseAssets(const AtomRelease& release, std::string_view html) {
+  if (!Parse(release.tag)) return std::nullopt;
+  const std::string path = "/pusdy40k1337/desktop-snow/releases/download/" + release.tag + "/";
+  const std::string href = "href=\"" + path;
+  constexpr std::string_view digestAttr = "value=\"sha256:";
+  auto item = json::Value::object();
+  item.set("tag_name", release.tag);
+  item.set("published_at", release.published);
+  auto assets = json::Value::array();
+  for (size_t pos = 0; (pos = html.find("<li ", pos)) != html.npos;) {
+    const auto end = html.find("</li>", pos);
+    if (end == html.npos) break;
+    const auto row = html.substr(pos, end - pos);
+    pos = end + 5;
+    const auto link = row.find(href);
+    if (link == row.npos) continue;
+    const auto from = link + href.size();
+    const auto to = row.find('"', from);
+    if (to == row.npos || to == from) continue;
+    const auto name = row.substr(from, to - from);
+    if (name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != name.npos)
+      continue;
+    const auto hashMarker = row.find(digestAttr, to);
+    if (hashMarker == row.npos) continue;
+    const auto hashStart = hashMarker + digestAttr.size();
+    const auto hashEnd = row.find('"', hashStart);
+    if (hashEnd == row.npos || hashEnd - hashStart != 64) continue;
+    const auto hash = row.substr(hashStart, 64);
+    if (hash.find_first_not_of("0123456789abcdefABCDEF") != hash.npos) continue;
+    auto asset = json::Value::object();
+    asset.set("name", std::string(name));
+    asset.set("browser_download_url", "https://github.com" + path + std::string(name));
+    asset.set("digest", "sha256:" + std::string(hash));
+    assets.push(std::move(asset));
+  }
+  item.set("assets", std::move(assets));
+  return LatestPackage(json::dump(item));
 }
 
 AppMode DetectAppMode(bool markerPresent, std::string_view readmeText, bool uninstallerPresent,

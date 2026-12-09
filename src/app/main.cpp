@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "settings_window.h"
 #include "snapshot.h"
+#include "updater.h"
 
 #ifndef SNOW_BUILD_ID
 #define SNOW_BUILD_ID "dev"
@@ -87,9 +88,17 @@ void PrintUsage() {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   EnablePerMonitorV2();
-  CleanUpAfterSingleExeUpdate();
   int argc = 0;
   wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (argc > 1 && std::wstring_view(argv[1]) == L"--validate-portable-zip") {
+    const std::wstring zip = argc == 3 ? argv[2] : L"";
+    LocalFree(argv);
+    std::string error = "Missing portable ZIP path";
+    if (!zip.empty() && snow::win::ValidatePortableZip(zip, error)) return 0;
+    OutputDebugStringA(error.c_str());
+    return 2;
+  }
+  CleanUpAfterSingleExeUpdate();
 
   snow::win::LaunchOptions opts;
   wchar_t ci[16]{};
