@@ -45,6 +45,7 @@ struct EngineConfig {
   bool decorateMode = false;
   Tool activeTool = Tool::Tree;
   uint32_t hoverId = 0;
+  DecorSelection selection;
   // Toolbar position (absolute px, -1 = the default top-centre spot).
   int paletteLeft = -1;
   int paletteTop = -1;
@@ -65,9 +66,17 @@ struct DecorLayoutItem {
   int cls = 0;         // 0 = tree, 1 = snowman, 2 = free decoration
   float left = 0, top = 0, right = 0, bottom = 0;  // hit box, absolute px
   float baseX = 0, baseY = 0, height = 0;
+  FreeKind freeKind = FreeKind::Bauble;
+  int freeVariant = 1;
   uint64_t hwnd = 0;   // snowman: window it stands on (0 = taskbar / ground)
   bool visible = true;
+  SnowmanHitShape snowman;
 };
+
+inline RectI DecorItemBounds(const DecorLayoutItem& it) {
+  return {static_cast<int>(std::floor(it.left)), static_cast<int>(std::floor(it.top)),
+          static_cast<int>(std::ceil(it.right)), static_cast<int>(std::ceil(it.bottom))};
+}
 
 struct SnowmanUpdate {
   uint32_t id = 0;

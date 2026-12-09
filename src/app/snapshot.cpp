@@ -165,8 +165,21 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId) {
     const float treeH = TreeHeightPx(1.f, 1.f);
     for (int i = 0; i < 3; ++i) {
       TreeDecor t = MakeTree(i);
+      if (i == 2) {
+        t.foliageColor = 6;
+        t.lightsColor = 3;
+        t.starColor = 8;
+        if (!t.ornaments.empty()) t.ornaments.front().paletteColor = 1;
+      }
       float h = treeH * (i == 2 ? 1.25f : 1.f);
       r.DrawTree(f, t, D2D1::Point2F(120.f + i * 240.f, kH - 48.f), h, false);
+    }
+    const FreeKind shapes[] = {FreeKind::Gift, FreeKind::Wreath, FreeKind::Stocking, FreeKind::Bell};
+    for (int i = 0; i < 4; ++i) {
+      FreeDecor item;
+      item.kind = shapes[i];
+      item.color = 2 + i;
+      r.DrawFreeDecor(f, item, D2D1::Point2F(930.f + 104.f * i, 440.f), 82.f, false);
     }
     const float smH = SnowmanHeightPx(1.f, 1.f);
     for (int i = 0; i < 4; ++i) {

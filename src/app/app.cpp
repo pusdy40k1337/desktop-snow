@@ -142,6 +142,7 @@ void App::PushConfig() {
   cfg.decorateMode = decorate_;
   cfg.activeTool = tool_;
   cfg.hoverId = hoverId_;
+  cfg.selection = decorSelection_;
   cfg.paletteLeft = state_.settings.paletteLeft;
   cfg.paletteTop = state_.settings.paletteTop;
   cfg.pickerOpen = colorPopup_.open;
@@ -230,10 +231,14 @@ std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAll
   EnumWindows(
       [](HWND h, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(lp);
-        if (!IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        FsWindow w;
+        w.visible = IsWindowVisible(h) != FALSE;
+        w.minimized = IsIconic(h) != FALSE;
+        if (!w.visible || w.minimized) return TRUE;
         DWORD pid = 0;
         GetWindowThreadProcessId(h, &pid);
-        if ((pid == c->ownPid && h != c->ownAllowed) || IsCloaked(h)) return TRUE;
+        w.cloaked = IsCloaked(h);
+        if ((pid == c->ownPid && h != c->ownAllowed) || w.cloaked) return TRUE;
         LONG style = GetWindowLongW(h, GWL_STYLE), ex = GetWindowLongW(h, GWL_EXSTYLE);
         if (style & WS_CHILD) return TRUE;
         if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) return TRUE;  // click-through overlays (GPU overlays...)
@@ -243,12 +248,17 @@ std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAll
           if (GetLayeredWindowAttributes(h, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0) return TRUE;
         }
         std::string cls = WindowClass(h);
-        if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsShellPopupClass(cls)) return TRUE;
+        w.captioned = (style & WS_CAPTION) == WS_CAPTION;
+        w.foreground = h == c->fgRoot;
+        // Resolve process names for the foreground or borderless windows,
+        // including a possible capture overlay still present behind the editor.
+        w.screenCapture = (w.foreground || !w.captioned) && IsScreenCaptureWindow(ProcessName(pid), w.captioned);
+        if (!w.screenCapture &&
+            (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" || IsShellPopupClass(cls))) return TRUE;
         // Shell thumbnails / tool popups must not influence the pause decision.
-        if ((ex & WS_EX_TOOLWINDOW) && (style & WS_CAPTION) != WS_CAPTION) return TRUE;
+        if (!w.screenCapture && (ex & WS_EX_TOOLWINDOW) && !w.captioned) return TRUE;
         RECT r;
-        if (!GetFrameBounds(h, r) || r.right - r.left < 2 || r.bottom - r.top < 2) return TRUE;
-        FsWindow w;
+        if (!GetFrameBounds(h, r)) return TRUE;
         w.frame = RectI(r.left, r.top, r.right, r.bottom);
         w.topmost = (ex & WS_EX_TOPMOST) != 0;
         WINDOWPLACEMENT wp{};
@@ -256,9 +266,8 @@ std::vector<FsWindow> FullscreenCandidates(std::vector<HWND>& hwnds, HWND ownAll
         const bool placedMax = GetWindowPlacement(h, &wp) && PlacementSaysMaximized(wp.showCmd, wp.flags);
         // Pause from the first frame of the restore animation, not after it.
         w.zoomed = IsZoomed(h) != FALSE || placedMax;
-        w.captioned = (style & WS_CAPTION) == WS_CAPTION;
         w.floating = (ex & WS_EX_TOOLWINDOW) != 0 || GetWindow(h, GW_OWNER) != nullptr;
-        w.foreground = h == c->fgRoot;
+        if (!CanAffectFullscreenPause(w)) return TRUE;
         c->out.push_back(w);
         c->hwnds->push_back(h);
         return TRUE;
@@ -285,10 +294,15 @@ void App::CheckFullscreen(bool immediate) {
   std::vector<PauseDecision> dec = DecidePause(fm, wins, shell, po);
 
   std::vector<std::string> raw;
+  bool capturePause = false;
   std::vector<MonitorDiag> diag;
   std::string key;
   for (size_t i = 0; i < mons.size(); ++i) {
-    if (dec[i].pause) raw.push_back(mons[i].info.id);
+    if (dec[i].pause) {
+      raw.push_back(mons[i].info.id);
+      if (dec[i].window >= 0 && wins[static_cast<size_t>(dec[i].window)].screenCapture)
+        capturePause = true;
+    }
     MonitorDiag d;
     d.id = mons[i].info.id;
     d.rect = mons[i].info.rect;
@@ -318,7 +332,8 @@ void App::CheckFullscreen(bool immediate) {
   }
   std::sort(raw.begin(), raw.end());
 
-  bool changed;
+  const bool captureFinished = capturePauseActive_ && !capturePause;
+  capturePauseActive_ = capturePause;
   // Hiding must feel instant: the moment a monitor becomes paused, apply the
   // new set in this very frame (no debounce, no fade). Only resuming waits for
   // the debounce so alt-tabbing does not make the snow flicker.
@@ -328,16 +343,13 @@ void App::CheckFullscreen(bool immediate) {
     for (const auto& id : raw)
       if (std::find(applied.begin(), applied.end(), id) == applied.end()) newlyPaused = true;
   }
-  if (immediate || newlyPaused) {
-    changed = raw != fsDebounce_.applied();
-    fsDebounce_.reset(raw);
-  } else {
-    changed = fsDebounce_.update(Now(), raw);
-  }
+  // A dismissed/cloaked capture is not an Alt+Tab transition; resume without delay.
+  if (immediate || newlyPaused || captureFinished) fsDebounce_.reset(raw);
+  else fsDebounce_.update(Now(), raw);
   double due = fsDebounce_.pendingIn(Now());
   if (due >= 0) SetTimer(hwnd_, T_FS_DEBOUNCE, static_cast<UINT>(due * 1000.0) + 15, nullptr);
   else KillTimer(hwnd_, T_FS_DEBOUNCE);
-  if (!changed) {
+  if (hiddenMonitors_ == fsDebounce_.applied()) {
     if (diagChanged && state_.settings.debugOverlay) PushConfig();  // debug layer shows the decision
     return;
   }
@@ -435,11 +447,18 @@ void App::SaveDiagnostics() {
 void App::QuickForegroundPause() {
   if (opts_.harness) return;
   if (!state_.settings.pauseFullscreen && !state_.settings.pauseMaximized) return;
+  // During a capture, poll rapidly even without new WinEvents or a foreground
+  // change. DWM can cloak an HWND without destroying it.
+  if (capturePauseActive_) {
+    CheckFullscreen();
+    return;
+  }
   HWND fg = GetForegroundWindow();
-  if (!fg || fg == hwnd_ || (settingsWnd_.Hwnd() && fg == settingsWnd_.Hwnd())) return;
-  if (GetWindowLongW(fg, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return;  // overlays, trays, our own windows
+  fg = fg ? GetAncestor(fg, GA_ROOT) : nullptr;
+  if (!fg || fg == hwnd_ || (settingsWnd_.Hwnd() && fg == settingsWnd_.Hwnd()) ||
+      !IsWindowVisible(fg) || IsIconic(fg)) return;
   RECT wr{};
-  if (!GetWindowRect(fg, &wr)) return;
+  if (!GetWindowRect(fg, &wr) || wr.right - wr.left < 2 || wr.bottom - wr.top < 2) return;
   const HMONITOR mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
   for (const auto& m : EnumerateMonitors()) {
     if (m.handle != mon) continue;
@@ -452,9 +471,9 @@ void App::QuickForegroundPause() {
                       wr.bottom >= m.info.rect.bottom;
     if ((maxed || coversWork || full) &&
         std::find(hiddenMonitors_.begin(), hiddenMonitors_.end(), m.info.id) == hiddenMonitors_.end()) {
-      hiddenMonitors_.push_back(m.info.id);
-      PushConfig();  // the engine hides the overlay and presents a transparent frame at once
-      Log("fast fullscreen: %s hidden (%s)", m.info.id.c_str(), maxed ? "maximized" : "covers monitor");
+      // Resolve the real state in the same path used by WinEvents and the
+      // fallback poll. A speculative hide here can outlive its HWND forever.
+      CheckFullscreen();
     }
     break;
   }
@@ -902,33 +921,76 @@ void App::ExitDecorate() {
   for (HWND h : catchers_) DestroyWindow(h);
   catchers_.clear();
   hoverId_ = 0;
+  decorSelection_ = {};
   PushConfig();
   SaveNow();
 }
 
 int App::HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree) {
   engine_.GetDecorLayout(layout);
-  float x = static_cast<float>(pt.x), y = static_cast<float>(pt.y);
-  // Snowmen and free decorations sit in front of the desktop trees: test them first.
+  const Vec2 point(static_cast<float>(pt.x), static_cast<float>(pt.y));
+  // Frontmost items take precedence; the native overlay remains click-through
+  // outside the editor. Use the painted shapes, not their layout rectangles.
   for (int pass = 0; pass < 2; ++pass) {
-    for (size_t i = 0; i < layout.size(); ++i) {
+    for (size_t i = layout.size(); i-- > 0;) {
       const auto& it = layout[i];
-      if (!it.visible) continue;
-      const bool isTreeItem = it.cls == 0;
-      if (isTreeItem != (pass == 1)) continue;
-      if (x < it.left || x >= it.right || y < it.top || y >= it.bottom) continue;
-      if (isTreeItem) {
+      if (!it.visible || (it.cls == 0) != (pass == 1)) continue;
+      const Vec2 base(it.baseX, it.baseY);
+      if (it.cls == 1) {
+        if (!it.snowman.contains(point)) continue;
+      } else if (it.cls == 2) {
+        FreeDecor shape;
+        shape.kind = it.freeKind;
+        shape.variant = it.freeVariant;
+        if (!FreeDecorHit(shape, base, it.height, point)) continue;
+      } else if (DecorSelectionAt(it, pt).attachment == kWholeDecor) {
         float u, v;
-        TreeScreenToLocal(Vec2(it.baseX, it.baseY), it.height, Vec2(x, y), u, v);
-        bool trunk = v >= 0.86f && std::fabs(u - 0.5f) < 0.1f;
-        bool star = v < 0.12f && std::fabs(u - 0.5f) < 0.12f;
-        if (!TreeFoliageContains(u, v) && !trunk && !star) continue;
+        if (!TreeScreenToLocal(base, it.height, point, u, v)) continue;
+        const bool trunk = v >= 0.86f && std::fabs(u - 0.5f) < 0.1f;
+        if (!TreeFoliageContains(u, v) && !trunk) continue;
       }
-      isTree = isTreeItem;
+      isTree = it.cls == 0;
       return static_cast<int>(i);
     }
   }
   return -1;
+}
+
+DecorSelection App::DecorSelectionAt(const DecorLayoutItem& item, POINT pt) const {
+  if (item.cls == 0) {
+    for (const auto& t : state_.decor.trees)
+      if (t.id == item.id)
+        return {item.id, HitTreeAttachment(t, {item.baseX, item.baseY}, item.height,
+                                          {static_cast<float>(pt.x), static_cast<float>(pt.y)})};
+  }
+  return {item.id, kWholeDecor};
+}
+
+DecorSelectionLayout App::SelectionControls(HMONITOR monitor, const RectI& work, float dpi) {
+  if (!decorSelection_.id) return {};
+  std::vector<DecorLayoutItem> layout;
+  engine_.GetDecorLayout(layout);
+  for (const auto& it : layout) {
+    if (it.id != decorSelection_.id || !it.visible) continue;
+    if (MonitorFromPoint(POINT{static_cast<LONG>(it.baseX), static_cast<LONG>(it.baseY) - 1},
+                         MONITOR_DEFAULTTONEAREST) != monitor) return {};
+    RectI bounds = DecorItemBounds(it);
+    if (decorSelection_.attachment != kWholeDecor) {
+      for (const auto& tree : state_.decor.trees)
+        if (tree.id == it.id)
+          bounds = TreeAttachmentBounds(tree, decorSelection_.attachment, {it.baseX, it.baseY}, it.height);
+    }
+    return LayoutDecorSelection(bounds, work, dpi);
+  }
+  return {};
+}
+
+void App::ResizeDecorSelection(DecorSelection target, float steps) {
+  if (!ResizePlacedDecor(state_.decor, target, steps)) return;
+  decorSelection_ = target;
+  PushDecor();
+  PushConfig();
+  ScheduleSave();
 }
 
 bool App::AnchorAt(POINT pt, WindowAnchor& anchor, float& relX, bool* overWindow) {
@@ -965,40 +1027,43 @@ bool App::AnchorAt(POINT pt, WindowAnchor& anchor, float& relX, bool* overWindow
   return true;
 }
 
-void App::OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected) {
+void App::OpenColorPicker(int target, uint32_t snowmanId, uint32_t freeId, POINT at, int selected, int ornament) {
   colorPopup_.open = true;
   colorPopup_.target = target;
   colorPopup_.snowmanId = snowmanId;
   colorPopup_.freeId = freeId;
+  colorPopup_.ornament = ornament;
   colorPopup_.at = at;
   colorPopup_.selected = selected;
   PushConfig();
 }
 
-void App::ApplyPickerColor(int index) {
+void App::OpenSelectedDecorColor(uint32_t id, POINT at, int ornament) {
+  RestoreHoverPreview();
   DecorState& d = state_.decor;
-  const int c = ((index % kDecorColorCount) + kDecorColorCount) % kDecorColorCount;
-  if (colorPopup_.target == 1) {
-    for (auto& s : d.snowmen)
-      if (s.id == colorPopup_.snowmanId) {
-        s.hatColor = c;
-        previewSaved_ = s.hat;
-        previewActive_ = false;
-      }
-  } else if (colorPopup_.target == 2) {
-    for (auto& s : d.snowmen)
-      if (s.id == colorPopup_.snowmanId) {
-        s.scarf = c;
-        previewSaved_ = s.scarf;
-        previewActive_ = false;
-      }
-  } else if (colorPopup_.target == 3) {
-    for (auto& f : d.free)
-      if (f.id == colorPopup_.freeId) f.color = c;
-  }
-  colorPopup_.selected = c;
-  // The chosen colour also sticks for the next hats/scarves the user places.
-  state_.settings.decorColor = c;
+  auto open = [&](DecorColorPart part) {
+    auto* slot = DecorColorSlot(d, part, id, ornament);
+    if (!slot) return false;
+    OpenColorPicker(static_cast<int>(part), 0, id, at, *slot, ornament);
+    return true;
+  };
+  if (ornament == kTreeStar && open(DecorColorPart::Star)) return;
+  if (ornament == kTreeLights && open(DecorColorPart::Lights)) return;
+  if (ornament >= 0 && open(DecorColorPart::Ornament)) return;
+  if (tool_ == Tool::Lights && open(DecorColorPart::Lights)) return;
+  if (tool_ == Tool::Star && open(DecorColorPart::Star)) return;
+  if (open(DecorColorPart::Foliage) || open(DecorColorPart::Free)) return;
+  open(tool_ == Tool::Scarf ? DecorColorPart::SnowmanScarf : DecorColorPart::SnowmanHat);
+}
+
+void App::ApplyPickerColor(int index) {
+  const auto part = static_cast<DecorColorPart>(colorPopup_.target);
+  const uint32_t id = colorPopup_.snowmanId ? colorPopup_.snowmanId : colorPopup_.freeId;
+  RestoreHoverPreview();
+  if (!SetPlacedDecorColor(state_.decor, part, id, index, colorPopup_.ornament)) return;
+  colorPopup_.selected = index;
+  // The same swatch is the default for the next decoration the user places.
+  state_.settings.decorColor = index;
   PushConfig();
   PushDecor();
   ScheduleSave();
@@ -1089,6 +1154,8 @@ void App::DecorClick(POINT pt) {
     d.free.push_back(f);
     return &d.free.back();
   };
+  const int preferredColor = state_.settings.decorColor;
+  auto colorOr = [&](int fallback) { return preferredColor >= 0 ? preferredColor % kDecorColorCount : fallback; };
   bool changed = false;
   switch (tool_) {
     case Tool::Tree:
@@ -1100,6 +1167,7 @@ void App::DecorClick(POINT pt) {
         TreeDecor t;
         t.id = d.nextId++;
         t.monitor = monId;
+        t.foliageColor = colorOr(-1);
         const float h = TreeHeightPx(1.f, dpi);
         const float baseX = clampf(static_cast<float>(pt.x), static_cast<float>(work.left) + 20.f * dpi,
                                    static_cast<float>(work.right) - 20.f * dpi);
@@ -1119,29 +1187,39 @@ void App::DecorClick(POINT pt) {
         o.u = u;
         o.v = v;
         o.color = colorCycle_++ % kDecorColorCount;
+        o.paletteColor = colorOr(-1);
         tree->ornaments.push_back(o);
         changed = true;
-      } else if (!man && !tree) {
-        if (spawnFree(tool_ == Tool::Bauble ? FreeKind::Bauble : FreeKind::CandyCane, colorCycle_++ % kDecorColorCount, 1))
+      } else if (!man && !tree && !freeItem) {
+        if (spawnFree(tool_ == Tool::Bauble ? FreeKind::Bauble : FreeKind::CandyCane,
+                      colorOr(colorCycle_++ % kDecorColorCount), 1))
           changed = true;
       }
       break;
     case Tool::Lights:
       if (tree) {
         tree->lights = !tree->lights;
+        if (tree->lights) {
+          if (tree->lightsColor < 0) tree->lightsColor = colorOr(-1);
+          OpenColorPicker(static_cast<int>(DecorColorPart::Lights), 0, tree->id, pt, tree->lightsColor);
+        }
         changed = true;
       }
       break;
     case Tool::Star:
       if (tree) {
         tree->star = !tree->star;
+        if (tree->star) {
+          if (tree->starColor < 0) tree->starColor = colorOr(-1);
+          OpenColorPicker(static_cast<int>(DecorColorPart::Star), 0, tree->id, pt, tree->starColor);
+        }
         changed = true;
-      } else if (!man) {
-        if (spawnFree(FreeKind::Star, 2, 1)) changed = true;
+      } else if (!man && !freeItem) {
+        if (spawnFree(FreeKind::Star, colorOr(2), 1)) changed = true;
       }
       break;
     case Tool::Snowman:
-      if (!man) {
+      if (!man && !tree && !freeItem) {
         if (static_cast<int>(d.snowmen.size()) >= kMaxSnowmen) break;
         SnowmanDecor s;
         s.id = d.nextId++;
@@ -1173,7 +1251,7 @@ void App::DecorClick(POINT pt) {
         }
         changed = true;
         OpenColorPicker(1, man->id, 0, pt, man->hatColor);
-      } else if (!tree) {
+      } else if (!tree && !freeItem) {
         const int col = state_.settings.decorColor >= 0 ? state_.settings.decorColor % kDecorColorCount
                                                         : colorCycle_++ % kDecorColorCount;
         FreeDecor* f = spawnFree(FreeKind::Hat, col, (colorCycle_ % 3) + 1);
@@ -1190,7 +1268,7 @@ void App::DecorClick(POINT pt) {
           previewSaved_ = man->scarf;
         }
         OpenColorPicker(2, man->id, 0, pt, man->scarf);
-      } else if (!tree) {
+      } else if (!tree && !freeItem) {
         const int col = state_.settings.decorColor >= 0 ? state_.settings.decorColor % kDecorColorCount
                                                         : colorCycle_++ % kDecorColorCount;
         FreeDecor* f = spawnFree(FreeKind::Scarf, col, 1);
@@ -1198,6 +1276,17 @@ void App::DecorClick(POINT pt) {
           changed = true;
           OpenColorPicker(3, 0, f->id, pt, f->color);
         }
+      }
+      break;
+    case Tool::Gift:
+    case Tool::Wreath:
+    case Tool::Stocking:
+    case Tool::Bell:
+      if (!tree && !man && !freeItem) {
+        const auto kind = tool_ == Tool::Gift ? FreeKind::Gift : tool_ == Tool::Wreath ? FreeKind::Wreath :
+                          tool_ == Tool::Stocking ? FreeKind::Stocking : FreeKind::Bell;
+        const int fallback = tool_ == Tool::Bell ? 2 : 0;
+        if (spawnFree(kind, colorOr(fallback), 1)) changed = true;
       }
       break;
     case Tool::Erase:
@@ -1283,7 +1372,9 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       GetMonitorInfoW(mon, &mi);
       const RectI work(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
       const float dpi = MonitorScale(mon);
+      const auto controls = dragging_ ? DecorSelectionLayout{} : SelectionControls(mon, work, dpi);
       auto overUi = [&](const PaletteLayout& pl, const RectI& hint) {
+        for (const auto& button : controls.buttons) if (button.contains(pt.x, pt.y)) return true;
         if (PaletteUiHit(pl, pt.x, pt.y, 8)) return true;
         if (pt.x >= hint.left - 8 && pt.x < hint.right + 8 && pt.y >= hint.top - 8 && pt.y < hint.bottom + 8) return true;
         if (colorPopup_.open) {
@@ -1351,6 +1442,23 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
           swallowUp_ = true;
           return 0;
         }
+        for (size_t action = 0; action < controls.buttons.size(); ++action) {
+          if (!controls.buttons[action].contains(pt.x, pt.y)) continue;
+          RestoreHoverPreview();
+          if (action < 2) {
+            ResizeDecorSelection(decorSelection_, action == 0 ? -1.f : 1.f);
+          } else if (action == 2) {
+            OpenSelectedDecorColor(decorSelection_.id, pt, decorSelection_.attachment);
+          } else if (ErasePlacedDecor(state_.decor, decorSelection_)) {
+            decorSelection_ = {};
+            hoverId_ = 0;
+            PushDecor();
+            PushConfig();
+            ScheduleSave();
+          }
+          swallowUp_ = true;
+          return 0;
+        }
         if (overUi(pl, hint) && !PaletteUiHit(pl, pt.x, pt.y, 8)) {
           swallowUp_ = true;  // the hint plate swallows clicks too
           return 0;
@@ -1394,7 +1502,10 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         pressed_ = true;
         dragging_ = false;
         pressPt_ = pt;
-        dragId_ = hit >= 0 ? layout[static_cast<size_t>(hit)].id : 0;
+        dragSelection_ = hit >= 0 ? DecorSelectionAt(layout[static_cast<size_t>(hit)], pt) : DecorSelection{};
+        dragId_ = dragSelection_.id;
+        decorSelection_ = dragSelection_;
+        PushConfig();
         if (hit >= 0) {
           const DecorLayoutItem& it = layout[static_cast<size_t>(hit)];
           dragKind_ = it.cls == 0 ? DragKind::Tree : (it.cls == 2 ? DragKind::Free : DragKind::Snowman);
@@ -1497,45 +1608,32 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       pressed_ = dragging_ = false;
       dragKind_ = DragKind::None;
       if (wasDrag) ScheduleSave();
-      else DecorClick(pt);
+      else if (tool_ == Tool::Erase && dragSelection_.attachment != kWholeDecor) {
+        if (ErasePlacedDecor(state_.decor, dragSelection_)) {
+          decorSelection_ = {};
+          hoverId_ = 0;
+          PushDecor();
+          PushConfig();
+          ScheduleSave();
+        }
+      } else if (dragSelection_.attachment == kWholeDecor || tool_ == Tool::Hat || tool_ == Tool::Scarf) {
+        DecorClick(pt);
+      }
+      dragSelection_ = {};
       return 0;
     }
     case WM_MOUSEWHEEL: {
-      POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};  // screen coordinates for the wheel
-      std::vector<DecorLayoutItem> layout;
-      bool isTree = false;
-      int hit = HitItem(pt, layout, isTree);
-      if (hit >= 0) {
-        const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / static_cast<float>(WHEEL_DELTA);
-        const float k = std::pow(1.1f, steps);
-        const uint32_t id = layout[static_cast<size_t>(hit)].id;
-        const int cls = layout[static_cast<size_t>(hit)].cls;
-        DecorState& d = state_.decor;
-        bool done = false;
-        if (cls == 0) {
-          for (auto& t : d.trees)
-            if (t.id == id) {
-              t.scale = clampf(t.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        } else if (cls == 1) {
-          for (auto& s : d.snowmen)
-            if (s.id == id) {
-              s.scale = clampf(s.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        } else {
-          for (auto& f : d.free)
-            if (f.id == id) {
-              f.scale = clampf(f.scale * k, 0.4f, 2.5f);
-              done = true;
-            }
-        }
-        if (done) {
-          PushDecor();
-          ScheduleSave();
-        }
+      const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};  // screen coordinates for the wheel
+      if (colorPopup_.open || paletteDrag_) return 0;
+      DecorSelection target = dragging_ ? dragSelection_ : DecorSelection{};
+      if (!target.id) {
+        std::vector<DecorLayoutItem> layout;
+        bool isTree = false;
+        const int hit = HitItem(pt, layout, isTree);
+        if (hit >= 0) target = DecorSelectionAt(layout[static_cast<size_t>(hit)], pt);
       }
+      const float steps = static_cast<float>(GET_WHEEL_DELTA_WPARAM(w)) / static_cast<float>(WHEEL_DELTA);
+      ResizeDecorSelection(target, steps);
       return 0;
     }
     case WM_CLOSE:

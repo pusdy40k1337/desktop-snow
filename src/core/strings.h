@@ -64,6 +64,10 @@ enum class Str : int {
   ToolScarf,
   ToolErase,
   ToolDone,
+  ToolGift,
+  ToolWreath,
+  ToolStocking,
+  ToolBell,
   Paused,
   MenuPauseFullscreen,
   Count

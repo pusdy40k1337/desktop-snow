@@ -211,3 +211,79 @@ TEST(settings_save_is_atomic_no_tmp_left) {
   CHECK(!fs::exists(tmp));
   CHECK(fs::exists(store.file()));
 }
+
+TEST(placed_decor_colors_survive_reload_without_recoloring_other_parts) {
+  AppState st;
+  TreeDecor tree;
+  tree.id = 1;
+  tree.lights = true;
+  tree.star = true;
+  tree.ornaments.emplace_back();
+  st.decor.trees.push_back(tree);
+  for (FreeKind kind : {FreeKind::Bauble, FreeKind::CandyCane, FreeKind::Star, FreeKind::Hat,
+                        FreeKind::Scarf, FreeKind::Gift, FreeKind::Wreath, FreeKind::Stocking, FreeKind::Bell}) {
+    FreeDecor f;
+    f.id = static_cast<uint32_t>(st.decor.free.size()) + 2;
+    f.kind = kind;
+    st.decor.free.push_back(f);
+    CHECK(SetPlacedDecorColor(st.decor, DecorColorPart::Free, f.id, static_cast<int>(f.id) - 1));
+  }
+  CHECK(SetPlacedDecorColor(st.decor, DecorColorPart::Foliage, 1, 4));
+  CHECK(SetPlacedDecorColor(st.decor, DecorColorPart::Lights, 1, 5));
+  CHECK(SetPlacedDecorColor(st.decor, DecorColorPart::Star, 1, 6));
+  CHECK(SetPlacedDecorColor(st.decor, DecorColorPart::Ornament, 1, 7, 0));
+  CHECK(!SetPlacedDecorColor(st.decor, DecorColorPart::Ornament, 1, 2, 1));
+  CHECK(!SetPlacedDecorColor(st.decor, DecorColorPart::Lights, 999, 2));
+  CHECK(!SetPlacedDecorColor(st.decor, DecorColorPart::Foliage, 1, 10));
+  st.settings.decorColor = 8;
+
+  AppState loaded;
+  FromJson(ToJson(st), loaded);
+  CHECK(loaded.settings.decorColor == 8);
+  CHECK(loaded.decor.trees.size() == 1u);
+  const auto& t = loaded.decor.trees.front();
+  CHECK(t.foliageColor == 4);
+  CHECK(t.lightsColor == 5);
+  CHECK(t.starColor == 6);
+  CHECK(t.ornaments.size() == 1u);
+  CHECK(t.ornaments.front().paletteColor == 7);
+  CHECK(t.ornaments.front().color == 0);  // legacy theme index remains intact
+  CHECK(loaded.decor.free.size() == st.decor.free.size());
+  for (size_t i = 0; i < loaded.decor.free.size(); ++i) {
+    CHECK(loaded.decor.free[i].kind == st.decor.free[i].kind);
+    CHECK(loaded.decor.free[i].color == static_cast<int>(i) + 1);
+  }
+}
+
+TEST(placed_decoration_scales_roundtrip_and_old_layouts_keep_unscaled_defaults) {
+  AppState st;
+  TreeDecor tree;
+  tree.scale = 1.4f;
+  tree.starScale = 2.2f;
+  tree.lightsScale = 1.3f;
+  tree.ornaments.emplace_back();
+  tree.ornaments.front().scale = 0.6f;
+  st.decor.trees.push_back(tree);
+  st.decor.free.emplace_back();
+  st.decor.free.front().scale = 9.f;
+  st.decor.snowmen.emplace_back();
+  st.decor.snowmen.front().scale = 0.1f;
+  AppState loaded;
+  FromJson(ToJson(st), loaded);
+  Sanitize(loaded.decor);
+  CHECK_NEAR(loaded.decor.trees.front().scale, 1.4f, 1e-6f);
+  CHECK_NEAR(loaded.decor.trees.front().starScale, 2.2f, 1e-6f);
+  CHECK_NEAR(loaded.decor.trees.front().lightsScale, 1.3f, 1e-6f);
+  CHECK_NEAR(loaded.decor.trees.front().ornaments.front().scale, 0.6f, 1e-6f);
+  CHECK_NEAR(loaded.decor.free.front().scale, 2.5f, 1e-6f);
+  CHECK_NEAR(loaded.decor.snowmen.front().scale, 0.5f, 1e-6f);
+  // A separate old-layout fixture omits both optional scale fields.
+  json::Value legacy;
+  CHECK(json::parse(R"({"decorations":{"trees":[{"ornaments":[{}]}]}})", legacy));
+  AppState older;
+  FromJson(legacy, older);
+  CHECK(older.decor.trees.size() == 1);
+  CHECK(older.decor.trees.front().ornaments.size() == 1);
+  CHECK_NEAR(older.decor.trees.front().starScale, 1.f, 1e-6f);
+  CHECK_NEAR(older.decor.trees.front().ornaments.front().scale, 1.f, 1e-6f);
+}

@@ -96,21 +96,28 @@ void Sanitize(DecorState& d) {
   for (auto& t : d.trees) {
     t.nx = clampNum(t.nx, 0, 1, 0.5f);
     t.ny = clampNum(t.ny, 0, 1, 1);
-    t.scale = clampNum(t.scale, 0.4f, 2.5f, 1);
+    t.scale = ClampDecorScale(t.scale);
+    t.starScale = ClampDecorScale(t.starScale);
+    t.lightsScale = ClampDecorScale(t.lightsScale);
     t.grow = 1.f;
+    t.foliageColor = std::clamp(t.foliageColor, -1, kDecorColorCount - 1);
+    t.lightsColor = std::clamp(t.lightsColor, -1, kDecorColorCount - 1);
+    t.starColor = std::clamp(t.starColor, -1, kDecorColorCount - 1);
     if (t.ornaments.size() > static_cast<size_t>(kMaxOrnamentsPerTree))
       t.ornaments.resize(static_cast<size_t>(kMaxOrnamentsPerTree));
     for (auto& o : t.ornaments) {
       o.u = clampNum(o.u, 0, 1, 0.5f);
       o.v = clampNum(o.v, 0, 1, 0.5f);
+      o.scale = ClampDecorScale(o.scale);
       o.color = std::clamp(o.color, 0, 63);
+      o.paletteColor = std::clamp(o.paletteColor, -1, kDecorColorCount - 1);
       if (o.kind != OrnamentKind::Bauble && o.kind != OrnamentKind::CandyCane) o.kind = OrnamentKind::Bauble;
     }
     maxId = std::max(maxId, t.id);
   }
   for (auto& s : d.snowmen) {
     s.relX = clampNum(s.relX, 0, 1, 0.5f);
-    s.scale = clampNum(s.scale, 0.4f, 2.5f, 1);
+    s.scale = ClampDecorScale(s.scale);
     s.hat = std::clamp(s.hat, 0, 3);
     s.scarf = std::clamp(s.scarf, 0, 63);
     s.hatColor = std::clamp(s.hatColor, 0, 63);
@@ -125,10 +132,10 @@ void Sanitize(DecorState& d) {
   for (auto& f : d.free) {
     f.nx = clampNum(f.nx, 0, 1, 0.5f);
     f.ny = clampNum(f.ny, 0, 1, 0.5f);
-    f.scale = clampNum(f.scale, 0.4f, 2.5f, 1);
+    f.scale = ClampDecorScale(f.scale);
     f.color = std::clamp(f.color, 0, 63);
     f.variant = std::clamp(f.variant, 1, 3);
-    if (static_cast<int>(f.kind) < 0 || static_cast<int>(f.kind) > static_cast<int>(FreeKind::Scarf))
+    if (static_cast<int>(f.kind) < 0 || static_cast<int>(f.kind) > static_cast<int>(FreeKind::Bell))
       f.kind = FreeKind::Bauble;
     maxId = std::max(maxId, f.id);
   }
@@ -250,14 +257,21 @@ Value ToJson(const AppState& st) {
     tv.set("y", t.ny);
     tv.set("scale", t.scale);
     tv.set("star", t.star);
+    tv.set("starScale", t.starScale);
     tv.set("lights", t.lights);
+    tv.set("lightsScale", t.lightsScale);
+    tv.set("foliageColor", t.foliageColor);
+    tv.set("lightsColor", t.lightsColor);
+    tv.set("starColor", t.starColor);
     Value orns = Value::array();
     for (const auto& o : t.ornaments) {
       Value ov = Value::object();
       ov.set("kind", o.kind == OrnamentKind::CandyCane ? "candycane" : "bauble");
       ov.set("u", o.u);
       ov.set("v", o.v);
+      ov.set("scale", o.scale);
       ov.set("color", o.color);
+      ov.set("paletteColor", o.paletteColor);
       orns.push(ov);
     }
     tv.set("ornaments", orns);
@@ -291,6 +305,10 @@ Value ToJson(const AppState& st) {
       case FreeKind::Star: kind = "star"; break;
       case FreeKind::Hat: kind = "hat"; break;
       case FreeKind::Scarf: kind = "scarf"; break;
+      case FreeKind::Gift: kind = "gift"; break;
+      case FreeKind::Wreath: kind = "wreath"; break;
+      case FreeKind::Stocking: kind = "stocking"; break;
+      case FreeKind::Bell: kind = "bell"; break;
       default: break;
     }
     fv.set("kind", std::string(kind));
@@ -406,14 +424,21 @@ void FromJson(const Value& root, AppState& st) {
       rd(tv, "y", t.ny);
       rd(tv, "scale", t.scale);
       rd(tv, "star", t.star);
+      rd(tv, "starScale", t.starScale);
       rd(tv, "lights", t.lights);
+      rd(tv, "lightsScale", t.lightsScale);
+      rd(tv, "foliageColor", t.foliageColor);
+      rd(tv, "lightsColor", t.lightsColor);
+      rd(tv, "starColor", t.starColor);
       for (const Value& ov : tv["ornaments"].elements()) {
         if (!ov.isObject()) continue;
         Ornament o;
         o.kind = ov["kind"].asString() == "candycane" ? OrnamentKind::CandyCane : OrnamentKind::Bauble;
         rd(ov, "u", o.u);
         rd(ov, "v", o.v);
+        rd(ov, "scale", o.scale);
         rd(ov, "color", o.color);
+        rd(ov, "paletteColor", o.paletteColor);
         t.ornaments.push_back(o);
       }
       d.trees.push_back(std::move(t));
@@ -448,6 +473,10 @@ void FromJson(const Value& root, AppState& st) {
       else if (kind == "star") f.kind = FreeKind::Star;
       else if (kind == "hat") f.kind = FreeKind::Hat;
       else if (kind == "scarf") f.kind = FreeKind::Scarf;
+      else if (kind == "gift") f.kind = FreeKind::Gift;
+      else if (kind == "wreath") f.kind = FreeKind::Wreath;
+      else if (kind == "stocking") f.kind = FreeKind::Stocking;
+      else if (kind == "bell") f.kind = FreeKind::Bell;
       else f.kind = FreeKind::Bauble;
       rd(fv, "monitor", f.monitor);
       rd(fv, "x", f.nx);

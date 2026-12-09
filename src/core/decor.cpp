@@ -181,6 +181,42 @@ int AnchorMatchScore(const WindowAnchor& a, const WindowIdentity& w) {
   return std::max(0, score);
 }
 
+int* DecorColorSlot(DecorState& decor, DecorColorPart part, uint32_t id, int ornament) {
+  if (!id) return nullptr;
+  if (part == DecorColorPart::SnowmanHat || part == DecorColorPart::SnowmanScarf) {
+    for (auto& sm : decor.snowmen)
+      if (sm.id == id) return part == DecorColorPart::SnowmanHat ? &sm.hatColor : &sm.scarf;
+    return nullptr;
+  }
+  if (part == DecorColorPart::Free) {
+    for (auto& f : decor.free)
+      if (f.id == id) return &f.color;
+    return nullptr;
+  }
+  for (auto& tree : decor.trees) {
+    if (tree.id != id) continue;
+    switch (part) {
+      case DecorColorPart::Foliage: return &tree.foliageColor;
+      case DecorColorPart::Lights: return tree.lights ? &tree.lightsColor : nullptr;
+      case DecorColorPart::Star: return tree.star ? &tree.starColor : nullptr;
+      case DecorColorPart::Ornament:
+        if (ornament >= 0 && static_cast<size_t>(ornament) < tree.ornaments.size())
+          return &tree.ornaments[static_cast<size_t>(ornament)].paletteColor;
+        return nullptr;
+      default: return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+bool SetPlacedDecorColor(DecorState& decor, DecorColorPart part, uint32_t id, int color, int ornament) {
+  if (color < 0 || color >= kDecorColorCount) return false;
+  auto* slot = DecorColorSlot(decor, part, id, ornament);
+  if (!slot) return false;
+  *slot = color;
+  return true;
+}
+
 PaletteLayout LayoutPalette(const RectI& work, float dpiScale, int left, int top) {
   PaletteLayout l;
   const int count = static_cast<int>(Tool::Count);
@@ -208,7 +244,10 @@ PaletteLayout LayoutPalette(const RectI& work, float dpiScale, int left, int top
   for (int i = 0; i < count; ++i) {
     int x = barLeft + static_cast<int>(pad + i * (btnW + gap));
     int y = barTop + static_cast<int>(pad);
-    l.buttons.push_back({static_cast<Tool>(i), RectI(x, y, x + static_cast<int>(btnW), y + static_cast<int>(btnH))});
+    // Keep Done at the far end, without changing the existing tool enum values.
+    const Tool tool = i < static_cast<int>(Tool::Done) ? static_cast<Tool>(i) :
+                      (i == count - 1 ? Tool::Done : static_cast<Tool>(i + 1));
+    l.buttons.push_back({tool, RectI(x, y, x + static_cast<int>(btnW), y + static_cast<int>(btnH))});
   }
   return l;
 }
@@ -275,19 +314,254 @@ float FreeDecorBaseSize(FreeKind kind) {
     case FreeKind::Star: return 38.f;
     case FreeKind::Hat: return 42.f;
     case FreeKind::Scarf: return 48.f;
+    case FreeKind::Gift: return 56.f;
+    case FreeKind::Wreath: return 68.f;
+    case FreeKind::Stocking: return 58.f;
+    case FreeKind::Bell: return 46.f;
   }
   return 34.f;
 }
 
-float FreeDecorAspect(FreeKind kind) {
-  switch (kind) {
-    case FreeKind::Bauble: return 1.f;
-    case FreeKind::CandyCane: return 0.62f;
-    case FreeKind::Star: return 1.f;
-    case FreeKind::Hat: return 1.15f;
-    case FreeKind::Scarf: return 0.72f;
+float ClampDecorScale(float scale) {
+  return std::isfinite(scale) ? clampf(scale, kDecorMinScale, kDecorMaxScale) : 1.f;
+}
+
+bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps) {
+  if (!selection.id || !std::isfinite(steps) || steps == 0.f) return false;
+  auto resize = [steps](float& scale) {
+    const float next = ClampDecorScale(ClampDecorScale(scale) + steps * 0.1f);
+    if (next == scale) return false;
+    scale = next;
+    return true;
+  };
+  for (auto& tree : state.trees) {
+    if (tree.id != selection.id) continue;
+    if (selection.attachment == kWholeDecor) return resize(tree.scale);
+    if (selection.attachment == kTreeStar) return tree.star && resize(tree.starScale);
+    if (selection.attachment == kTreeLights) return tree.lights && resize(tree.lightsScale);
+    if (selection.attachment >= 0 && static_cast<size_t>(selection.attachment) < tree.ornaments.size())
+      return resize(tree.ornaments[static_cast<size_t>(selection.attachment)].scale);
+    return false;
   }
-  return 1.f;
+  if (selection.attachment != kWholeDecor) return false;
+  for (auto& man : state.snowmen) if (man.id == selection.id) return resize(man.scale);
+  for (auto& item : state.free) if (item.id == selection.id) return resize(item.scale);
+  return false;
+}
+
+bool ErasePlacedDecor(DecorState& state, DecorSelection selection) {
+  if (!selection.id) return false;
+  if (selection.attachment != kWholeDecor) {
+    for (auto& tree : state.trees) {
+      if (tree.id != selection.id) continue;
+      if (selection.attachment == kTreeLights && tree.lights) {
+        tree.lights = false;
+        return true;
+      }
+      if (selection.attachment == kTreeStar && tree.star) {
+        tree.star = false;
+        return true;
+      }
+      if (selection.attachment >= 0 && static_cast<size_t>(selection.attachment) < tree.ornaments.size()) {
+        tree.ornaments.erase(tree.ornaments.begin() + selection.attachment);
+        return true;
+      }
+    }
+    return false;
+  }
+  const auto ids = [&](const auto& item) { return item.id == selection.id; };
+  return std::erase_if(state.trees, ids) + std::erase_if(state.snowmen, ids) + std::erase_if(state.free, ids) != 0;
+}
+
+namespace {
+bool EllipseHit(Vec2 p, Vec2 c, float rx, float ry) {
+  const Vec2 d = p - c;
+  return (d.x / rx) * (d.x / rx) + (d.y / ry) * (d.y / ry) <= 1.f;
+}
+bool RoundedDecorHit(Vec2 p, float l, float t, float r, float b, float radius) {
+  if (p.x < l || p.x > r || p.y < t || p.y > b) return false;
+  return EllipseHit(p, {clampf(p.x, l + radius, r - radius), clampf(p.y, t + radius, b - radius)},
+                    radius, radius);
+}
+bool CandyCaneHit(Vec2 p) {
+  // Same centreline as the painted handle, with its nominal 0.25-wide stroke.
+  if (p.y <= -0.25f) {
+    const float r = (p - Vec2(0.25f, -0.25f)).length();
+    return r >= 0.125f && r <= 0.375f;
+  }
+  return (p - Vec2(0.f, clampf(p.y, -0.25f, 0.5f))).length() <= 0.125f ||
+         (p - Vec2(0.5f, clampf(p.y, -0.25f, -0.12f))).length() <= 0.125f;
+}
+bool DecorStarHit(Vec2 p) {
+  // Intersect the ray with the ten edges of the rendered five-point star.
+  bool inside = false;
+  Vec2 before;
+  for (int i = 0; i <= 10; ++i) {
+    const float angle = -kPi * 0.5f + static_cast<float>(i % 10) * (kPi * 0.2f);
+    const float radius = (i & 1) ? 0.42f : 1.f;
+    const Vec2 next(std::cos(angle) * radius, std::sin(angle) * radius);
+    if (i != 0 && ((before.y > p.y) != (next.y > p.y)) &&
+        p.x < before.x + (next.x - before.x) * (p.y - before.y) / (next.y - before.y)) inside = !inside;
+    before = next;
+  }
+  return inside;
+}
+}  // namespace
+
+bool FreeDecorHit(const FreeDecor& item, Vec2 center, float size, Vec2 point) {
+  if (size < 6.f) return false;
+  const Vec2 p = (point - center) * (1.f / size);
+  switch (item.kind) {
+    case FreeKind::Bauble:
+      return EllipseHit(p, {}, 0.40f, 0.40f) || RoundedDecorHit(p, -0.09f, -0.62f, 0.09f, -0.47f, 0.03f) ||
+             EllipseHit(p, {0.f, -0.62f}, 0.075f, 0.075f);
+    case FreeKind::CandyCane:
+      return CandyCaneHit({p.x / 0.9f + 0.32f, (p.y + 0.5f) / 0.9f});
+    case FreeKind::Star: return DecorStarHit(p * (1.f / 0.45f));
+    case FreeKind::Hat:
+      if (item.variant == 2) {
+        const Vec2 cap(p.x / 0.46f, (p.y - 0.06f) / 0.40f);
+        return (cap.y <= 0.f && EllipseHit(cap, {}, 1.f, 1.f)) ||
+               RoundedDecorHit(cap, -0.48f, -0.02f, 0.48f, 0.16f, 0.06f) ||
+               EllipseHit(cap, {0.f, -0.38f}, 0.11f, 0.11f);
+      }
+      if (item.variant == 3)
+        return RoundedDecorHit(p, -0.32f, -0.26f, 0.32f, 0.30f, 0.08f) ||
+               EllipseHit(p, {0.f, -0.23f}, 0.30f, 0.09f);
+      return RoundedDecorHit(p, -0.31f, -0.40f, 0.31f, 0.30f, 0.05f) ||
+             EllipseHit(p, {0.f, -0.40f}, 0.31f, 0.055f) || EllipseHit(p, {0.f, 0.30f}, 0.54f, 0.10f);
+    case FreeKind::Scarf: {
+      if (RoundedDecorHit(p, -0.30f, -0.46f, 0.30f, 0.10f, 0.12f)) return true;
+      for (int i = 0; i < 5; ++i) {
+        const Vec2 start(-0.27f + 0.135f * i, 0.10f), delta(-0.02f, 0.10f);
+        const Vec2 from = p - start;
+        const float k = clampf((from.x * delta.x + from.y * delta.y) / 0.0104f, 0.f, 1.f);
+        if ((from - delta * k).length() <= 0.025f) return true;
+      }
+      return false;
+    }
+    case FreeKind::Gift:
+      return RoundedDecorHit(p, -0.36f, -0.17f, 0.36f, 0.39f, 0.04f) ||
+             RoundedDecorHit(p, -0.40f, -0.25f, 0.40f, -0.13f, 0.04f) ||
+             EllipseHit(p, {-0.12f, -0.29f}, 0.14f, 0.075f) || EllipseHit(p, {0.12f, -0.29f}, 0.14f, 0.075f);
+    case FreeKind::Wreath: {
+      const float r = p.length();
+      return (r >= 0.23f && r <= 0.41f) || EllipseHit(p, {-0.115f, 0.31f}, 0.135f, 0.07f) ||
+             EllipseHit(p, {0.115f, 0.31f}, 0.135f, 0.07f);
+    }
+    case FreeKind::Stocking:
+      return RoundedDecorHit(p, -0.14f, -0.35f, 0.20f, 0.20f, 0.07f) ||
+             RoundedDecorHit(p, -0.20f, -0.41f, 0.26f, -0.24f, 0.055f) ||
+             EllipseHit(p, {-0.08f, 0.20f}, 0.28f, 0.18f);
+    case FreeKind::Bell:
+      return EllipseHit(p, {0.f, -0.06f}, 0.30f, 0.29f) || EllipseHit(p, {0.f, 0.19f}, 0.36f, 0.09f) ||
+             EllipseHit(p, {0.f, 0.27f}, 0.08f, 0.08f) || EllipseHit(p, {0.f, -0.36f}, 0.088f, 0.065f);
+  }
+  return false;
+}
+
+RectI FreeDecorBounds(const FreeDecor& item, Vec2 c, float size) {
+  SnowmanBox b{};
+  switch (item.kind) {
+    case FreeKind::Bauble: b = {-0.40f, -0.695f, 0.40f, 0.40f}; break;
+    case FreeKind::CandyCane: b = {-0.401f, -1.063f, 0.275f, 0.063f}; break;
+    case FreeKind::Star: b = {-0.45f, -0.45f, 0.45f, 0.37f}; break;
+    case FreeKind::Hat:
+      b = item.variant == 2 ? SnowmanBox{-0.46f, -0.34f, 0.46f, 0.124f}
+          : item.variant == 3 ? SnowmanBox{-0.32f, -0.32f, 0.32f, 0.30f}
+                              : SnowmanBox{-0.54f, -0.455f, 0.54f, 0.40f};
+      break;
+    case FreeKind::Scarf: b = {-0.32f, -0.46f, 0.32f, 0.225f}; break;
+    case FreeKind::Gift: b = {-0.40f, -0.365f, 0.40f, 0.39f}; break;
+    case FreeKind::Wreath: b = {-0.41f, -0.41f, 0.41f, 0.41f}; break;
+    case FreeKind::Stocking: b = {-0.36f, -0.41f, 0.26f, 0.38f}; break;
+    case FreeKind::Bell: b = {-0.36f, -0.425f, 0.36f, 0.35f}; break;
+  }
+  return {static_cast<int>(std::floor(c.x + b.left * size)), static_cast<int>(std::floor(c.y + b.top * size)),
+          static_cast<int>(std::ceil(c.x + b.right * size)), static_cast<int>(std::ceil(c.y + b.bottom * size))};
+}
+
+Vec2 TreeGarlandPoint(int row, float along) {
+  constexpr float heights[] = {0.25f, 0.47f, 0.71f};
+  constexpr float sag[] = {0.045f, 0.058f, 0.070f};
+  const float w = 0.9f * (0.49f * 0.72f / 0.78f) * (heights[row] - 0.08f);
+  return {w * (2.f * along - 1.f), heights[row] + sag[row] * 4.f * along * (1.f - along) - 1.f};
+}
+
+int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point) {
+  if (height <= 0.f) return kWholeDecor;
+  const Vec2 p = (point - base) * (1.f / height);
+  if (tree.star && DecorStarHit((p - Vec2(0.f, -0.94f)) * (1.f / (0.052f * tree.starScale))))
+    return kTreeStar;
+  for (size_t i = tree.ornaments.size(); i-- > 0;) {
+    const auto& o = tree.ornaments[i];
+    const Vec2 d = (p - Vec2((o.u - 0.5f) * 0.72f, o.v - 1.f)) * (1.f / o.scale);
+    const float flip = (i & 1) ? -1.f : 1.f;
+    if (o.kind == OrnamentKind::CandyCane ? CandyCaneHit({d.x * flip / 0.09f + 0.25f, d.y / 0.09f})
+                                        : EllipseHit(d, {}, 0.035f, 0.035f))
+      return static_cast<int>(i);
+  }
+  if (tree.lights) {
+    const Vec2 pivot(0.f, kTreeGarlandPivotY);
+    const Vec2 g = pivot + (p - pivot) * (1.f / tree.lightsScale);
+    for (int row = 0; row < 3; ++row) {
+      const float w = TreeGarlandPoint(row, 1.f).x;
+      if (std::fabs(g.x) <= w &&
+          std::fabs(g.y - TreeGarlandPoint(row, 0.5f + g.x / (2.f * w)).y) <= 0.55f / (height * tree.lightsScale))
+        return kTreeLights;
+      for (int i = 0; i < kTreeGarlandBulbs[row]; ++i) {
+        const Vec2 lamp = TreeGarlandPoint(row, (static_cast<float>(i) + 0.5f) / kTreeGarlandBulbs[row]);
+        if (EllipseHit(g, lamp + Vec2(0.f, 0.0155f), 0.0125f, 0.0125f)) return kTreeLights;
+      }
+    }
+  }
+  return kWholeDecor;
+}
+
+RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, float height) {
+  Vec2 point;
+  float r;
+  if (attachment == kTreeLights && tree.lights) {
+    const Vec2 pivot = base + Vec2(0.f, kTreeGarlandPivotY * height);
+    const float scale = height * tree.lightsScale;
+    return {static_cast<int>(std::floor(pivot.x - 0.21f * scale)),
+            static_cast<int>(std::floor(pivot.y - 0.23f * scale)),
+            static_cast<int>(std::ceil(pivot.x + 0.21f * scale)),
+            static_cast<int>(std::ceil(pivot.y + 0.33f * scale))};
+  }
+  if (attachment == kTreeStar && tree.star) {
+    point = {0.f, -0.94f};
+    r = 0.062f * tree.starScale;
+  } else if (attachment >= 0 && static_cast<size_t>(attachment) < tree.ornaments.size()) {
+    const auto& o = tree.ornaments[static_cast<size_t>(attachment)];
+    point = {(o.u - 0.5f) * 0.72f, o.v - 1.f};
+    r = 0.058f * o.scale;
+  } else {
+    return {};
+  }
+  point = base + point * height;
+  r *= height;
+  return {static_cast<int>(std::floor(point.x - r)), static_cast<int>(std::floor(point.y - r)),
+          static_cast<int>(std::ceil(point.x + r)), static_cast<int>(std::ceil(point.y + r))};
+}
+
+DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi) {
+  DecorSelectionLayout result{};
+  if (object.empty() || work.empty()) return result;
+  const int gap = std::max(2, static_cast<int>(4.f * dpi));
+  const int button = std::min(std::max(16, static_cast<int>(26.f * dpi)), (work.width() - 3 * gap) / 4);
+  if (button < 8 || work.height() < button) return result;
+  result.frame = object.intersect(work);
+  const int width = 4 * button + 3 * gap;
+  const int left = std::clamp((object.left + object.right - width) / 2, work.left, work.right - width);
+  const int top = std::clamp(object.bottom + gap + button <= work.bottom ? object.bottom + gap
+                                                                          : object.top - gap - button,
+                             work.top, work.bottom - button);
+  for (int i = 0; i < 4; ++i) {
+    const int x = left + i * (button + gap);
+    result.buttons[static_cast<size_t>(i)] = {x, top, x + button, top + button};
+  }
+  return result;
 }
 
 ColorPickerLayout LayoutColorPicker(int anchorX, int anchorY, const RectI& work, float dpiScale) {

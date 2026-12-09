@@ -336,6 +336,41 @@ TEST(pause_shell_states_name_their_rule) {
   CHECK(d[0].pause && d[0].window == 0 && std::string(d[0].rule) == "shell: exclusive fullscreen (D3D)");
 }
 
+TEST(pause_capture_resumes_when_the_host_becomes_invisible_cloaked_or_inactive) {
+  FsWindow capture = Fw(kM1);
+  capture.screenCapture = IsScreenCaptureWindow("screenclippinghost.exe", false);
+  capture.foreground = true;
+  FsWindow editor = Fw(RectI(160, 80, 1100, 820));
+  CHECK(Decide1({capture, editor}).pause);
+  capture.visible = false;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.visible = true;
+  capture.cloaked = true;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.cloaked = false;
+  capture.minimized = true;
+  CHECK(!Decide1({capture, editor}).pause);
+  capture.minimized = false;
+  capture.foreground = false;
+  editor.foreground = true;
+  CHECK(!Decide1({editor, capture}).pause);
+  capture.foreground = true;
+  capture.frame = RectI(0, 0, 0, 1080);
+  CHECK(!Decide1({capture, editor}).pause);
+  CHECK(IsScreenCaptureWindow("snippingtool.exe", false));
+  CHECK(!IsScreenCaptureWindow("snippingtool.exe", true));
+}
+
+TEST(pause_capture_dismissal_does_not_override_a_real_maximized_window) {
+  FsWindow capture = Fw(kM1);
+  capture.screenCapture = true;
+  capture.cloaked = true;
+  FsWindow maximized = Fw(kW1);
+  maximized.zoomed = maximized.captioned = maximized.foreground = true;
+  const auto d = Decide1({capture, maximized});
+  CHECK(d.pause && d.reason == PauseReason::Maximized && d.window == 1);
+}
+
 TEST(fullscreen_debounce) {
   FullscreenDebouncer d(0.3);
   std::vector<std::string> fs = {"M1"}, none;

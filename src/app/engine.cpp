@@ -1354,17 +1354,18 @@ void Engine::Impl::UpdateDecor(double now) {
     const MonitorInfo* m = monitorFor(fd.monitor);
     if (!m) continue;
     const float size = FreeDecorBaseSize(fd.kind) * fd.scale * m->scale;
-    const float halfW = 0.5f * size * FreeDecorAspect(fd.kind);
-    const float halfH = 0.5f * size;
     const float cx = static_cast<float>(m->work.left) + fd.nx * m->work.width();
     const float cy = static_cast<float>(m->work.top) + fd.ny * m->work.height();
     DecorLayoutItem it;
     it.id = fd.id;
     it.cls = 2;
-    it.left = cx - halfW;
-    it.top = cy - halfH;
-    it.right = cx + halfW;
-    it.bottom = cy + halfH;
+    it.freeKind = fd.kind;
+    it.freeVariant = fd.variant;
+    const auto box = FreeDecorBounds(fd, {cx, cy}, size);
+    it.left = static_cast<float>(box.left);
+    it.top = static_cast<float>(box.top);
+    it.right = static_cast<float>(box.right);
+    it.bottom = static_cast<float>(box.bottom);
     it.baseX = cx;
     it.baseY = cy;
     it.height = size;
@@ -1402,6 +1403,7 @@ void Engine::Impl::UpdateDecor(double now) {
       DecorLayoutItem it;
       it.id = sm.id;
       it.cls = 1;
+      it.snowman = MakeSnowmanHitShape(sm, dr.base, h, c.reducedMotion ? 0.f : dr.wobble, dr.build, dr.dress);
       it.left = b.left;
       it.top = b.top;
       it.right = b.right;
@@ -1428,6 +1430,7 @@ void Engine::Impl::UpdateDecor(double now) {
       DecorLayoutItem it;
       it.id = sm.id;
       it.cls = 1;
+      it.snowman = MakeSnowmanHitShape(sm, dr.base, h, c.reducedMotion ? 0.f : dr.wobble, dr.build, dr.dress);
       it.left = b.left;
       it.top = b.top;
       it.right = b.right;
@@ -1558,6 +1561,8 @@ void Engine::Impl::UpdateDecor(double now) {
     SnowmanBox b = SnowmanBounds(dr.base, h);
     DecorLayoutItem it;
     it.id = sm.id;
+    it.cls = 1;
+    it.snowman = MakeSnowmanHitShape(sm, dr.base, h, c.reducedMotion ? 0.f : dr.wobble, dr.build, dr.dress);
     it.left = b.left;
     it.top = b.top;
     it.right = b.right;
@@ -1962,7 +1967,8 @@ void Engine::Impl::EnsureLabels() {
   labelsLang = c.lang;
   toolLabels.clear();
   const Str ids[] = {Str::ToolTree,  Str::ToolBauble,  Str::ToolLights, Str::ToolCandyCane, Str::ToolStar,
-                     Str::ToolSnowman, Str::ToolHat, Str::ToolScarf,  Str::ToolErase,      Str::ToolDone};
+                     Str::ToolSnowman, Str::ToolHat, Str::ToolScarf, Str::ToolErase, Str::ToolDone,
+                     Str::ToolGift, Str::ToolWreath, Str::ToolStocking, Str::ToolBell};
   for (Str s : ids) toolLabels.push_back(Widen(Tr(s, c.lang)));
   hintText = Widen(Tr(Str::TipDecorateHint, c.lang));
 }
@@ -1979,6 +1985,53 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   f.night = c.night;
   f.dpiScale = ov.scale;
   IDWriteTextFormat* lf = Format(fmtLabel, L"Segoe UI", 11.f, ov.scale, true);
+  if (c.selection.id) {
+    for (const auto& item : layoutLocal) {
+      if (item.id != c.selection.id || !item.visible ||
+          !ov.rect.containsF(item.baseX, item.baseY - 1.f)) continue;
+      RectI bounds = DecorItemBounds(item);
+      if (c.selection.attachment != kWholeDecor) {
+        for (const auto& tree : d.trees)
+          if (tree.id == item.id)
+            bounds = TreeAttachmentBounds(tree, c.selection.attachment, {item.baseX, item.baseY}, item.height);
+      }
+      const auto sel = LayoutDecorSelection(bounds, ov.work, ov.scale);
+      const auto rect = [](const RectI& r) {
+        return D2D1::RectF(static_cast<float>(r.left), static_cast<float>(r.top),
+                          static_cast<float>(r.right), static_cast<float>(r.bottom));
+      };
+      const float stroke = std::max(1.f, ov.scale);
+      auto* edge = brush(D2D1::ColorF(0x8CD9FF, 0.9f));
+      if (!sel.frame.empty()) dc->DrawRectangle(rect(sel.frame), edge, stroke);
+      for (size_t index = 0; index < sel.buttons.size(); ++index) {
+        const auto& hit = sel.buttons[index];
+        if (hit.empty()) continue;
+        const auto b = rect(hit);
+        const auto rr = D2D1::RoundedRect(b, 5.f * ov.scale, 5.f * ov.scale);
+        dc->FillRoundedRectangle(rr, brush(D2D1::ColorF(0x162035, 0.96f)));
+        dc->DrawRoundedRectangle(rr, edge, stroke);
+        const float x = (b.left + b.right) * 0.5f, y = (b.top + b.bottom) * 0.5f;
+        const float arm = std::min(b.right - b.left, b.bottom - b.top) * 0.23f;
+        auto line = [&](float dx1, float dy1, float dx2, float dy2, ID2D1Brush* ink) {
+          dc->DrawLine(D2D1::Point2F(x + dx1, y + dy1), D2D1::Point2F(x + dx2, y + dy2), ink, 2.f * stroke);
+        };
+        if (index < 2) {
+          line(-arm, 0.f, arm, 0.f, edge);
+          if (index == 1) line(0.f, -arm, 0.f, arm, edge);
+        } else if (index == 2) {
+          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x - 0.35f * arm, y), arm, arm),
+                          brush(D2D1::ColorF(0xE85C9E)));
+          dc->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x + 0.35f * arm, y), 0.8f * arm, 0.8f * arm),
+                          brush(D2D1::ColorF(0xF8D56D)));
+        } else {
+          auto* ink = brush(D2D1::ColorF(0xFF9DAB));
+          line(-arm, -arm, arm, arm, ink);
+          line(-arm, arm, arm, -arm, ink);
+        }
+      }
+      break;
+    }
+  }
   decorR.DrawPalette(f, pal, c.activeTool, labels, lf);
   if (c.pickerOpen && ov.work.contains(c.pickerX, c.pickerY)) {
     ColorPickerLayout cp = LayoutColorPicker(c.pickerX, c.pickerY, ov.work, ov.scale);
@@ -2572,7 +2625,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         auto g = treeGrow.find(t.id);
         td.grow = g == treeGrow.end() || g->second < 0 ? 1.f : clampf(static_cast<float>((now - g->second) / 1.5), 0.f, 1.f);
         gfx::DecorFrame tf = f;
-        if (sprites.tree) {
+        if (sprites.tree && td.foliageColor < 0) {
           float k = easeOutCubic(td.grow);
           DrawSprite(sprites.tree.Get(), it.baseX, it.baseY, it.height * k, false, 0.f, 1.f);
           tf.treeBodyFromSprite = true;

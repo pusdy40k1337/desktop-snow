@@ -2,6 +2,7 @@
 // Windows side collects the windows, this decides. Unit-tested.
 #pragma once
 #include <string>
+#include <string_view>
 #include <vector>
 #include "geom.h"
 
@@ -17,7 +18,15 @@ struct FsWindow {
   bool captioned = false;   // has a title bar (WS_CAPTION)
   bool floating = false;    // tool window or owned popup (player controls, palettes)
   bool foreground = false;
+  bool visible = true;
+  bool minimized = false;
+  bool cloaked = false;
+  // Capture hosts can leave a full-monitor ghost behind after losing focus.
+  bool screenCapture = false;
 };
+
+bool CanAffectFullscreenPause(const FsWindow& window);
+bool IsScreenCaptureWindow(std::string_view process, bool captioned);
 
 struct FsMonitor {
   RectI rect;  // full monitor
@@ -48,9 +57,9 @@ struct PauseDecision {
 };
 
 // `windows`: candidate top-level windows in z-order, topmost first. The caller
-// has already dropped hidden, minimised and cloaked windows, the desktop, the
-// taskbars, shell popups (Alt+Tab, Start), click-through overlays and our own
-// overlay windows. Returns one decision per monitor.
+// has already dropped the desktop, taskbars, shell popups (Alt+Tab, Start),
+// click-through overlays and our own windows. Hidden, minimised, cloaked and
+// inactive capture windows never influence the result. One decision per monitor.
 //
 // Per monitor the whole z-order is inspected, not just the top window:
 //  - any window that covers the monitor -> Fullscreen (a maximised window with

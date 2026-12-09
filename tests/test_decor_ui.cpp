@@ -6,7 +6,7 @@ using namespace snow;
 
 namespace {
 const RectI kWork(0, 0, 1920, 1050);
-const RectI kBar(593, 16, 1327, 96);  // default toolbar at 100 %
+const RectI kBar(449, 16, 1471, 96);  // default toolbar at 100 %
 }  // namespace
 
 TEST(palette_default_position_is_centred_at_the_top) {
@@ -196,4 +196,60 @@ TEST(snowman_hit_follows_a_leaning_two_ball_snowman_and_hides_the_unpainted_hat)
   CHECK(!MakeSnowmanHitShape(sm, base, h, angle, 1.f, 0.4f).contains(hat));
   sm.hat = 0;
   CHECK(!MakeSnowmanHitShape(sm, base, h, angle, 1.f, 99.f).contains(hat));
+}
+
+TEST(placed_decor_resize_clamps_and_keeps_selection_geometry_proportional) {
+  DecorState state;
+  FreeDecor gift;
+  gift.id = 52;
+  gift.kind = FreeKind::Gift;
+  state.free.push_back(gift);
+  TreeDecor tree;
+  tree.id = 53;
+  tree.star = true;
+  tree.lights = true;
+  tree.ornaments.emplace_back();
+  state.trees.push_back(tree);
+  const Vec2 center(300.f, 200.f);
+  const float nominal = FreeDecorBaseSize(gift.kind);
+  const auto hit = [&](Vec2 p) { return FreeDecorHit(state.free.front(), center, nominal * state.free.front().scale, p); };
+  CHECK(hit(center));
+  CHECK(!hit(center + Vec2(nominal * 0.47f, nominal * 0.10f)));
+  CHECK(ResizePlacedDecor(state, {52}, 10.f));
+  CHECK_NEAR(state.free.front().scale, 2.f, 1e-6f);
+  CHECK(hit(center + Vec2(nominal * 0.47f, nominal * 0.10f)));
+  CHECK(!hit(center + Vec2(nominal * 0.82f, nominal * 0.10f)));
+  CHECK(!hit(center + Vec2(nominal * 0.65f, -nominal * 0.66f)));  // corner is transparent
+  CHECK(ResizePlacedDecor(state, {52}, 200.f));
+  CHECK_NEAR(state.free.front().scale, 2.5f, 1e-6f);
+  CHECK(!ResizePlacedDecor(state, {52}, 1.f));
+  CHECK(ResizePlacedDecor(state, {52}, -200.f));
+  CHECK_NEAR(state.free.front().scale, 0.5f, 1e-6f);
+  CHECK(ResizePlacedDecor(state, {53, 0}, 1.f));
+  CHECK_NEAR(state.trees.front().ornaments.front().scale, 1.1f, 1e-6f);
+  CHECK(ResizePlacedDecor(state, {53, kTreeStar}, 3.f));
+  CHECK_NEAR(state.trees.front().starScale, 1.3f, 1e-6f);
+  CHECK_NEAR(state.trees.front().scale, 1.f, 1e-6f);
+  CHECK(ResizePlacedDecor(state, {53, kTreeLights}, 5.f));
+  CHECK_NEAR(state.trees.front().lightsScale, 1.5f, 1e-6f);
+  const Vec2 pivot(0.f, kTreeGarlandPivotY);
+  const Vec2 originalLamp = TreeGarlandPoint(0, 0.5f) + Vec2(0.f, 0.0155f);
+  const Vec2 resizedLamp = pivot + (originalLamp - pivot) * 1.5f;
+  CHECK(HitTreeAttachment(state.trees.front(), center, 200.f, center + resizedLamp * 200.f) == kTreeLights);
+  CHECK(HitTreeAttachment(state.trees.front(), center, 200.f,
+                          center + (resizedLamp + Vec2(0.f, 0.04f)) * 200.f) == kWholeDecor);
+  CHECK(ErasePlacedDecor(state, {53, 0}));
+  CHECK(state.trees.front().ornaments.empty());
+  CHECK(state.trees.front().star);
+}
+
+TEST(decor_selection_buttons_remain_inside_the_monitor_near_its_edges) {
+  const RectI work(-1024, 0, 0, 768);
+  const auto ui = LayoutDecorSelection({-80, 690, 0, 766}, work, 1.25f);
+  for (const auto& button : ui.buttons) {
+    CHECK(!button.empty());
+    CHECK(work.contains(button.left, button.top));
+    CHECK(work.contains(button.right - 1, button.bottom - 1));
+    CHECK(button.bottom <= ui.frame.top);
+  }
 }

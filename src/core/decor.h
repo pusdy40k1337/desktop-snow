@@ -13,7 +13,7 @@ enum class OrnamentKind : int { Bauble = 0, CandyCane = 1 };
 // Free-standing decorations: placed anywhere on the desktop (not attached to a
 // tree or a window edge). Hat/Scarf pieces can additionally be worn by a
 // snowman when dropped onto it.
-enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf };
+enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf, Gift, Wreath, Stocking, Bell };
 
 struct FreeDecor {
   uint32_t id = 0;
@@ -29,6 +29,8 @@ struct Ornament {
   OrnamentKind kind = OrnamentKind::Bauble;
   float u = 0.5f, v = 0.5f;  // position inside the tree box, 0..1 (v=0 top, v=1 bottom)
   int color = 0;             // index into the theme ornament palette
+  int paletteColor = -1;     // direct decor swatch; -1 keeps the legacy theme colour
+  float scale = 1.f;
 };
 
 struct TreeDecor {
@@ -38,7 +40,10 @@ struct TreeDecor {
   float scale = 1.0f;
   float grow = 1.0f;         // 0..1 growth animation progress (runtime, persisted as 1)
   bool star = false;
+  float starScale = 1.f;
   bool lights = false;
+  float lightsScale = 1.f;
+  int foliageColor = -1, lightsColor = -1, starColor = -1;  // -1 uses the original theme
   std::vector<Ornament> ornaments;
 };
 
@@ -242,11 +247,34 @@ constexpr int kMaxOrnamentsPerTree = 40;
 
 // Shared colour palette for free decorations, scarves and hats.
 constexpr int kDecorColorCount = 10;
+enum class DecorColorPart { None, SnowmanHat, SnowmanScarf, Free, Foliage, Lights, Star, Ornament };
+int* DecorColorSlot(DecorState& decor, DecorColorPart part, uint32_t id, int ornament = -1);
+bool SetPlacedDecorColor(DecorState& decor, DecorColorPart part, uint32_t id, int color, int ornament = -1);
 uint32_t DecorColorRgb(int index);  // wraps around
 
-// Nominal size (height in px at scale 1 / 96 DPI) and width-to-height ratio.
+// Nominal size in px at scale 1 / 96 DPI.
 float FreeDecorBaseSize(FreeKind kind);
-float FreeDecorAspect(FreeKind kind);
+bool FreeDecorHit(const FreeDecor& item, Vec2 center, float size, Vec2 point);
+RectI FreeDecorBounds(const FreeDecor& item, Vec2 center, float size);
+inline constexpr float kDecorMinScale = 0.5f, kDecorMaxScale = 2.5f;
+inline constexpr int kWholeDecor = -1, kTreeStar = -2, kTreeLights = -3;
+struct DecorSelection {
+  uint32_t id = 0;
+  int attachment = kWholeDecor;  // index of a tree ornament, or one of the named sentinels
+};
+float ClampDecorScale(float scale);
+bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps);
+bool ErasePlacedDecor(DecorState& state, DecorSelection selection);
+inline constexpr std::array<int, 3> kTreeGarlandBulbs{5, 7, 9};
+inline constexpr float kTreeGarlandPivotY = -0.52f;
+Vec2 TreeGarlandPoint(int row, float along);
+int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point);
+RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, float height);
+struct DecorSelectionLayout {
+  RectI frame;
+  std::array<RectI, 4> buttons;  // minus, plus, colour, delete
+};
+DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi);
 
 // Tree geometry: base = bottom centre of the trunk; height in px.
 struct TreeBox {
@@ -294,7 +322,7 @@ constexpr int kAnchorMinScore = 40;
 std::string NormalizeTitle(const std::string& title);
 
 // Decorate-mode palette (drawn by the overlay, hit-tested by the input catcher).
-enum class Tool : int { Tree = 0, Bauble, Lights, CandyCane, Star, Snowman, Hat, Scarf, Erase, Done, Count };
+enum class Tool : int { Tree = 0, Bauble, Lights, CandyCane, Star, Snowman, Hat, Scarf, Erase, Done, Gift, Wreath, Stocking, Bell, Count };
 struct PaletteButton { Tool tool; RectI rect; };
 struct PaletteLayout { RectI bar; std::vector<PaletteButton> buttons; };
 // left/top: absolute position of the bar; -1 (or anything off-screen) keeps the

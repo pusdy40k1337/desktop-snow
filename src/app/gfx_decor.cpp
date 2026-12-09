@@ -36,16 +36,6 @@ constexpr int kTierScallops[3] = {3, 4, 5};
 constexpr float kTierDepth[3] = {0.020f, 0.024f, 0.028f};
 constexpr int kHemSeg = 10;
 constexpr uint32_t kTierGreen[3] = {0x45B368, 0x38A35A, 0x2C8F4B};
-constexpr float kGarlandV[3] = {0.25f, 0.47f, 0.71f};
-constexpr float kGarlandSag[3] = {0.045f, 0.058f, 0.070f};
-constexpr int kGarlandBulbs[3] = {5, 7, 9};
-
-void GarlandPoint(int g, float t, float& x, float& y) {
-  const float w = 0.9f * HalfWidth(kGarlandV[g]);
-  x = w * (2.f * t - 1.f);
-  y = kGarlandV[g] + kGarlandSag[g] * 4.f * t * (1.f - t) - 1.f;
-}
-
 constexpr float kTrainDesignLen = 316.f;
 
 // Santa hat (face radius = 1): the cone is shifted up so its base hides under the fur trim.
@@ -168,8 +158,7 @@ void DecorRenderer::ensureGeometry() {
     PathBuilder gb(factory_);
     constexpr int kN = 24;
     for (int i = 0; i <= kN; ++i) {
-      float x, y;
-      GarlandPoint(g, static_cast<float>(i) / static_cast<float>(kN), x, y);
+      const auto [x, y] = TreeGarlandPoint(g, static_cast<float>(i) / static_cast<float>(kN));
       if (i == 0) {
         gb.begin(x, y, false);
       } else {
@@ -398,23 +387,27 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     }
     const float topV = (j == 0) ? 0.14f : kTierBottom[j - 1];
     const float midY = 0.5f * (topV + kTierBottom[j]) - 1.f;
-    shadedGeometry(geo, GradKind::Shade, Hex(kTierGreen[j]), -0.04f, midY, 0.42f, 0.26f, -0.07f, -0.05f);
-    p.stroke(geo, Hex(0x14502B, 0.8f), 1.1f * px);
+    const auto tint = tree.foliageColor >= 0 ? Darken(Hex(DecorColorRgb(tree.foliageColor)), 0.86f - 0.12f * j) :
+                                               Hex(kTierGreen[j]);
+    shadedGeometry(geo, GradKind::Shade, tint, -0.04f, midY, 0.42f, 0.26f, -0.07f, -0.05f);
+    p.stroke(geo, tree.foliageColor >= 0 ? Darken(tint, 0.58f) : Hex(0x14502B, 0.8f), 1.1f * px);
     p.fill(treeFrost_[j].Get(), Hex(0xF4F8FF, 0.96f));
   }
   }  // tree body (skipped when a PNG sprite replaces it)
 
   if (tree.lights) {
+    TransformScope garlandScale(dc_);
+    garlandScale.set(ScaleAbout(tree.lightsScale, 0.f, kTreeGarlandPivotY));
     const D2D1_COLOR_F wire = Hex(0x14381F, 0.85f);
     for (int g = 0; g < 3; ++g) p.stroke(garland_[g].Get(), wire, 1.1f * px);
     const int nl = static_cast<int>(th.lights.size());
     for (int g = 0; g < 3; ++g) {
-      for (int i = 0; i < kGarlandBulbs[g]; ++i) {
-        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kGarlandBulbs[g]);
-        float x, y;
-        GarlandPoint(g, t, x, y);
+      for (int i = 0; i < kTreeGarlandBulbs[g]; ++i) {
+        const float t = (static_cast<float>(i) + 0.5f) / static_cast<float>(kTreeGarlandBulbs[g]);
+        const auto [x, y] = TreeGarlandPoint(g, t);
         const int k = g * 3 + i;
-        const D2D1_COLOR_F c = ToD2D(th.lights[static_cast<size_t>(ModIdx(k, nl))]);
+        const D2D1_COLOR_F c = tree.lightsColor >= 0 ? Hex(DecorColorRgb(tree.lightsColor)) :
+                                  ToD2D(th.lights[static_cast<size_t>(ModIdx(k, nl))]);
         const float rate = 0.35f + 0.11f * static_cast<float>(k % 4);
         const float br = Twinkle(f.time, 0.61f * static_cast<float>(k), rate, f.reducedMotion);
         const float rb = 0.0125f;
@@ -432,23 +425,23 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   for (const Ornament& o : tree.ornaments) {
     const float x = (o.u - 0.5f) * wu;
     const float y = o.v - 1.f;
-    const D2D1_COLOR_F c = ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
+    const D2D1_COLOR_F c = o.paletteColor >= 0 ? Hex(DecorColorRgb(o.paletteColor)) :
+                                ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
     if (o.kind == OrnamentKind::CandyCane) {
-      const float ch = 0.09f;
+      const float ch = 0.09f * o.scale;
       const float flip = (index & 1) ? -1.f : 1.f;
       TransformScope cs(dc_);
       cs.set(MakeM(ch * flip, 0.f, 0.f, ch, x - 0.25f * ch * flip, y));
       const float w = 0.25f;
       const float ol = px / ch;
-      D2D1_COLOR_F stripe = c;
-      if (std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}) < 0.15f) stripe = Hex(0xD8283A);
+      const auto stripe = std::min({c.r, c.g, c.b}) > 0.85f ? Darken(c, 0.65f) : c;
       p.stroke(candy_.Get(), Hex(0x5A1A22, 0.75f), w + 2.f * ol);
       p.stroke(candy_.Get(), Hex(0xFFFFFF), w);
       if (candyDash_ && candy_) {
         if (auto* sb = brush_(stripe)) dc_->DrawGeometry(candy_.Get(), sb, w, candyDash_.Get());
       }
     } else {
-      const float r = 0.035f;
+      const float r = 0.035f * o.scale;
       p.rounded(x - 0.26f * r, y - 1.28f * r, x + 0.26f * r, y - 0.82f * r, 0.12f * r, Hex(0xE6B93C));
       p.ring(x, y - 1.62f * r, 0.26f * r, Hex(0xE6B93C), 0.7f * px);
       shadedEllipse(GradKind::Shade, c, x, y, r, r, -0.34f * r, -0.4f * r);
@@ -459,10 +452,10 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   }
 
   if (tree.star) {
-    const D2D1_COLOR_F sc = ToD2D(th.star);
+    const D2D1_COLOR_F sc = tree.starColor >= 0 ? Hex(DecorColorRgb(tree.starColor)) : ToD2D(th.star);
     const float pulse = Twinkle(f.time, 0.2f, 0.4f, f.reducedMotion, 0.6f);
-    const float R = 0.052f, cx = 0.f, cy = 0.06f - 1.f;
-    glow(sc, cx, cy, 0.17f, 0.17f, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
+    const float R = 0.052f * tree.starScale, cx = 0.f, cy = 0.06f - 1.f;
+    glow(sc, cx, cy, 0.17f * tree.starScale, 0.17f * tree.starScale, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
     TransformScope ss(dc_);
     ss.set(MakeM(R, 0.f, 0.f, R, cx, cy));
     shadedGeometry(star_.Get(), GradKind::Shade, sc, 0.f, 0.f, 1.15f, 1.15f, -0.2f, -0.25f);
@@ -1515,6 +1508,14 @@ void DecorRenderer::DrawPalette(const DecorFrame& f, const PaletteLayout& layout
 
 void DecorRenderer::drawIcon(Tool tool, float cx, float cy, float size, const DecorFrame& f) {
   if (size < 2.f) return;
+  if (tool == Tool::Gift || tool == Tool::Wreath || tool == Tool::Stocking || tool == Tool::Bell) {
+    FreeDecor icon;
+    icon.kind = tool == Tool::Gift ? FreeKind::Gift : tool == Tool::Wreath ? FreeKind::Wreath :
+                tool == Tool::Stocking ? FreeKind::Stocking : FreeKind::Bell;
+    icon.color = tool == Tool::Bell ? 2 : 0;
+    DrawFreeDecor(f, icon, Pt(cx, cy), size, false);
+    return;
+  }
   const Theme& th = ThemeOf(f);
   TransformScope ts(dc_);
   ts.set(MakeM(size, 0.f, 0.f, size, cx, cy));  // icon box: -0.5 .. 0.5
@@ -1679,8 +1680,7 @@ void DecorRenderer::DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_
       cs.set(MakeM(ch, 0.f, 0.f, ch, -0.32f * ch, -0.5f));
       const float w = 0.25f;
       const float ol = px / ch;
-      D2D1_COLOR_F stripe = c;
-      if (std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b}) < 0.15f) stripe = Hex(0xD8283A);
+      const auto stripe = std::min({c.r, c.g, c.b}) > 0.85f ? Darken(c, 0.65f) : c;
       p.stroke(candy_.Get(), Hex(0x5A1A22, 0.75f), w + 2.f * ol);
       p.stroke(candy_.Get(), Hex(0xFFFFFF), w);
       if (candyDash_ && candy_) {
@@ -1737,6 +1737,46 @@ void DecorRenderer::DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_
       }
       p.rounded(-0.30f, -0.46f, 0.30f, -0.36f, 0.05f, Lighten(c, 0.25f));
       p.roundedStroke(-0.30f, -0.46f, 0.30f, -0.36f, 0.05f, edge, 0.8f * px);
+      break;
+    }
+    case FreeKind::Gift: {
+      const auto ribbon = Lighten(c, 0.66f);
+      p.ellipse(-0.12f, -0.29f, 0.14f, 0.075f, ribbon);
+      p.ellipse(0.12f, -0.29f, 0.14f, 0.075f, ribbon);
+      p.rounded(-0.36f, -0.17f, 0.36f, 0.39f, 0.04f, c);
+      p.roundedStroke(-0.36f, -0.17f, 0.36f, 0.39f, 0.04f, Darken(c, 0.54f), px);
+      p.rect(-0.062f, -0.17f, 0.062f, 0.385f, ribbon);
+      p.rounded(-0.40f, -0.25f, 0.40f, -0.13f, 0.04f, Lighten(c, 0.23f));
+      p.rect(-0.062f, -0.25f, 0.062f, -0.13f, ribbon);
+      break;
+    }
+    case FreeKind::Wreath: {
+      p.ring(0.f, 0.f, 0.32f, Hex(0x246546), 0.18f);
+      for (int i = 0; i < 12; ++i) {
+        const float a = static_cast<float>(i) * (2.f * kPi / 12.f);
+        p.circle(0.32f * std::cos(a), 0.32f * std::sin(a), 0.034f,
+                 i % 3 == 0 ? Lighten(c, 0.22f) : Hex(0x407E52));
+      }
+      p.ellipse(-0.115f, 0.31f, 0.135f, 0.07f, c);
+      p.ellipse(0.115f, 0.31f, 0.135f, 0.07f, c);
+      p.circle(0.f, 0.31f, 0.065f, Lighten(c, 0.25f));
+      break;
+    }
+    case FreeKind::Stocking: {
+      p.ellipse(-0.08f, 0.20f, 0.28f, 0.18f, c);
+      p.rounded(-0.14f, -0.35f, 0.20f, 0.20f, 0.07f, c);
+      p.ellipse(-0.26f, 0.20f, 0.075f, 0.105f, Lighten(c, 0.42f));
+      p.rounded(-0.20f, -0.41f, 0.26f, -0.24f, 0.055f, Hex(0xF4F8FF));
+      p.rounded(-0.17f, -0.32f, 0.23f, -0.27f, 0.024f, Lighten(c, 0.53f));
+      p.circle(0.03f, 0.01f, 0.045f, Lighten(c, 0.62f));
+      break;
+    }
+    case FreeKind::Bell: {
+      p.ring(0.f, -0.36f, 0.065f, Darken(c, 0.80f), 0.045f);
+      p.circle(0.f, 0.27f, 0.08f, Darken(c, 0.63f));
+      shadedEllipse(GradKind::Shade, c, 0.f, -0.06f, 0.30f, 0.29f, -0.10f, -0.11f);
+      p.ellipse(0.f, 0.19f, 0.36f, 0.09f, Darken(c, 0.68f));
+      p.ellipse(0.f, 0.175f, 0.30f, 0.042f, Lighten(c, 0.50f));
       break;
     }
   }
