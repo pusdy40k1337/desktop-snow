@@ -37,8 +37,8 @@ float CornerRadiusFor(HWND hwnd, LONG style, float scale) {
 bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out) const {
   if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return false;
   DWORD pid = 0;
-  GetWindowThreadProcessId(hwnd, &pid);
-  if (pid == g_ownPid) return false;
+  if (!GetWindowThreadProcessId(hwnd, &pid)) return false;
+  if (pid == g_ownPid && hwnd != settingsWindow_.load()) return false;
   if (IsCloaked(hwnd)) return false;  // other virtual desktops, UWP ghost frames, suspended apps
   LONG style = GetWindowLongW(hwnd, GWL_STYLE);
   LONG ex = GetWindowLongW(hwnd, GWL_EXSTYLE);
@@ -106,7 +106,9 @@ bool WindowTracker::Describe(HWND hwnd, TrackedWindow& out) const {
                     r.top > mi.rcWork.top + 1;  // maximised / snapped to the top: no room for snow
   }
   out.process = ProcessName(pid);
-  out.title = WindowTitle(hwnd);
+  // GetWindowText on a same-process HWND synchronously calls the UI thread.
+  // It may be waiting for us during shutdown. Use a stable anchor instead.
+  out.title = pid == g_ownPid ? "Desktop Snow" : WindowTitle(hwnd);
   return true;
 }
 
@@ -151,6 +153,17 @@ void WindowTracker::TakeDestroyed(std::vector<HWND>& out) {
 }
 
 void WindowTracker::RequestRescan() { rescan_ = true; }
+
+void WindowTracker::SetSettingsWindow(HWND hwnd) {
+  settingsWindow_.store(hwnd);
+  RequestRescan();
+}
+
+void CALLBACK WindowTracker::OnSettingsEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild,
+                                            DWORD, DWORD eventTime) {
+  if (g_tracker && hwnd && hwnd == g_tracker->settingsWindow_.load())
+    g_tracker->Handle(event, hwnd, idObject, idChild, eventTime);
+}
 
 void CALLBACK WindowTracker::OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD,
                                      DWORD eventTime) {
@@ -333,11 +346,21 @@ void WindowTracker::ThreadMain() {
       {EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE},  // CREATE, DESTROY, SHOW, HIDE
       {EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED},
   };
+  // The global hooks must skip our process: moving a canvas must not feed
+  // back into its tracker. Listen separately on the window-owning UI thread
+  // and dispatch only the exact, lazily created settings HWND.
+  const DWORD uiThread = notify_ && !measurementMode_ ? GetWindowThreadProcessId(notify_, nullptr) : 0;
   std::vector<HWINEVENTHOOK> hooks;
   for (const auto& r : ranges) {
     HWINEVENTHOOK h = SetWinEventHook(r[0], r[1], nullptr, &WindowTracker::OnEvent, 0, 0, flags);
     if (h) hooks.push_back(h);
     else Log("tracker: SetWinEventHook(0x%lx..0x%lx) failed: %lu", r[0], r[1], GetLastError());
+    if (uiThread && r[0] != EVENT_SYSTEM_DESKTOPSWITCH) {
+      h = SetWinEventHook(r[0], r[1], nullptr, &WindowTracker::OnSettingsEvent, g_ownPid, uiThread,
+                          WINEVENT_OUTOFCONTEXT);
+      if (h) hooks.push_back(h);
+      else Log("tracker: settings hook (0x%lx..0x%lx) failed: %lu", r[0], r[1], GetLastError());
+    }
   }
   Log("tracker: %zu hooks installed", hooks.size());
   FullRebuild();

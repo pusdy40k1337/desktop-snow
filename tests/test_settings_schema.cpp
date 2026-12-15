@@ -27,6 +27,14 @@ bool NonEmpty(const char* s) { return s && std::strlen(s) > 0; }
 
 }  // namespace
 
+TEST(settings_frame_leaves_room_for_window_snow) {
+  CHECK(SettingsFrameHeight(1040, 748, 568, 40) == 748);   // normal desktop unchanged
+  CHECK(SettingsFrameHeight(728, 748, 568, 40) == 648);    // 1366 x 768
+  CHECK(SettingsFrameHeight(1020, 935, 710, 50) == 920);  // 125% scale
+  CHECK(SettingsFrameHeight(590, 748, 568, 40) == 568);    // prefer minimum readable height
+  CHECK(SettingsFrameHeight(500, 748, 568, 40) == 500);    // minimum cannot fit
+}
+
 TEST(ui_strings_every_id_has_text_in_every_language) {
   for (int i = 0; i < static_cast<int>(UiStr::Count); ++i)
     for (Lang l : kLangs) CHECK_MSG(NonEmpty(UiTr(static_cast<UiStr>(i), l)), "UiStr #" + std::to_string(i));

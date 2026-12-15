@@ -56,6 +56,7 @@ struct SettingsHost {
   std::function<void(bool)> setDiagnosticsLogging;
   std::function<void(bool)> hotkeyCapture;  // true while a new shortcut is being typed
   std::function<Lang()> lang;
+  std::function<void(HWND)> trackWindow;  // real settings HWND, nullptr on destruction
 };
 
 class SettingsWindow {

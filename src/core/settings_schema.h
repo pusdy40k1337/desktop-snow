@@ -72,6 +72,10 @@ struct SectionDef {
   const char* key;   // "general", used in snapshot file names
 };
 
+// Initial outer height in pixels: center a normal window with room for snow
+// on short / high-DPI work areas, without violating the minimum layout.
+int SettingsFrameHeight(int workHeight, int desiredHeight, int minHeight, int margin);
+
 const std::vector<SectionDef>& SchemaSections();
 const std::vector<SchemaItem>& SchemaItems();
 std::vector<const SchemaItem*> SectionItems(SectionId section);

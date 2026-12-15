@@ -9,6 +9,12 @@
 
 namespace snow {
 
+int SettingsFrameHeight(int workHeight, int desiredHeight, int minHeight, int margin) {
+  const int available = std::max(0, workHeight);
+  const int preferred = std::min(desiredHeight, available - 2 * std::max(0, margin));
+  return std::min(available, std::max(minHeight, preferred));
+}
+
 namespace {
 
 using K = ItemKind;

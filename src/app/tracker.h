@@ -53,6 +53,9 @@ class WindowTracker {
   void HotWindows(double now, std::vector<HotWindow>& out) const;
   void TakeDestroyed(std::vector<HWND>& out);
   void RequestRescan();
+  // Assigned on the UI thread before the first ShowWindow. Never admit our
+  // overlay, decoration, control or per-window canvas HWNDs into the scene.
+  void SetSettingsWindow(HWND hwnd);
   CanvasWindows& Canvases() { return canvases_; }
   // While a window is really being resized the tracker does no EnumWindows pass
   // at all: it would only compete with Explorer's own DWM work.
@@ -60,6 +63,8 @@ class WindowTracker {
  private:
   bool Describe(HWND hwnd, TrackedWindow& out) const;
   static void CALLBACK OnEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD, DWORD);
+  static void CALLBACK OnSettingsEvent(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject, LONG idChild,
+                                       DWORD, DWORD eventTime);
   void ThreadMain();
   void Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime);
   void FullRebuild();
@@ -68,6 +73,7 @@ class WindowTracker {
   void PostFullscreenCheck();
 
   HWND notify_ = nullptr;
+  std::atomic<HWND> settingsWindow_{nullptr};
   std::thread thread_;
   HANDLE stopEvent_ = nullptr;
   std::atomic<bool> running_{false};

@@ -1436,12 +1436,15 @@ struct SettingsWindow::Impl {
     RECT r = WindowRectFor(kDefaultW, kDefaultH, dx);
     const RECT& work = mi.rcWork;
     int w = std::min<int>(r.right - r.left, work.right - work.left);
-    int h = std::min<int>(r.bottom - r.top, work.bottom - work.top);
+    const RECT minFrame = WindowRectFor(kMinW, kMinH, dx);
+    const int h = SettingsFrameHeight(work.bottom - work.top, r.bottom - r.top, minFrame.bottom - minFrame.top,
+                                      MulDiv(40, static_cast<int>(dx), 96));
     int x = work.left + (work.right - work.left - w) / 2, y = work.top + (work.bottom - work.top - h) / 2;
     Reload();
     hwnd = CreateWindowExW(0, kClassName, Title().c_str(), WS_OVERLAPPEDWINDOW, x, y, w, h, nullptr, nullptr, inst,
                            this);
     if (!hwnd) return false;
+    if (host.trackWindow) host.trackWindow(hwnd);
     dpi = GetDpiForWindow(hwnd);
     if (dpi == 0) dpi = 96;
     iconBig = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
@@ -1456,20 +1459,6 @@ struct SettingsWindow::Impl {
     ApplyDwm();
     UpdateSize();
     return true;
-  }
-
-  // Keeps the (topmost) snow overlay from drawing over the window while it is in use.
-  void OnActivate(bool active, HWND other) {
-    if (active) {
-      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-      return;
-    }
-    EndCapture();
-    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    // HWND_NOTOPMOST lifts us above every normal window; go back behind the window that took the focus.
-    HWND fg = other ? GetAncestor(other, GA_ROOT) : GetForegroundWindow();
-    if (fg && fg != hwnd && !(GetWindowLongPtrW(fg, GWL_EXSTYLE) & WS_EX_TOPMOST))
-      SetWindowPos(hwnd, fg, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
   }
 
   LRESULT Handle(UINT msg, WPARAM wp, LPARAM lp) {
@@ -1518,8 +1507,10 @@ struct SettingsWindow::Impl {
         Invalidate();
         break;
       case WM_ACTIVATE:
-        OnActivate(LOWORD(wp) != WA_INACTIVE, reinterpret_cast<HWND>(lp));
-        if (LOWORD(wp) != WA_INACTIVE) SetFocus(hwnd);
+        // The normal window mask protects the controls. Changing topmost
+        // bands here would separate the drift from its host on focus changes.
+        if (LOWORD(wp) == WA_INACTIVE) EndCapture();
+        else SetFocus(hwnd);
         return 0;
       case WM_MOUSEMOVE:
         if (!trackingMouse) {
@@ -1577,11 +1568,14 @@ struct SettingsWindow::Impl {
       case WM_CLOSE:
         Hide();
         return 0;
-      case WM_NCDESTROY:
+      case WM_NCDESTROY: {
+        if (host.trackWindow) host.trackWindow(nullptr);
         DiscardTarget();
+        const HWND old = hwnd;
         hwnd = nullptr;
         animTimer = statusTimer = false;
-        break;
+        return DefWindowProcW(old, msg, wp, lp);
+      }
       default:
         break;
     }

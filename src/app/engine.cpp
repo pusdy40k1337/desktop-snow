@@ -584,16 +584,6 @@ std::vector<HWND> Engine::OverlayWindows() {
 
 double Engine::Fps() const { return impl_ ? impl_->fpsShared.load() : 0.0; }
 
-namespace {
-// Where overlays go in the z-order: the top of the topmost band, or right under
-// our settings window while that is topmost (it is while the user works in it).
-HWND OverlayInsertAfter(HWND keepAbove) {
-  if (keepAbove && IsWindowVisible(keepAbove) && (GetWindowLongW(keepAbove, GWL_EXSTYLE) & WS_EX_TOPMOST))
-    return keepAbove;
-  return HWND_TOPMOST;
-}
-}  // namespace
-
 // ============================================================ render thread
 
 void Engine::Impl::RegisterClass() {
@@ -916,7 +906,7 @@ void Engine::Impl::ApplyVisibility() {
       ov.pending = 0;
       ov.stalledSince = 0;
       ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
-      SetWindowPos(ov.hwnd, OverlayInsertAfter(c.keepAbove), 0, 0, 0, 0,
+      SetWindowPos(ov.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
       ov.fadeStart = opts.harness ? 0 : Now();
       Log("engine: overlay %s shown", ov.device.c_str());
@@ -1070,7 +1060,7 @@ void Engine::Impl::PullShared() {
       case EngineCommand::ReassertTopmost:
         for (auto& ov : overlays)
           if (ov.shown)
-            SetWindowPos(ov.hwnd, OverlayInsertAfter(c.keepAbove), 0, 0, 0, 0,
+            SetWindowPos(ov.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         break;
     }

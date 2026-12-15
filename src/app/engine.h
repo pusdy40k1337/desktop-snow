@@ -55,7 +55,6 @@ struct EngineConfig {
   int pickerSelected = 0;
   Lang lang = Lang::En;
   std::string diagText;   // pause decisions for the debug layer, one line per monitor
-  HWND keepAbove = nullptr;  // our settings window: overlays stay below it while it is topmost
 };
 
 enum class EngineCommand { ClearSnow, ClearSnowballs, Santa, Train, Yeti, Snowplow, MonitorsChanged, ReassertTopmost };

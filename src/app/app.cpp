@@ -151,7 +151,6 @@ void App::PushConfig() {
   cfg.pickerY = colorPopup_.at.y;
   cfg.pickerSelected = colorPopup_.selected;
   cfg.lang = lang_;
-  cfg.keepAbove = settingsWnd_.Hwnd();
   for (const auto& d : diag_) {
     cfg.diagText += Fmt("%s: %s - %s%s%s\n", d.id.c_str(), d.decision.pause ? "PAUSED" : "snowing",
                         PauseReasonName(d.decision.reason), d.exe.empty() ? "" : ", ", d.exe.c_str());
@@ -819,6 +818,7 @@ void App::InitSettingsWindow() {
     else RegisterHotkeys();
   };
   host.lang = [this] { return lang_; };
+  host.trackWindow = [this](HWND hwnd) { tracker_.SetSettingsWindow(hwnd); };
   settingsWnd_.Init(GetModuleHandleW(nullptr), std::move(host));
 }
 
