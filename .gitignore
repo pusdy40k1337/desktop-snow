@@ -18,5 +18,5 @@ reference/macos-electron/dist/
 reference/macos-electron/release/
 reference/macos-electron/build/
 
-# local Codex configuration
+# local development tool configuration
 .codex/
