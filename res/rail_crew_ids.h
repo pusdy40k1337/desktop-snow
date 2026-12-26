@@ -1,0 +1,1 @@
+#define IDR_RAIL_CREW_ATLAS 941

@@ -35,6 +35,7 @@
 #include <utility>
 
 #include "../core/actors.h"
+#include "gfx_rail_crew.h"
 #include "../core/drag_motion.h"
 #include "../core/motion.h"
 #include "../core/pacing.h"
@@ -255,6 +256,8 @@ struct Engine::Impl {
   std::vector<MonitorInfo> monitors;
   World world;
   ActorSystem actors;
+  RailCrewPass railCrew;
+  gfx::RailCrewRenderer railArt;
   std::unordered_map<HWND, MotionTracker> motion;
   std::vector<WindowDrawTrace> drawTrace;
   std::unordered_map<HWND, LocalCanvas> canvases;
@@ -635,6 +638,7 @@ bool Engine::Impl::CreateDevice() {
 #endif
   brush.reset(dc.Get());
   decorR.Reset(dc.Get(), d2dFactory.Get());
+  if (!opts.harness) railArt.reset(dc.Get());
 
   // Soft flake sprite (premultiplied radial falloff) and a solid square for confetti.
   const UINT N = 32;
@@ -678,6 +682,7 @@ void Engine::Impl::ReleaseDevice() {
     ov.swap.Reset();
   }
   decorR.Reset(nullptr, nullptr);
+  railArt.reset(nullptr);
   brush.reset(nullptr);
 #ifdef SNOW_HAS_SPRITE_BATCH
   batch.Reset();
@@ -1584,6 +1589,7 @@ void Engine::Impl::UpdateDecor(double now) {
   for (const auto& dr : snowmenDraw)
     if (!dr.recovering) spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
   actors.update(now, static_cast<float>(std::min(0.1, now - prevSimTime)), monitors, spots);
+  railCrew.observe(actors.train(), monitors, decorDt, c.settings.extras.train);
   uint32_t scaredId;
   float dir;
   if (actors.popSnowmanScare(scaredId, dir)) {
@@ -2840,6 +2846,8 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     if (DrawParticles(ov)) content = true;
     if (DrawPropDebris(ov, f)) content = true;
     int idx = static_cast<int>(&ov - overlays.data());
+    if (c.settings.extras.train && railCrew.visible() && railCrew.monitor() == idx)
+      content = railArt.draw(dc.Get(), railCrew, ov.rect, c.reducedMotion) || content;
     if (actors.train().active && actors.train().monitor == idx) {
       const TrainState& tr = actors.train();
       const float spriteHeight = 90.f * tr.scale;

@@ -1,4 +1,6 @@
 #include <winres.h>
+#include "rail_crew_ids.h"
+IDR_RAIL_CREW_ATLAS RCDATA "rail_crew.png"
 
 1 24 "app.manifest"
 1 ICON "snow.ico"
