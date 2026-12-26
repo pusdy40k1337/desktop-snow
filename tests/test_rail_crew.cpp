@@ -1,5 +1,6 @@
 #include "test.h"
 #include "core/rail_crew.h"
+#include "core/rail_placement.h"
 #include <cmath>
 
 using namespace snow;
@@ -9,8 +10,10 @@ TrainState visit(const MonitorInfo& m, int dir, float t) {
   TrainState tr;
   tr.active = true;
   tr.scale = m.scale;
-  tr.groundY = static_cast<float>(m.work.bottom);
   tr.length = 330.f*m.scale;
+  const auto route = PlaceRailway(m.railWork.value_or(m.work),m.scale,tr.length);
+  tr.groundY = route.wheelY;
+  tr.supportY = route.supportY;
   tr.dir = dir;
   tr.t = t;
   tr.x = static_cast<float>(dir > 0 ? m.rect.left : m.rect.right) + dir*120.f*m.scale*t;

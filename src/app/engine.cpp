@@ -35,6 +35,7 @@
 #include <utility>
 
 #include "../core/actors.h"
+#include "../core/rail_placement.h"
 #include "gfx_snowman_impact.h"
 #include "gfx_rail_crew.h"
 #include "scene_composite.h"
@@ -79,7 +80,10 @@ LRESULT CALLBACK OverlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 struct Overlay {
   HWND hwnd = nullptr;
+  HMONITOR monitor = nullptr;
   std::string device;
+  RectI lastRailWork;
+  std::vector<HWND> autoHideBars;
   RectI rect;
   RectI work;
   float scale = 1;
@@ -455,6 +459,8 @@ struct Engine::Impl {
   bool SyncLatch() const;
   bool Frame(FrameTiming ft);  // true if anything was presented
   void BuildInputs(const FrameTiming& ft);
+  void RefreshRailwayAreas();
+  std::vector<HWND> railTaskbars_;
   void UpdateDecor(double now);
   SimSettings MakeSimSettings() const;
   void ConfigureWorld();
@@ -834,6 +840,9 @@ void Engine::Impl::RebuildOverlays() {
   for (const auto& m : mons) {
     Overlay ov;
     ov.device = m.info.id;
+    ov.monitor = m.handle;
+    ov.lastRailWork = m.info.work;
+    if (!opts.harness) ov.autoHideBars = AutoHideBars(m.info.rect);
     ov.rect = m.info.rect;
     ov.work = m.info.work;
     ov.scale = m.info.scale;
@@ -2268,7 +2277,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
       hit=PlowSnowmanImpact(sf->snowplow,target.base,target.height,sf->id);
       if(hit)break;
       if(!supportId && monitor==train.monitor &&
-         std::abs(static_cast<float>(sf->rect.top)-train.groundY)<2.f)supportId=sf->id;
+         std::abs(static_cast<float>(sf->rect.top)-train.supportY.value_or(train.groundY))<2.f)supportId=sf->id;
     }
     if(!hit && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen && train.monitor==monitor)
       hit=TrainSnowmanImpact(train,&previousImpactTrain,target.base,target.height,supportId);
@@ -2298,7 +2307,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     std::erase_if(layoutLocal,[&](const DecorLayoutItem& item){return VehicleSnowmanSuppressed(item.id);});
   previousImpactTrain=train;
   if(train.active && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen)
-    KnockBalls(now,{train.x,train.length,train.dir,train.groundY});
+    KnockBalls(now,{train.x,train.length,train.dir,train.groundY,train.scale});
 }
 
 bool Engine::Impl::DrawVehicleSnowmanImpacts(const Overlay& ov,const gfx::DecorFrame& f) {
@@ -2980,23 +2989,27 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     if (DrawPropDebris(ov, f)) content = true;
     if (DrawVehicleSnowmanImpacts(ov, f)) content = true;
     int idx = static_cast<int>(&ov - overlays.data());
-    if (c.settings.extras.train && railCrew.visible() && railCrew.monitor() == idx)
-      content = railArt.draw(dc.Get(), railCrew, ov.rect, c.reducedMotion) || content;
-    if (actors.train().active && actors.train().monitor == idx) {
-      const TrainState& tr = actors.train();
-      const float spriteHeight = 90.f * tr.scale;
-      const float height = sprites.train ? spriteHeight : gfx::DecorRenderer::TrainHeight(tr);
-      const RectI strip(ov.rect.left, std::max(ov.rect.top, static_cast<int>(std::floor(tr.groundY - height))),
-                        ov.rect.right, std::min(ov.rect.bottom, static_cast<int>(tr.groundY)));
-      if (!strip.empty()) {
-        // Same desktop pass as the crew, plow, visitors and all destruction effects.
+    const bool crewHere = c.settings.extras.train && railCrew.visible() && railCrew.monitor() == idx;
+    const auto& tr = actors.train();
+    const bool trainHere = tr.active && tr.monitor == idx;
+    const RectI railClip = monitors[static_cast<size_t>(idx)].railWork.value_or(ov.work.intersect(ov.rect));
+    if ((crewHere || trainHere) && !railClip.empty()) {
+      // A single work-area safety clip encloses the full railway scene.
+      // Placement has already reserved the full uncropped construction
+      // envelope; this is protection only (including side/top taskbars).
+      dc->PushAxisAlignedClip(D2D1::RectF(float(railClip.left), float(railClip.top),
+                                         float(railClip.right), float(railClip.bottom)),
+                              D2D1_ANTIALIAS_MODE_ALIASED);
+      if (crewHere) content = railArt.draw(dc.Get(), railCrew, ov.rect, c.reducedMotion) || content;
+      if (trainHere) {
         if (sprites.train)
-          DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
+          DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, 90.f * tr.scale, tr.dir < 0,
                      0.f, 1.f);
         else
           decorR.DrawTrain(f, tr);
         content = true;
       }
+      dc->PopAxisAlignedClip();
     }
     if (actors.yeti().active && actors.yeti().monitor == idx) {
       const YetiState& y = actors.yeti();
@@ -3869,6 +3882,58 @@ void Engine::Impl::KnockBalls(double now, const TrainHitBox& hb) {
   }
 }
 
+void Engine::Impl::RefreshRailwayAreas() {
+  if (opts.harness || (!c.settings.extras.train && !actors.train().active && !railCrew.visible())) return;
+  // Only already-tracked shell HWNDs and autohide ownership handles, never
+  // EnumWindows here. Read their *live* bounds every frame even during the
+  // resize suppression of full tracker rebuilds.
+  railTaskbars_.clear();
+  if (snap)
+    for (const auto& tw : snap->windows)
+      if (tw.isTaskbar) railTaskbars_.push_back(tw.hwnd);
+  for (auto& ov : overlays) {
+    MONITORINFO current{};
+    current.cbSize = sizeof(current);
+    RectI work = ov.work;
+    if (GetMonitorInfoW(ov.monitor, &current))
+      work = {current.rcWork.left, current.rcWork.top, current.rcWork.right, current.rcWork.bottom};
+    if (work != ov.lastRailWork) {
+      ov.lastRailWork = work;
+      ov.autoHideBars = AutoHideBars(ov.rect);
+    }
+    for (HWND owned : ov.autoHideBars)
+      if (std::find(railTaskbars_.begin(), railTaskbars_.end(), owned)==railTaskbars_.end())
+        railTaskbars_.push_back(owned);
+  }
+  struct Bar { RectI rect; HMONITOR owner; };
+  std::vector<Bar> visibleBars;
+  visibleBars.reserve(railTaskbars_.size());
+  for (HWND hwnd : railTaskbars_) {
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsCloaked(hwnd)) continue;
+    RECT raw{};
+    // Shell taskbar frames have no resizable window border. GetWindowRect
+    // captures the latest physical slide even while DWM frame metrics lag.
+    if (!GetWindowRect(hwnd, &raw)) continue;
+    const RectI rect{raw.left,raw.top,raw.right,raw.bottom};
+    if (rect.empty()) continue;
+    HMONITOR owner = nullptr;
+    for (const auto& ov : overlays)
+      if (std::find(ov.autoHideBars.begin(), ov.autoHideBars.end(), hwnd)!=ov.autoHideBars.end()) {
+        owner = ov.monitor;
+        break;
+      }
+    visibleBars.push_back({rect, owner});
+  }
+  for (size_t i=0; i<overlays.size(); ++i) {
+    const auto& ov=overlays[i];
+    std::vector<RectI> bars;
+    for (const auto& bar : visibleBars)
+      if ((!bar.owner || bar.owner==ov.monitor) && bar.rect.intersects(ov.rect))
+        bars.push_back(bar.rect);
+    monitors[i].railWork = RailWorkArea(ov.rect,ov.lastRailWork,bars);
+  }
+}
+
 bool Engine::Impl::Frame(FrameTiming ft) {
   ++frameNo;
   drawTrace.clear();
@@ -3879,6 +3944,7 @@ bool Engine::Impl::Frame(FrameTiming ft) {
     frameClicks.swap(clicks);
   }
   BuildInputs(ft);
+  RefreshRailwayAreas();
   if (tracker) {
     tracker->TakeDestroyed(destroyedTmp);
     for (HWND h : destroyedTmp) {

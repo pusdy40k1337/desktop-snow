@@ -52,10 +52,12 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const T
   const float scale=SnowmanFrostScale(height);
   const Vec2 c=bottom(base,height);
   const float rx=42.f*scale, ry=39.f*scale;
-  // Same native rail height; the locomotive bumper occupies roughly 5..34
-  // train-design points above contact. Don't hit far-away window-top snowmen.
+  // Collision follows the *raised* wheel/body line. A very small figure
+  // at the true support may now reach the bumper with its upper ball before
+  // its lower oval does. Its fallen pieces still land on the actual support.
   const float bodyTop=tr.groundY-34.f*tr.length/316.f, bodyBottom=tr.groundY+3.f*tr.scale;
-  if (c.y+ry<bodyTop || c.y-ry>bodyBottom) return {};
+  const float headTop=base.y+(FrostSnowmanPartPivot(Part::HeadBall).y-4.f-29.f)*scale;
+  if (c.y+ry<bodyTop || std::min(c.y-ry,headTop)>bodyBottom) return {};
   // Include the full train footprint (a snowman placed during a crossing can
   // be struck by a carriage), and the swept nose even when a frame is skipped.
   float back=tr.x-tr.dir*tr.length;
@@ -68,7 +70,7 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const T
   }
   const float front=tr.x+5.f*tr.length/316.f*tr.dir;
   if (c.x+rx<std::min(back,front) || c.x-rx>std::max(back,front)) return {};
-  return SnowmanVehicleHit{SnowmanVehicle::Train,tr.dir,speed,tr.scale,tr.groundY,surface};
+  return SnowmanVehicleHit{SnowmanVehicle::Train,tr.dir,speed,tr.scale,tr.supportY.value_or(tr.groundY),surface};
 }
 
 std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 base,float height,uint64_t surface) {
@@ -78,6 +80,8 @@ std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 bas
   return SnowmanVehicleHit{SnowmanVehicle::Plow,plow.direction,plow.speed,plow.scale,plow.y,surface};
 }
 namespace {
+// Covers the original reverse-motion interval plus its final settling stage.
+constexpr float kRebuildClearanceSeconds = 2.1f;
 bool blocks(float left,float right,float first,float last) {
   return right>=std::min(first,last) && left<=std::max(first,last);
 }
@@ -89,7 +93,7 @@ bool TrainBlocksSnowmanRebuild(const TrainState& tr,Vec2 base,float height) {
   // Reserve the entire assembly zone for the next reverse-motion interval.
   // A departing locomotive may be far ahead while a carriage still occupies it.
   const float back=tr.x-tr.dir*tr.length;
-  const float nextFront=tr.x+tr.dir*(120.f*tr.scale*1.7f+10.f*tr.scale);
+  const float nextFront=tr.x+tr.dir*(120.f*tr.scale*kRebuildClearanceSeconds+10.f*tr.scale);
   return blocks(base.x-extra,base.x+extra,back,nextFront);
 }
 bool PlowBlocksSnowmanRebuild(const Snowplow& p,Vec2 base,float height) {
@@ -97,7 +101,7 @@ bool PlowBlocksSnowmanRebuild(const Snowplow& p,Vec2 base,float height) {
   const float extra=std::max(height*.45f,18.f*p.scale);
   if(base.y<p.y-32.f*p.scale || base.y>p.y+height) return false;
   const float tail=p.x-p.direction*37.f*p.scale;
-  const float nose=p.x+p.direction*(36.f*p.scale+p.speed*1.7f);
+  const float nose=p.x+p.direction*(36.f*p.scale+p.speed*kRebuildClearanceSeconds);
   return blocks(base.x-extra,base.x+extra,tail,nose);
 }
 float SnowmanImpact::destructionTime() const { return hit.kind==SnowmanVehicle::Train?2.85f:3.15f; }
@@ -161,7 +165,7 @@ bool TrainBlocksSnowmanRebuild(const TrainState& tr,const SnowmanImpact& impact)
   const float hi=std::max(impact.base.y,impact.returnBase().y);
   if(hi<tr.groundY-45.f*tr.scale || lo>tr.groundY+impact.height) return false;
   return blocks(span.x,span.y,tr.x-tr.dir*tr.length,
-                tr.x+tr.dir*(120.f*tr.scale*1.7f+10.f*tr.scale));
+                tr.x+tr.dir*(120.f*tr.scale*kRebuildClearanceSeconds+10.f*tr.scale));
 }
 bool PlowBlocksSnowmanRebuild(const Snowplow& p,const SnowmanImpact& impact) {
   if(!p.active) return false;
@@ -170,7 +174,7 @@ bool PlowBlocksSnowmanRebuild(const Snowplow& p,const SnowmanImpact& impact) {
   const float hi=std::max(impact.base.y,impact.returnBase().y);
   if(hi<p.y-32.f*p.scale || lo>p.y+impact.height) return false;
   return blocks(span.x,span.y,p.x-p.direction*37.f*p.scale,
-                p.x+p.direction*(36.f*p.scale+p.speed*1.7f));
+                p.x+p.direction*(36.f*p.scale+p.speed*kRebuildClearanceSeconds));
 }
 
 SnowmanImpactFrame SnowmanImpact::damageAt(float damageAge,float visualBuild,float visualDress) const {

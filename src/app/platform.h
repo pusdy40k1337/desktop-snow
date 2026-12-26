@@ -39,6 +39,10 @@ struct MonitorHandle {
   MonitorInfo info;
 };
 std::vector<MonitorHandle> EnumerateMonitors();
+// Shell records autohide ownership; otherwise a panel parked offscreen can
+// appear to belong to an adjacent physical monitor. Query only on topology
+// / work-area changes, not across the renderer's frame loop.
+std::vector<HWND> AutoHideBars(RectI monitor);
 float MonitorScale(HMONITOR mon);
 float ScaleAtPoint(int x, int y);
 

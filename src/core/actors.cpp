@@ -1,4 +1,5 @@
 #include "actors.h"
+#include "rail_placement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,13 +47,40 @@ bool ActorSystem::startTrain(double now, const std::vector<MonitorInfo>& m) {
   train_ = TrainState();
   train_.active = true;
   train_.monitor = i;
-  train_.scale = mon.scale;
+  train_.scale = mon.scale > 0.f ? mon.scale : 1.f;
   train_.dir = rng_.chance(0.5f) ? 1 : -1;
-  train_.length = 330.f * mon.scale;
-  train_.groundY = static_cast<float>(mon.work.bottom);
+  train_.length = 330.f * train_.scale;
+  trainDisplay_ = mon.id;
+  trainMonitorRect_ = mon.rect;
   train_.x = static_cast<float>(train_.dir > 0 ? mon.rect.left : mon.rect.right);
+  updateTrainRoute(m);
   trainT0_ = now;
   (void)trainT0_;
+  return true;
+}
+
+bool ActorSystem::updateTrainRoute(const std::vector<MonitorInfo>& monitors) {
+  const auto it = std::find_if(monitors.begin(), monitors.end(), [&](const MonitorInfo& mon) {
+    return mon.id == trainDisplay_;
+  });
+  if (it == monitors.end()) { train_.monitor = -1; train_.active = false; return false; }
+  const MonitorInfo& mon = *it;
+  train_.monitor = static_cast<int>(it - monitors.begin());
+  // Preserve distance travelled in DIPs if this monitor is moved, resized or
+  // its DPI changes. The speed (120 DIP/s), wheel phase and visit time remain
+  // continuous; only the physical placement is recalculated.
+  const float dpi = mon.scale > 0 ? mon.scale : 1.f;
+  if (mon.rect != trainMonitorRect_ || dpi != train_.scale) {
+    const float oldEdge = float(train_.dir > 0 ? trainMonitorRect_.left : trainMonitorRect_.right);
+    const float edge = float(train_.dir > 0 ? mon.rect.left : mon.rect.right);
+    train_.x = edge + (train_.x - oldEdge) * dpi / std::max(.01f, train_.scale);
+    train_.scale = dpi;
+    train_.length = 330.f * dpi;
+    trainMonitorRect_ = mon.rect;
+  }
+  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), dpi, train_.length);
+  train_.groundY = route.wheelY;
+  train_.supportY = route.supportY;
   return true;
 }
 
@@ -136,12 +164,9 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
   }
 
   if (train_.active) {
-    if (train_.monitor >= static_cast<int>(monitors.size())) {
-      train_.active = false;
-    } else {
+    if (updateTrainRoute(monitors)) {
       const MonitorInfo& mon = monitors[static_cast<size_t>(train_.monitor)];
       float v = kTrainSpeed * train_.scale;
-      train_.groundY = static_cast<float>(mon.work.bottom);
       train_.x += static_cast<float>(train_.dir) * v * dt;
       train_.t += dt;
       train_.wheel += static_cast<float>(train_.dir) * v * dt / (9.f * train_.scale);

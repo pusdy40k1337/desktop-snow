@@ -1,4 +1,5 @@
 #include "rail_crew.h"
+#include "rail_placement.h"
 #include <algorithm>
 #include <cmath>
 
@@ -13,29 +14,36 @@ float ramp(float v, float a, float b) {
 } // namespace
 
 void RailCrewPass::observe(const TrainState& tr, const std::vector<MonitorInfo>& monitors, float dt, bool enabled) {
-  if (!enabled || tr.monitor < 0 || static_cast<size_t>(tr.monitor) >= monitors.size()) {
+  if (!enabled || monitors.empty()) {
     seen_ = false;
     after_ = -1.f;
     return;
   }
-  const auto& mon = monitors[static_cast<size_t>(tr.monitor)];
-  if (tr.active) {
+  if (tr.active && tr.monitor >= 0 && static_cast<size_t>(tr.monitor) < monitors.size()) {
     last_ = tr;
-    display_ = mon.id;
+    display_ = monitors[static_cast<size_t>(tr.monitor)].id;
     after_ = -1.f;
     seen_ = true;
     return;
   }
   if (!seen_) return;
-  if (mon.id != display_ || tr.monitor != last_.monitor ||
-      (tr.dir > 0 ? tr.x-tr.length <= mon.rect.right : tr.x+tr.length >= mon.rect.left)) {
+  const auto found = std::find_if(monitors.begin(), monitors.end(), [&](const MonitorInfo& m){return m.id==display_;});
+  if (found==monitors.end() || (after_ < 0.f &&
+      (tr.monitor != int(found-monitors.begin()) ||
+       (tr.dir > 0 ? tr.x-tr.length <= found->rect.right : tr.x+tr.length >= found->rect.left)))) {
     seen_ = false;  // interrupted rather than a completed pass
     after_ = -1.f;
     return;
   }
   if (after_ < 0.f) after_ = 0.f;
   else after_ += std::max(0.f, dt);
-  last_.groundY = static_cast<float>(mon.work.bottom);
+  const auto& mon = *found;
+  last_.monitor = static_cast<int>(found-monitors.begin());
+  last_.scale = mon.scale;
+  last_.length = 330.f * mon.scale;
+  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), mon.scale, last_.length);
+  last_.groundY = route.wheelY;
+  last_.supportY = route.supportY;
   if (after_ >= kClean) { seen_ = false; after_ = -1.f; }
 }
 
@@ -51,7 +59,7 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
   if (!seen_ || rect.empty() || !(last_.scale > 0.f)) return r;
   // Source Dock artwork uses a 264-point consist. Match the existing native
   // train's size, not a fixed 612-point reference Dock or a rescaled train.
-  r.scale = last_.length > 1.f ? last_.length/264.f : last_.scale;
+  r.scale = last_.length > 1.f ? last_.length/kRailArtLength : last_.scale;
   r.width = static_cast<float>(rect.width())/r.scale;
   const float half = r.width*.5f;
   r.count = std::clamp(static_cast<int>(std::lround(half/kTile)), 1, 2048);
@@ -91,7 +99,7 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
                                    : ramp(t, 0.f, .16f)*(1.f-ramp(done, .38f, .69f));
     const float clearance = last_.dir > 0 ? w.x-nose : r.width-w.x-nose;
     w.opacity = opacity*(clearing ? 1.f : ramp(clearance, 44.f, 60.f));
-    w.sink = reduced ? 0.f : 65.f*(1.f-w.opacity);
+    w.sink = RailWorkerSink(w.opacity,reduced);
   }
   return r;
 }

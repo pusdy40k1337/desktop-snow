@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 #include <shellscalingapi.h>
 #include <shlobj.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -90,6 +91,19 @@ std::vector<MonitorHandle> EnumerateMonitors() {
     if (a.info.rect.left != b.info.rect.left) return a.info.rect.left < b.info.rect.left;
     return a.info.rect.top < b.info.rect.top;
   });
+  return out;
+}
+
+std::vector<HWND> AutoHideBars(RectI monitor) {
+  std::vector<HWND> out;
+  for (UINT edge : {ABE_LEFT, ABE_TOP, ABE_RIGHT, ABE_BOTTOM}) {
+    APPBARDATA data{};
+    data.cbSize = sizeof(data);
+    data.uEdge = edge;
+    data.rc = {monitor.left, monitor.top, monitor.right, monitor.bottom};
+    HWND hwnd = reinterpret_cast<HWND>(SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &data));
+    if (hwnd && std::find(out.begin(),out.end(),hwnd)==out.end()) out.push_back(hwnd);
+  }
   return out;
 }
 

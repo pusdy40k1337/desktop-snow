@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <vector>
+#include <optional>
 #include "geom.h"
 #include "rng.h"
 #include "world.h"
@@ -29,7 +30,8 @@ struct TrainState {
   bool active = false;
   int monitor = 0;
   float x = 0;        // absolute x of the locomotive front
-  float groundY = 0;  // rails (absolute y)
+  float groundY = 0;  // wheel contact / rail head (absolute physical y)
+  std::optional<float> supportY = {}; // actual floor below the rail for snow impacts
   int dir = 1;        // +1 left->right
   float wheel = 0;    // wheel rotation, radians
   float scale = 1;
@@ -89,12 +91,15 @@ class ActorSystem {
  private:
   bool startSanta(double now, const std::vector<MonitorInfo>& m);
   bool startTrain(double now, const std::vector<MonitorInfo>& m);
+  bool updateTrainRoute(const std::vector<MonitorInfo>& monitors);
   bool startYeti(double now, const std::vector<MonitorInfo>& m, const std::vector<SnowmanSpot>& sm);
   void scheduleNext(double now);
   ActorSettings s_;
   Rng rng_;
   SantaState santa_;
   TrainState train_;
+  std::string trainDisplay_;
+  RectI trainMonitorRect_;
   YetiState yeti_;
   double santaT0_ = 0, trainT0_ = 0, yetiPhaseT0_ = 0;
   double nextVisit_ = -1;

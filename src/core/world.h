@@ -4,6 +4,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 #include "geom.h"
@@ -22,6 +23,9 @@ struct MonitorInfo {
   RectI work;       // work area (excludes the taskbar)
   float scale = 1;  // DPI / 96
   bool primary = false;
+  // Railway-only live work rectangle (including a temporarily shown taskbar).
+  // Do not change the global snow or decorations' work area for this scene.
+  std::optional<RectI> railWork = {};
 };
 
 struct WindowInput {

@@ -14,6 +14,7 @@ struct TrainHitBox {
   float length = 0;
   int dir = 1;
   float groundY = 0;
+  float scale = 1.f; // vertical tolerance is in DIPs
 };
 
 // Vertical tolerance: only snowmen standing on the same edge (taskbar / bottom
@@ -23,7 +24,7 @@ constexpr float kTrainHitToleranceY = 34.f;
 constexpr float kTrainHitPadX = 14.f;
 
 inline bool TrainHitsSnowman(const TrainHitBox& box, float baseX, float baseY) {
-  if (std::fabs(baseY - box.groundY) > kTrainHitToleranceY) return false;
+  if (std::fabs(baseY - box.groundY) > kTrainHitToleranceY * box.scale) return false;
   const float a = box.frontX - static_cast<float>(box.dir) * box.length - kTrainHitPadX;
   const float b = box.frontX + kTrainHitPadX;
   const float lo = std::min(a, b), hi = std::max(a, b);

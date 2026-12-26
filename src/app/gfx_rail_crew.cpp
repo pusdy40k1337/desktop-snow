@@ -1,4 +1,5 @@
 #include "gfx_rail_crew.h"
+#include "../core/rail_placement.h"
 #include "../../res/rail_crew_ids.h"
 #include <wincodec.h>
 #include <cmath>
@@ -35,11 +36,8 @@ bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, co
   const auto r = pass.layout(rect, reduced);
   if (!r.count) return false;
   const float s = r.scale, floor = pass.groundY();
-  // Clip the original sink/retreat to its route rather than drawing through
-  // taskbar icons or a neighbouring display at a different scale.
-  dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
-      static_cast<float>(rect.right), std::min(static_cast<float>(rect.bottom), floor+12.5f*s)),
-      D2D1_ANTIALIAS_MODE_ALIASED);
+  // The engine clips all railway layers together to the measured live work
+  // area. This renderer paints the complete atlas frames, including tie ends.
   {
     TransformScope xf(dc);
     auto paint = [&](D2D1_RECT_F dst, D2D1_RECT_F src, float opacity) {
@@ -58,8 +56,8 @@ bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, co
       auto rail = [&](int first, int n, float u) {
         const int x0 = std::abs(r.boundary(side,first,rect)-origin);
         const int x1 = std::abs(r.boundary(side,first+n,rect)-origin);
-        const float top = (-2.5f + (reduced ? 0.f : 4.f*(1.f-u)))*s;
-        paint(D2D1::RectF(static_cast<float>(x0),top,static_cast<float>(x1),top+15.f*s),
+        const float top = RailTileTop(u,reduced)*s;
+        paint(D2D1::RectF(static_cast<float>(x0),top,static_cast<float>(x1),top+kRailTileHeight*s),
               D2D1::RectF(stripX,stripY,stripX+36.f*n,stripY+30.f),u);
       };
       for (int i=0; i<whole; i+=copies) rail(i,std::min(copies,whole-i),1.f);
@@ -74,12 +72,11 @@ bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, co
       // Red carry samples already face left; green samples already face right.
       const int native = w.pose == CrewPose::RedCarry ? -1 : 1;
       xf.set(D2D1::Matrix3x2F::Scale(s*w.facing*native,s) *
-             D2D1::Matrix3x2F::Translation(rect.left+w.x*s,floor+(-.5f+w.sink)*s));
+             D2D1::Matrix3x2F::Translation(rect.left+w.x*s,floor+(kRailWorkerFootOffset+w.sink)*s));
       const float x = 2.f+172.f*w.frame, y = 2.f+184.f*row;
-      paint(D2D1::RectF(-42.f,-86.f,42.f,4.f),D2D1::RectF(x,y,x+168.f,y+180.f),w.opacity);
+      paint(D2D1::RectF(-42.f,-86.f,42.f,kRailWorkerArtBottom),D2D1::RectF(x,y,x+168.f,y+180.f),w.opacity);
     }
   }
-  dc->PopAxisAlignedClip();
   return true;
 }
 } // namespace snow::gfx
