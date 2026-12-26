@@ -77,38 +77,122 @@ std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 bas
   if (!plow.bladeHits(bottom(base,height),39.f*scale)) return {};
   return SnowmanVehicleHit{SnowmanVehicle::Plow,plow.direction,plow.speed,plow.scale,plow.y,surface};
 }
-float SnowmanImpact::duration() const { return hit.kind==SnowmanVehicle::Train?2.85f:3.15f; }
+namespace {
+bool blocks(float left,float right,float first,float last) {
+  return right>=std::min(first,last) && left<=std::max(first,last);
+}
+} // namespace
+bool TrainBlocksSnowmanRebuild(const TrainState& tr,Vec2 base,float height) {
+  if(!tr.active || height<=0.f || tr.scale<=0.f) return false;
+  const float extra=std::max(height*.45f,22.f*tr.scale);
+  if(base.y<tr.groundY-45.f*tr.scale || base.y>tr.groundY+height) return false;
+  // Reserve the entire assembly zone for the next reverse-motion interval.
+  // A departing locomotive may be far ahead while a carriage still occupies it.
+  const float back=tr.x-tr.dir*tr.length;
+  const float nextFront=tr.x+tr.dir*(120.f*tr.scale*1.7f+10.f*tr.scale);
+  return blocks(base.x-extra,base.x+extra,back,nextFront);
+}
+bool PlowBlocksSnowmanRebuild(const Snowplow& p,Vec2 base,float height) {
+  if(!p.active || height<=0.f) return false;
+  const float extra=std::max(height*.45f,18.f*p.scale);
+  if(base.y<p.y-32.f*p.scale || base.y>p.y+height) return false;
+  const float tail=p.x-p.direction*37.f*p.scale;
+  const float nose=p.x+p.direction*(36.f*p.scale+p.speed*1.7f);
+  return blocks(base.x-extra,base.x+extra,tail,nose);
+}
+float SnowmanImpact::destructionTime() const { return hit.kind==SnowmanVehicle::Train?2.85f:3.15f; }
+float SnowmanImpact::restBeat() const { return .35f; }
+float SnowmanImpact::rebuildTime() const { return reduced?1.05f:1.55f; }
+float SnowmanImpact::duration() const { return destructionTime()+restBeat()+rebuildTime(); }
 float SnowmanImpact::leanTime() const { return hit.kind==SnowmanVehicle::Train?.105f:.265f; }
 float SnowmanImpact::severity() const {
   const float normal=hit.kind==SnowmanVehicle::Train?120.f:160.f;
   return clampf(hit.speed/(normal*std::max(.25f,hit.scale)),.55f,1.65f);
 }
-float SnowmanImpact::settleX() const {
-  return base.x+hit.direction*(hit.kind==SnowmanVehicle::Train?106.f:68.f)*hit.scale*severity();
-}
-bool SnowmanImpact::advance(float dt) {
-  age=std::min(duration(),age+std::max(0.f,dt));
-  if (age<duration() || merged) return false;
-  merged=true; return true;
+bool SnowmanImpact::advance(float dt,bool clearToRebuild) {
+  if(merged) return false;
+  dt=std::max(0.f,dt);
+  const float waitEnd=destructionTime()+restBeat();
+  const float usable=std::max(0.f,dt-std::max(0.f,waitEnd-age));
+  age+=dt;
+  if(clearToRebuild) rebuildProgress=std::min(1.f,rebuildProgress+usable/rebuildTime());
+  else rebuildProgress=std::max(0.f,rebuildProgress-usable/.65f);
+  if(rebuildProgress<1.f) return false;
+  merged=true;
+  return true;
 }
 SnowmanImpactFrame SnowmanImpact::sample() const {
+  if(merged || !(height>0.f) || !drawable) return {};
+  const float progress=smooth(rebuildProgress);
+  const float damageAge=std::min(age,destructionTime())*(1.f-progress);
+  const float visualBuild=lerpf(build,1.f,progress);
+  const float visualDress=lerpf(dress,99.f,progress);
+  auto f=damageAt(damageAge,visualBuild,visualDress);
+  if(rebuildProgress>0.f) {
+    f.phase=ImpactPhase::Reassemble;
+    const float scale=lerpf(1.f,returnHeight()/height,progress);
+    const Vec2 target=base+(returnBase()-base)*progress;
+    auto map=[&](Vec2 pos){return target+(pos-base)*scale;};
+    f.height=height*scale;
+    f.standingBase=map(f.standingBase);
+    f.lean*=1.f-progress;
+    for(size_t i=0;i<f.count;++i) {
+      auto& p=f.pieces[i];p.pos=map(p.pos);p.scale*=scale;p.clump*=scale;
+    }
+  } else if(age>=destructionTime()) f.phase=ImpactPhase::AwaitClearance;
+  return f;
+}
+Vec2 SnowmanImpact::reconstructionSpan() const {
+  float left=std::min(base.x-height*.45f,returnBase().x-returnHeight()*.45f);
+  float right=std::max(base.x+height*.45f,returnBase().x+returnHeight()*.45f);
+  const auto parked=damageAt(destructionTime(),build,dress);
+  for(size_t i=0;i<parked.count;++i) {
+    const auto& p=parked.pieces[i];
+    const float radius=p.clump>0.f?p.clump:std::max(2.f,p.scale*67.f);
+    left=std::min(left,p.pos.x-radius);
+    right=std::max(right,p.pos.x+radius);
+  }
+  return {left,right};
+}
+bool TrainBlocksSnowmanRebuild(const TrainState& tr,const SnowmanImpact& impact) {
+  if(!tr.active || tr.scale<=0.f) return false;
+  const auto span=impact.reconstructionSpan();
+  const float lo=std::min(impact.base.y,impact.returnBase().y);
+  const float hi=std::max(impact.base.y,impact.returnBase().y);
+  if(hi<tr.groundY-45.f*tr.scale || lo>tr.groundY+impact.height) return false;
+  return blocks(span.x,span.y,tr.x-tr.dir*tr.length,
+                tr.x+tr.dir*(120.f*tr.scale*1.7f+10.f*tr.scale));
+}
+bool PlowBlocksSnowmanRebuild(const Snowplow& p,const SnowmanImpact& impact) {
+  if(!p.active) return false;
+  const auto span=impact.reconstructionSpan();
+  const float lo=std::min(impact.base.y,impact.returnBase().y);
+  const float hi=std::max(impact.base.y,impact.returnBase().y);
+  if(hi<p.y-32.f*p.scale || lo>p.y+impact.height) return false;
+  return blocks(span.x,span.y,p.x-p.direction*37.f*p.scale,
+                p.x+p.direction*(36.f*p.scale+p.speed*1.7f));
+}
+
+SnowmanImpactFrame SnowmanImpact::damageAt(float damageAge,float visualBuild,float visualDress) const {
   SnowmanImpactFrame f;
-  if (!(height>0) || age>=duration()) return f;
+  if (!(height>0.f)) return f;
+  f.height=height;f.build=visualBuild;f.dress=visualDress;
   const bool train=hit.kind==SnowmanVehicle::Train;
   const float power=severity(), sc=SnowmanFrostScale(height), dpi=hit.scale;
   const float tilt=(train?.54f:1.00f)*std::min(1.f,power)*(reduced?.6f:1.f)*hit.direction;
   const float shift=(train?9.f:15.f)*sc*hit.direction*power;
-  if (age<leanTime()) {
-    const float k=smooth(age/leanTime());
+  if (damageAge<leanTime()) {
+    const float k=smooth(damageAge/leanTime());
+    f.assembled=true;
     f.phase=ImpactPhase::Lean;
     f.standingBase={base.x+shift*k,base.y};
     f.lean=lerpf(initialLean,tilt,k);
     return f;
   }
-  const float t=age-leanTime(), g=850.f*std::max(.5f,dpi);
+  const float t=damageAge-leanTime(), g=850.f*std::max(.5f,dpi);
   f.phase=t<1.15f?ImpactPhase::Scatter:ImpactPhase::Settling;
   Vec2 start={base.x+shift,base.y};
-  const auto growth=FrostSnowmanGrowthAt(sm,build,dress);
+  const auto growth=FrostSnowmanGrowthAt(sm,visualBuild,visualDress);
   auto anchor=[&](Part part,bool head) {
     const Vec2 b=FrostSnowmanPartPivot(head?Part::HeadBall:Part::BottomBall);
     const float drop=head?78.f*(1.f-growth.bottom)+29.f*(1.f-growth.head):39.f*(1.f-growth.bottom);
@@ -125,8 +209,9 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
     const float contactY=hit.floor-SnowmanPartGroundReach(part,v.a,sc*scale);
     v.p.y=std::min(v.p.y,contactY);
     v.p.y=lerpf(v.p.y,contactY,ramp(t,v.landedAt,v.landedAt+.16f));
-    const float a=1.f-ramp(t,v.landedAt+.18f,duration()-leanTime());
-    add({part,v.p,sc*scale,v.a,a,palette,0});
+    // Clothes remain available on the snow until called back by the reverse
+    // animation; they never disappear and respawn at another location.
+    add({part,v.p,sc*scale,v.a,1.f,palette,0});
     return v;
   };
   // The lower ball disintegrates into chunks on its first bounce. Head flies
@@ -159,7 +244,7 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
       auto c=fly(source,dpi*hit.direction*rnd(seed,a+3,45.f,150.f)*power,
                       -dpi*rnd(seed,a+4,35.f,105.f),spin*rnd(seed,a+5,.5f,1.5f),0,g,cr,hit.floor,t-crack);
       float u=t-crack;
-      add({part,c.p,1.f,c.a,dissolve*(1.f-ramp(u,c.landedAt+.16f,std::max(c.landedAt+.2f,duration()-leanTime()-crack))),-1,cr*(1.f-.45f*ramp(u,.4f,1.2f))});
+      add({part,c.p,1.f,c.a,dissolve,-1,cr*(1.f-.45f*ramp(u,.4f,1.2f))});
     }
   };
   body(Part::BottomBall,2,growth.bottom,42.f,false);
@@ -175,7 +260,7 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
       const Vec2 pivot=anchor(Part::Buttons,false)+rotate(Vec2(0.f,static_cast<float>(i-1)*10.f)*sc*growth.bottom,tilt);
       auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,4.5f*sc,hit.floor,t);
       v.p.y=std::min(v.p.y,hit.floor-SnowmanPartGroundReach(Part::Coal,v.a,sc*growth.buttons));
-      add({Part::Coal,v.p,sc*growth.buttons,v.a,1.f-ramp(t,1.3f,duration()-leanTime()),-1,0});
+      add({Part::Coal,v.p,sc*growth.buttons,v.a,1.f,-1,0});
     }
   }
   // Local powder at the actual contact and around the separating pieces.

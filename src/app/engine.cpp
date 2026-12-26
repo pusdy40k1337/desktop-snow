@@ -295,6 +295,7 @@ struct Engine::Impl {
   std::vector<SnowmanImpact> vehicleImpacts;
   TrainState previousImpactTrain;
   bool DrawVehicleSnowmanImpacts(const Overlay& ov, const gfx::DecorFrame& f);
+  bool VehicleSnowmanSuppressed(uint32_t id) const;
   std::vector<MaskPart> sceneMask;   // sampled once per frame, shared by all monitors
   std::vector<HWND> destroyedTmp;
 
@@ -1604,14 +1605,15 @@ void Engine::Impl::UpdateDecor(double now) {
   // Visitors.
   std::vector<SnowmanSpot> spots;
   for (const auto& dr : snowmenDraw)
-    if (!dr.recovering) spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
+    if (!dr.recovering && !VehicleSnowmanSuppressed(dr.sm->id))
+      spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
   actors.update(now, static_cast<float>(std::min(0.1, now - prevSimTime)), monitors, spots);
   railCrew.observe(actors.train(), monitors, decorDt, c.settings.extras.train);
   uint32_t scaredId;
   float dir;
   if (actors.popSnowmanScare(scaredId, dir)) {
     for (const auto& sm : d.snowmen) {
-      if (sm.id != scaredId || deadSnowmen.count(sm.id) || !smRt.count(sm.id) || !smRt.at(sm.id).plowRecovery.interactive(now)) continue;
+      if (sm.id != scaredId || deadSnowmen.count(sm.id) || VehicleSnowmanSuppressed(sm.id) || !smRt.count(sm.id) || !smRt.at(sm.id).plowRecovery.interactive(now)) continue;
       SnowmanRt& rt = smRt[sm.id];
       rt.hopStart = now;
       rt.hopFrom = sm.relX;
@@ -2153,110 +2155,149 @@ gfx::DecorFrame Engine::Impl::DecorFrame(float scale, double now) const {
   return f;
 }
 
+bool Engine::Impl::VehicleSnowmanSuppressed(uint32_t id) const {
+  return std::any_of(vehicleImpacts.begin(),vehicleImpacts.end(),
+                     [&](const SnowmanImpact& run){return run.sm.id==id && !run.merged;});
+}
+
 void Engine::Impl::UpdateKnocks(double now, float dt) {
-  // Age with the simulation clock only, not wall time: pause/fullscreen cannot
-  // skip the lean or magically refill a pile after the app resumes.
-  for (auto& impact : vehicleImpacts) {
-    if (impact.monitor >= 0 && world.monitorPaused(static_cast<size_t>(impact.monitor))) continue;
-    if (!impact.advance(dt)) continue;
-    if (opts.diagnostics) Log("snowman impact settled: id=%u vehicle=%s",impact.sm.id,
-                              impact.hit.kind==SnowmanVehicle::Train?"train":"plow");
-    // Only a small, bounded fraction of the final snow remains on an exposed
-    // active support. Use the existing capped pile deposition, never a second
-    // crater or a new interactive snowball.
-    if (const auto* support=world.surface(impact.hit.surface); support && support->active && support->pile.step()>0.f) {
-      float x=impact.settleX();
-      if (x>=support->rect.left && x<support->rect.right) {
-        const float local=x-static_cast<float>(support->rect.left);
-        const auto& pile=support->pile;
-        const size_t column=static_cast<size_t>(std::max(0.f,std::floor(local/pile.step())));
-        if (column<support->exposed.size() && support->exposed[column])
-          world.depositPile(support->id,local,std::min(2.f*impact.hit.scale,impact.height*.025f));
-      }
-    }
-  }
-  std::erase_if(vehicleImpacts,[](const SnowmanImpact& i){return i.merged;});
-
   const TrainState& train=actors.train();
-  std::vector<SnowmanUpdate> removals;
-  auto hitSnowman=[&](const SnowmanDraw& dr,bool frostPreset) {
-    if (!dr.sm || dr.recovering || deadSnowmen.count(dr.sm->id)) return;
-    const int monitor=World::MonitorIndexAt(monitors,dr.base.x,dr.base.y-1.f);
-    if (monitor<0 || world.monitorPaused(static_cast<size_t>(monitor))) return;
-    // Every construction route feeds the same draw list. Test physical
-    // component geometry, not how a snowman was made or whether it is free.
-    std::optional<SnowmanVehicleHit> impact;
-    uint64_t supportId=dr.surfaceId;
-    for (const auto* surface:world.drawOrder()) {
-      if (!surface->isTaskbar || !surface->active ||
-          dr.base.x<surface->rect.left || dr.base.x>=surface->rect.right) continue;
-      const auto& plow=surface->snowplow;
-      const int supportMonitor=World::MonitorIndexAt(monitors,static_cast<float>(surface->rect.left)+
-          surface->rect.width()*.5f,static_cast<float>(surface->rect.top)+surface->rect.height()*.5f);
-      if (supportMonitor!=monitor) continue;
-      impact=PlowSnowmanImpact(plow,dr.base,dr.height,surface->id);
-      if (impact) break;
-      if (!supportId && monitor==train.monitor &&
-          std::abs(static_cast<float>(surface->rect.top)-train.groundY)<2.f)
-        supportId=surface->id;
-    }
-    if (!impact && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen && train.monitor==monitor)
-      impact=TrainSnowmanImpact(train,&previousImpactTrain,dr.base,dr.height,supportId);
-    if (!impact) return;
-
-    const uint32_t id=dr.sm->id;
-    SnowmanImpact run;
-    run.sm=*dr.sm; run.hit=*impact; run.base=dr.base; run.height=dr.height; run.build=dr.build;
-    run.dress=dr.dress; run.initialLean=dr.wobble; run.seed=id*2654435761u;
-    run.monitor=monitor; run.reduced=c.reducedMotion;
-    // Reserve retirement immediately. The lean now belongs to the detached
-    // impact scene; neither the canvas hit list nor the roster can draw an
-    // intact duplicate while the asynchronous save acknowledgment is pending.
-    deadSnowmen.insert(id);
-    vehicleImpacts.push_back(std::move(run));
-    SnowmanUpdate up; up.id=id; up.removed=true; up.frostPreset=frostPreset;
-    removals.push_back(up);
-    if (opts.diagnostics)
-      Log("snowman impact: id=%u vehicle=%s kind=%s dir=%d speed=%.1f",id,
-          impact->kind==SnowmanVehicle::Train?"train":"plow",
-          frostPreset?"frost":dr.carried?"carried":dr.sm->rBottom>0.01f?"rolled":dr.sm->free?"free":"anchored",
-          impact->direction,impact->speed);
-    if (!frostPreset) {
-      if (dr.carried) sculpting=false;
-      smRt.erase(id);
-    }
+  struct Target {
+    SnowmanDecor sm;
+    Vec2 base;
+    float height=0,build=1,dress=99,wobble=0;
+    uint64_t surface=0;
+    int monitor=-1;
+    bool frost=false,carried=false;
   };
-  for (const auto& dr:snowmenDraw) hitSnowman(dr,false);
-  // The original Frost preset is a special FreeDecor slot, not a legacy
-  // procedural snowman. Use its exact placed V9 geometry, anchor and default
-  // costume; only this ID is retired from the free-decoration roster.
-  for (const auto& item:d.free) {
-    if (!IsFrostSlot(item.frostSlot) || kFrostLayout[item.frostSlot].art!=FrostArt::Snowman ||
-        deadSnowmen.count(item.id)) continue;
+  // Continue resolving the ordinary logical source while it is suppressed, so
+  // a moved support/resized display cannot make the restored figure jump.
+  std::vector<Target> targets;
+  targets.reserve(snowmenDraw.size()+1);
+  for(const auto& dr:snowmenDraw) {
+    if(!dr.sm || dr.recovering || deadSnowmen.count(dr.sm->id))continue;
+    targets.push_back({*dr.sm,dr.base,dr.height,dr.build,dr.dress,dr.wobble,dr.surfaceId,
+                       World::MonitorIndexAt(monitors,dr.base.x,dr.base.y-1.f),false,dr.carried});
+  }
+  // The special V9 preset remains the exact FreeDecor slot and original ID.
+  // Synthesise a transient physical silhouette only; never remove/reinsert it.
+  for(const auto& item:d.free) {
+    if(!IsFrostSlot(item.frostSlot) || kFrostLayout[item.frostSlot].art!=FrostArt::Snowman ||
+       deadSnowmen.count(item.id))continue;
     const auto layoutIt=std::find_if(layoutLocal.begin(),layoutLocal.end(),
-                                 [&](const DecorLayoutItem& it){return it.id==item.id && it.cls==2;});
-    if (layoutIt==layoutLocal.end()) continue;
+                                    [&](const DecorLayoutItem& it){return it.id==item.id && it.cls==2;});
+    if(layoutIt==layoutLocal.end())continue;
     const int monitor=World::MonitorIndexAt(monitors,layoutIt->baseX,layoutIt->baseY-1.f);
-    if (monitor<0) continue;
+    if(monitor<0)continue;
     const auto& mon=monitors[static_cast<size_t>(monitor)];
-    auto pose=PlaceFrost(item,mon.work,mon.scale,std::max(0.,now-frostEpoch),c.reducedMotion);
+    const auto pose=PlaceFrost(item,mon.work,mon.scale,std::max(0.,now-frostEpoch),c.reducedMotion);
     SnowmanDecor art;
     art.id=item.id;art.free=true;art.hat=1;art.scarf=art.hatColor=0;
-    SnowmanDraw dr;
-    dr.sm=&art;dr.base={pose.anchor.x,pose.anchor.y+4.f*pose.scale};dr.height=165.f*pose.scale;
-    hitSnowman(dr,true);
+    targets.push_back({std::move(art),{pose.anchor.x,pose.anchor.y+4.f*pose.scale},165.f*pose.scale,
+                       1.f,99.f,0.f,0,monitor,true,false});
   }
-  if (!removals.empty()) {
-    std::erase_if(layoutLocal,[&](const DecorLayoutItem& item){return deadSnowmen.count(item.id);});
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      updates.insert(updates.end(),removals.begin(),removals.end());
+
+  auto onMonitor=[&](const Surface& surface,int monitor) {
+    return World::MonitorIndexAt(monitors,static_cast<float>(surface.rect.left)+surface.rect.width()*.5f,
+                                 static_cast<float>(surface.rect.top)+surface.rect.height()*.5f)==monitor;
+  };
+  auto clearZone=[&](const SnowmanImpact& run) {
+    if(train.monitor==run.monitor && TrainBlocksSnowmanRebuild(train,run))return false;
+    for(const auto* sf:world.drawOrder())
+      if(sf->active && sf->isTaskbar && onMonitor(*sf,run.monitor) &&
+         PlowBlocksSnowmanRebuild(sf->snowplow,run))return false;
+    return true;
+  };
+  auto exists=[&](uint32_t id) {
+    return std::any_of(d.snowmen.begin(),d.snowmen.end(),[&](const SnowmanDecor& sm){return sm.id==id;}) ||
+           std::any_of(d.free.begin(),d.free.end(),[&](const FreeDecor& item){return item.id==id;});
+  };
+  std::vector<uint32_t> restored;
+  // Freeze both parked pieces and reverse playback on a paused display. Keep
+  // persisted snow mass in the original logical object, not a second pile.
+  for(auto& impact:vehicleImpacts) {
+    const auto it=std::find_if(targets.begin(),targets.end(),
+                               [&](const Target& target){return target.sm.id==impact.sm.id;});
+    if(it==targets.end() || it->monitor<0) {
+      impact.drawable=false;
+      if(!exists(impact.sm.id))impact.merged=true; // an explicit erase cancels the scene
+      continue;
     }
-    if (notify) PostMessageW(notify,WM_APP_DECOR_UPDATE,0,0);
+    impact.drawable=true;
+    if(impact.monitor!=it->monitor) {
+      // A topology change relocates the transient to its surviving support.
+      const float oldScale=std::max(.01f,impact.hit.scale);
+      const float newScale=monitors[static_cast<size_t>(it->monitor)].scale;
+      impact.hit.floor+=it->base.y-impact.base.y;
+      impact.base=it->base;
+      impact.height=it->height;
+      impact.hit.scale=newScale;
+      impact.hit.speed*=newScale/oldScale;
+      impact.monitor=it->monitor;
+    }
+    impact.home=it->base;
+    impact.homeHeight=it->height;
+    impact.reduced=c.reducedMotion;
+    if(world.monitorPaused(static_cast<size_t>(impact.monitor)))continue;
+    const bool wasRebuilding=impact.rebuildProgress>0.f;
+    const bool clear=impact.age<impact.destructionTime() && impact.age+dt<impact.destructionTime()
+                     ? false : clearZone(impact);
+    if(impact.advance(dt,clear)) {
+      restored.push_back(impact.sm.id);
+      if(opts.diagnostics)Log("snowman impact restored: id=%u vehicle=%s",impact.sm.id,
+                               impact.hit.kind==SnowmanVehicle::Train?"train":"plow");
+    } else if(opts.diagnostics && !wasRebuilding && impact.rebuildProgress>0.f) {
+      Log("snowman impact reassemble: id=%u vehicle=%s",impact.sm.id,
+          impact.hit.kind==SnowmanVehicle::Train?"train":"plow");
+    }
   }
+  std::erase_if(vehicleImpacts,[](const SnowmanImpact& run){return run.merged;});
+
+  for(const auto& target:targets) {
+    const uint32_t id=target.sm.id;
+    const int monitor=target.monitor;
+    if(monitor<0 || world.monitorPaused(static_cast<size_t>(monitor)) || VehicleSnowmanSuppressed(id) ||
+       std::find(restored.begin(),restored.end(),id)!=restored.end())continue;
+    // Every creation route has the same physical collision. Plow contact uses
+    // the original swept blade; train uses its original rolling-stock span.
+    std::optional<SnowmanVehicleHit> hit;
+    uint64_t supportId=target.surface;
+    for(const auto* sf:world.drawOrder()) {
+      if(!sf->isTaskbar || !sf->active || !onMonitor(*sf,monitor) ||
+         target.base.x<sf->rect.left || target.base.x>=sf->rect.right)continue;
+      hit=PlowSnowmanImpact(sf->snowplow,target.base,target.height,sf->id);
+      if(hit)break;
+      if(!supportId && monitor==train.monitor &&
+         std::abs(static_cast<float>(sf->rect.top)-train.groundY)<2.f)supportId=sf->id;
+    }
+    if(!hit && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen && train.monitor==monitor)
+      hit=TrainSnowmanImpact(train,&previousImpactTrain,target.base,target.height,supportId);
+    if(!hit)continue;
+    SnowmanImpact run;
+    run.sm=target.sm;run.hit=*hit;run.base=target.base;run.height=target.height;
+    run.build=target.build;run.dress=target.dress;run.initialLean=target.wobble;run.seed=id*2654435761u;
+    run.monitor=monitor;run.reduced=c.reducedMotion;
+    vehicleImpacts.push_back(std::move(run));
+    if(opts.diagnostics)
+      Log("snowman impact: id=%u vehicle=%s kind=%s dir=%d speed=%.1f",id,
+          hit->kind==SnowmanVehicle::Train?"train":"plow",
+          target.frost?"frost":target.carried?"carried":target.sm.rBottom>0.01f?"rolled":target.sm.free?"free":"anchored",
+          hit->direction,hit->speed);
+    if(!target.frost) {
+      // Finish the original build after reconstruction; do not reset its
+      // persistent dimensions, anchor, decoration variant or identifier.
+      auto& rt=smRt[id];
+      if(target.carried){rt.carry={};sculpting=false;}
+      rt.lean={};rt.hopStart=-100;rt.settleHold=false;rt.buildStart=-100;
+    }
+  }
+  // Paint/hit lists already contain the original source. Remove it only from
+  // this frame's interactive layout; the transient owns the one silhouette.
+  // Completed sources are present in this same frame, so no one-frame blink.
+  if(!vehicleImpacts.empty())
+    std::erase_if(layoutLocal,[&](const DecorLayoutItem& item){return VehicleSnowmanSuppressed(item.id);});
   previousImpactTrain=train;
-  // Preserve the independent train/loose snowball behavior unchanged.
-  if (train.active && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen)
+  if(train.active && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen)
     KnockBalls(now,{train.x,train.length,train.dir,train.groundY});
 }
 
@@ -2264,7 +2305,7 @@ bool Engine::Impl::DrawVehicleSnowmanImpacts(const Overlay& ov,const gfx::DecorF
   bool content=false;
   for (const auto& impact:vehicleImpacts) {
     if (impact.monitor != static_cast<int>(&ov-overlays.data())) continue;
-    if (impact.base.x<ov.rect.left-1.f || impact.base.x>ov.rect.right+1.f) continue;
+    if (!impact.drawable) continue;
 
     content=gfx::DrawSnowmanImpact(decorR,f,impact)||content;
   }
@@ -2281,7 +2322,7 @@ RectI Engine::Impl::SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flyi
 bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, const gfx::DecorFrame& f) {
   // The draw list is built before the physics tick: a snowman shattered later in
   // that frame is already dead here and must not be painted standing once.
-  if (deadSnowmen.count(dr.sm->id)) return false;
+  if (deadSnowmen.count(dr.sm->id) || VehicleSnowmanSuppressed(dr.sm->id)) return false;
   if (!SnowmanFootprint(dr, dr.base, false).intersects(viewport)) return false;
   const auto p = D2D1::Point2F(dr.base.x, dr.base.y);
   if (dr.recovering) {
@@ -2297,7 +2338,7 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
 bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   SnowmanRt& rt = smRt[id];
   for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->id != id || dr.recovering || deadSnowmen.count(id)) continue;
+    if (!dr.sm || dr.sm->id != id || dr.recovering || deadSnowmen.count(id) || VehicleSnowmanSuppressed(id)) continue;
     rt.carry.grab(dr.base, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
     rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
     rt.hopStart = -100;
@@ -3191,7 +3232,7 @@ void Engine::Impl::PublishSnowballHits() {
   }
   for (const auto& dr : snowmenDraw) {
     if (!dr.sm || dr.sm->free || dr.recovering) continue;  // recovering snow is click-through
-    if (deadSnowmen.count(dr.sm->id)) continue;  // shattered this tick: no clickable ghost
+    if (deadSnowmen.count(dr.sm->id) || VehicleSnowmanSuppressed(dr.sm->id)) continue; // no clickable ghost
     const float angle = c.reducedMotion ? 0.f : dr.wobble;
     hits->snowmen.push_back({dr.sm->id,
                             MakeSnowmanHitShape(*dr.sm, dr.base, dr.height, angle, dr.build, dr.dress)});

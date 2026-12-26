@@ -3,12 +3,12 @@ namespace snow::gfx {
 bool DrawSnowmanImpact(DecorRenderer& r,const DecorFrame& frame,const SnowmanImpact& impact) {
   const auto pose=impact.sample();
   if(pose.phase==ImpactPhase::Finished) return false;
-  if(pose.phase==ImpactPhase::Lean) {
+  if(pose.assembled) {
     DecorFrame leanFrame=frame;
     if(impact.reduced)leanFrame.time=3.08;
     leanFrame.reducedMotion=false; // apply the already reduced/amplified, physical lean
     r.DrawSnowman(leanFrame,impact.sm,D2D1::Point2F(pose.standingBase.x,pose.standingBase.y),
-                  impact.height,impact.build,pose.lean,false,impact.dress);
+                  pose.height,pose.build,pose.lean,false,pose.dress);
     return true;
   }
   for(size_t i=0;i<pose.count;++i) {

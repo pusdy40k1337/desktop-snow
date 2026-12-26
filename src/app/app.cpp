@@ -1794,17 +1794,9 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       }
       for (const auto& up : ups) {
         if (up.removed) {  // shattered on the drift or fell off the screen
-          if (up.frostPreset) {
-            const auto before = state_.decor.free.size();
-            std::erase_if(state_.decor.free,[&](const FreeDecor& f){
-              return f.id==up.id && IsFrostSlot(f.frostSlot) && kFrostLayout[f.frostSlot].art==FrostArt::Snowman;
-            });
-            changed = changed || state_.decor.free.size()!=before;
-          } else {
-            const auto before = state_.decor.snowmen.size();
-            std::erase_if(state_.decor.snowmen, [&](const SnowmanDecor& s) { return s.id == up.id; });
-            changed = changed || state_.decor.snowmen.size() != before;
-          }
+          const auto before = state_.decor.snowmen.size();
+          std::erase_if(state_.decor.snowmen, [&](const SnowmanDecor& s) { return s.id == up.id; });
+          changed = changed || state_.decor.snowmen.size() != before;
           continue;
         }
         for (auto& s : state_.decor.snowmen) {

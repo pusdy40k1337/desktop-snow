@@ -1,4 +1,4 @@
-// A single-use, time-based destruction scene for the actual train or blade.
+// Time-based destruction, clearance and reverse assembly for the actual train or blade.
 #pragma once
 #include "actors.h"
 #include "decor.h"
@@ -18,7 +18,9 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& train, con
                                                     Vec2 base, float height, uint64_t surface);
 std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow, Vec2 base, float height, uint64_t surface);
 
-enum class ImpactPhase { Lean, Scatter, Settling, Finished };
+bool TrainBlocksSnowmanRebuild(const TrainState& train,Vec2 base,float height);
+bool PlowBlocksSnowmanRebuild(const Snowplow& plow,Vec2 base,float height);
+enum class ImpactPhase { Lean, Scatter, Settling, AwaitClearance, Reassemble, Finished };
 float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale);
 struct SnowmanFragment {
   FrostSnowmanPart part = FrostSnowmanPart::BottomBall;
@@ -31,7 +33,8 @@ struct SnowmanFragment {
 struct SnowmanImpactFrame {
   ImpactPhase phase = ImpactPhase::Finished;
   Vec2 standingBase;
-  float lean = 0;
+  float lean = 0, height=0, build=1, dress=99;
+  bool assembled = false; // one intact silhouette only, including the terminal reverse lean
   std::array<SnowmanFragment, 48> pieces{};
   size_t count = 0;
 };
@@ -43,14 +46,31 @@ struct SnowmanImpact {
   uint32_t seed = 1;
   float age = 0;
   bool reduced = false;
-  bool merged = false;
+  bool merged = false; // transient cycle is finished, original logical snowman remains
+  float rebuildProgress = 0;
+  Vec2 home;                 // current resolved logical anchor, if it moved during the scene
+  float homeHeight = 0;      // zero means the original height/base
+  bool drawable = true;
   int monitor = -1;
-  float duration() const;
+  float duration() const;   // ideal total length, additional wait is unbounded
+  float destructionTime() const;
+  float restBeat() const;
+  float rebuildTime() const;
+  Vec2 returnBase() const { return homeHeight>0?home:base; }
+  float returnHeight() const { return homeHeight>0?homeHeight:height; }
   float leanTime() const;
   float severity() const;
   SnowmanImpactFrame sample() const;
-  // Returns true once, after all debris has landed/faded.
-  bool advance(float dt);
-  float settleX() const;
+  // The entire parked-fragment footprint through the original and current
+  // home. Captured from actual part poses, not a guessed fixed-size rectangle.
+  Vec2 reconstructionSpan() const;
+  // Returns true once, only after reverse assembly has reached the original.
+  // If another vehicle approaches while rebuilding, unwind to resting pieces
+  // and wait rather than snapping the figure together in its path.
+  bool advance(float dt,bool clearToRebuild=true);
+ private:
+  SnowmanImpactFrame damageAt(float damageAge,float visualBuild,float visualDress) const;
 };
+bool TrainBlocksSnowmanRebuild(const TrainState& train,const SnowmanImpact& impact);
+bool PlowBlocksSnowmanRebuild(const Snowplow& plow,const SnowmanImpact& impact);
 } // namespace snow

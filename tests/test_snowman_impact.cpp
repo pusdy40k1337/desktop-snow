@@ -29,7 +29,7 @@ TEST(vehicle_impact_real_geometry_and_sweep) {
   }
 }
 
-TEST(vehicle_leans_then_detaches_lands_and_disappears) {
+TEST(vehicle_leans_detaches_and_reassembles_after_clearance) {
   for(auto kind:{SnowmanVehicle::Train,SnowmanVehicle::Plow}) for(int dir:{-1,1}) {
     auto s=run(kind,dir);
     CHECK(s.sample().phase==ImpactPhase::Lean);
@@ -58,7 +58,14 @@ TEST(vehicle_leans_then_detaches_lands_and_disappears) {
       auto p=s.sample().pieces[i];large+=(p.clump==0 && (p.part==FrostSnowmanPart::HeadBall || p.part==FrostSnowmanPart::BottomBall));
     }
     CHECK(large==0);
-    CHECK(s.advance(2.f));CHECK(!s.advance(1.f));
+    CHECK(!s.advance(12.f,false));
+    const auto parked=s.sample();
+    CHECK(parked.phase==ImpactPhase::AwaitClearance && parked.count>0);
+    CHECK(!s.advance(0.f,true));
+    CHECK(!s.advance(s.rebuildTime()*.5f,true));
+    CHECK(s.sample().phase==ImpactPhase::Reassemble);
+    CHECK(s.rebuildProgress>0 && s.rebuildProgress<1);
+    CHECK(s.advance(s.rebuildTime(),true));CHECK(!s.advance(1.f,true));
     CHECK(s.sample().phase==ImpactPhase::Finished);CHECK(s.sample().count==0);
   }
 }
@@ -128,39 +135,111 @@ TEST(vehicle_same_scene_for_rolled_free_restored_and_frost) {
   CHECK(TrainSnowmanImpact(tr,nullptr,{pose.anchor.x,pose.anchor.y+4.f*pose.scale},165.f*pose.scale,0).has_value());
 }
 
-TEST(vehicle_real_train_and_plow_retire_three_distinct_snowmen_each) {
+TEST(vehicle_rebuild_waits_for_tail_and_full_parked_footprint) {
+  for(int dir:{1,-1}) {
+    auto s=run(SnowmanVehicle::Train,dir);
+    const auto span=s.reconstructionSpan();
+    CHECK(span.x<s.base.x && span.y>s.base.x);
+    TrainState tr;tr.active=true;tr.dir=dir;tr.scale=1;tr.length=330;tr.groundY=680;
+    tr.x=s.base.x+dir*(tr.length-5.f);
+    CHECK(TrainBlocksSnowmanRebuild(tr,s)); // nose already far ahead, carriage still here
+    tr.x=dir>0?span.y+tr.length+10.f:span.x-tr.length-10.f;
+    CHECK(!TrainBlocksSnowmanRebuild(tr,s));
+    tr.x=dir>0?span.x-100.f:span.y+100.f;
+    CHECK(TrainBlocksSnowmanRebuild(tr,s)); // approaching in the assembly interval
+    tr.active=false;CHECK(!TrainBlocksSnowmanRebuild(tr,s));
+    Snowplow plow;plow.active=true;plow.direction=dir;plow.speed=160;plow.scale=1;plow.y=680;
+    plow.x=s.base.x;CHECK(PlowBlocksSnowmanRebuild(plow,s));
+    plow.x=dir>0?span.y+50.f:span.x-50.f;
+    CHECK(!PlowBlocksSnowmanRebuild(plow,s));
+    plow.x=dir>0?span.x-100.f:span.y+100.f;
+    CHECK(PlowBlocksSnowmanRebuild(plow,s));
+  }
+}
+
+TEST(vehicle_reassembly_preserves_parked_pieces_pause_home_and_interruptions) {
+  auto a=run(SnowmanVehicle::Train,1,37);
+  a.sm=MakeSnowmanFromBalls(37,1.2f,.41f,.23f,.16f,.12f,3,3,2);
+  a.sm.hat=3;a.seed=37;a.home={650,675};a.homeHeight=150;
+  CHECK(!a.advance(a.destructionTime()+a.restBeat()+12.f,false));
+  const auto parked=a.sample();
+  CHECK(parked.phase==ImpactPhase::AwaitClearance && parked.count>0);
+  CHECK(!a.advance(120.f,false)); // an occupying train may wait indefinitely
+  const auto still=a.sample();
+  CHECK(still.count==parked.count);
+  for(size_t i=0;i<still.count;++i) {
+    CHECK(still.pieces[i].pos.x==parked.pieces[i].pos.x);
+    CHECK(still.pieces[i].pos.y==parked.pieces[i].pos.y);
+  }
+  CHECK(!a.advance(.55f,true));const float before=a.rebuildProgress;
+  CHECK(before>0 && a.sample().phase==ImpactPhase::Reassemble);
+  CHECK(!a.advance(0.f,true));CHECK(a.rebuildProgress==before);
+  CHECK(!a.advance(.25f,false));CHECK(a.rebuildProgress<before);
+  CHECK(!a.advance(1.f,false));CHECK(a.rebuildProgress==0.f);
+  CHECK(a.sample().phase==ImpactPhase::AwaitClearance);
+  CHECK(!a.advance(a.rebuildTime()*.99f,true));
+  const auto end=a.sample();
+  CHECK(end.phase==ImpactPhase::Reassemble && end.assembled);
+  CHECK(std::abs(end.standingBase.x-a.home.x)<.5f);
+  CHECK(std::abs(end.standingBase.y-a.home.y)<.5f);
+  CHECK(std::abs(end.height-a.homeHeight)<.5f);
+  CHECK(std::abs(end.lean)<.01f);
+  CHECK(a.advance(.1f,true));CHECK(!a.advance(.1f,true));
+  CHECK(a.sm.id==37 && a.sm.hat==3 && a.sm.scarf==2 && a.sm.hatColor==3);
+  CHECK_NEAR(a.sm.rBottom,.23f,1e-6f);CHECK_NEAR(a.sm.rMiddle,.16f,1e-6f);
+  CHECK_NEAR(a.sm.rTop,.12f,1e-6f);
+  auto fast=run(SnowmanVehicle::Plow);fast.reduced=true;
+  CHECK(fast.advance(30.f,true));CHECK(fast.sample().count==0);
+}
+
+TEST(vehicle_real_train_and_plow_reassemble_same_three_ids_twice) {
   MonitorInfo m{"primary",{0,0,1280,720},{0,0,1280,680},1.f,true};
   std::vector<MonitorInfo> mons{m};
-  for(int pass=0;pass<2;++pass) {
+  for(int vehicle=0;vehicle<2;++vehicle) {
     ActorSystem actors;ActorSettings as;as.santa=as.train=as.yeti=false;actors.configure(as);
-    if(pass==0) CHECK(actors.trigger(ActorKind::Train,0.,mons,{}));
     World world;world.setMonitors(mons);SimSettings ss;ss.snowing=false;ss.autoSnowplow=false;world.configure(ss);
-    WindowInput taskbar; taskbar.id=7;taskbar.rect={0,680,1280,720};taskbar.isTaskbar=true;taskbar.holdsSnow=true;
-    taskbar.scale=1;
-    world.update(0.,.01f,{taskbar});if(pass==1)world.triggerSnowplow();
-    std::set<int> retired;
+    WindowInput taskbar;taskbar.id=7;taskbar.rect={0,680,1280,720};taskbar.isTaskbar=true;taskbar.holdsSnow=true;
+    taskbar.scale=1;world.update(0.,.01f,{taskbar});
+    std::array<int,3> hits{},restores{};
     std::vector<SnowmanImpact> debris;
-    int merged=0;TrainState prev;
-    for(int i=1;i<850;++i) {
+    int passes=0,finishedWait=0;TrainState prev;
+    bool valid=true;
+    for(int i=1;i<2500;++i) {
       const float dt=.02f;double t=dt*i;
       actors.update(t,dt,mons,{});
-      world.update(t,dt,{taskbar});
-      const auto* s=world.surface(7);
+      const Surface* support=world.surface(7);
+      const bool active=vehicle==0?actors.train().active:(support&&support->snowplow.active);
+      if(!active && debris.empty() && passes<2 && ++finishedWait>12) {
+        if(vehicle==0) CHECK(actors.trigger(ActorKind::Train,t,mons,{}));
+        else world.triggerSnowplow();
+        ++passes;finishedWait=0;
+      }
+      world.update(t,dt,{taskbar});support=world.surface(7);
+      std::set<uint32_t> justRestored;
+      for(auto& x:debris) {
+        const bool clear=!TrainBlocksSnowmanRebuild(actors.train(),x) &&
+                        !(support&&PlowBlocksSnowmanRebuild(support->snowplow,x));
+        if(x.advance(dt,clear)) {
+          valid &= clear;
+          ++restores[x.sm.id-1];justRestored.insert(x.sm.id);
+        }
+      }
+      std::erase_if(debris,[](const SnowmanImpact& x){return x.merged;});
       for(int j=0;j<3;++j) {
-        if(retired.count(j))continue;
+        const uint32_t id=j+1;
+        if(justRestored.count(id) || std::any_of(debris.begin(),debris.end(),[&](const SnowmanImpact& x){return x.sm.id==id;}))continue;
         Vec2 p{200.f+350.f*j,682};
-        auto hit=pass==0?TrainSnowmanImpact(actors.train(),&prev,p,92,7):
-                       s?PlowSnowmanImpact(s->snowplow,p,92,7):std::optional<SnowmanVehicleHit>{};
+        auto hit=vehicle==0?TrainSnowmanImpact(actors.train(),&prev,p,92,7):
+                       support?PlowSnowmanImpact(support->snowplow,p,92,7):std::optional<SnowmanVehicleHit>{};
         if(hit) {
-          retired.insert(j);
-          auto x=run(hit->kind);x.base=p;x.hit=*hit;x.height=92;x.seed=j+1;
+          ++hits[j];
+          auto x=run(hit->kind);x.base=p;x.hit=*hit;x.height=92;x.sm.id=id;x.seed=id;
           debris.push_back(x);
         }
       }
       prev=actors.train();
-      for(auto& x:debris)merged+=x.advance(dt);
-      std::erase_if(debris,[](const SnowmanImpact& x){return x.merged;});
     }
-    CHECK(retired.size()==3);CHECK(merged==3);CHECK(debris.empty());
+    CHECK(valid);CHECK(passes==2);CHECK(debris.empty());
+    for(int j=0;j<3;++j){CHECK(hits[j]==2);CHECK(restores[j]==2);}
   }
 }
