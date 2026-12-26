@@ -5,7 +5,7 @@
 #include "../core/yeti_animation.h"
 #include <d3d11.h>
 #include <wincodec.h>
-#include <cstdio>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 

@@ -10,11 +10,12 @@ TEST(yeti_authored_frames_follow_native_events_both_directions) {
   for (float scale : {1.f, 1.25f, 1.5f}) {
     for (int desired : {-1,1}) {
       MonitorInfo mon;
-      mon.rect = RectI(-1500,-300,-900,600);
-      mon.work = RectI(-1500,-300,-900,550);
+      mon.rect = RectI(-1500,-300,-1500 + static_cast<int>(600*scale),600);
+      mon.work = mon.rect;
+      mon.work.bottom = 550;
       mon.scale = scale;
       const std::vector<MonitorInfo> ms{mon};
-      const std::vector<SnowmanSpot> spots{{23,Vec2(-1200.f,430.f),0}};
+      const std::vector<SnowmanSpot> spots{{23,Vec2(-1500.f+300.f*scale,430.f),0}};
       ActorSystem a;
       for (int seed=0; seed<256; ++seed) {
         a = ActorSystem();
@@ -64,4 +65,18 @@ TEST(yeti_reduced_motion_uses_a_still_per_phase) {
     y.phaseSeconds=0.6f;
     CHECK(YetiPoseFrame(y,true)==still);
   }
+}
+
+TEST(yeti_reduced_motion_blocks_automatic_but_preserves_manual_visit) {
+  MonitorInfo m; m.rect=m.work=RectI(0,0,800,600); m.scale=1;
+  std::vector<SnowmanSpot> targets{{12,Vec2(250.f,400.f),0}};
+  ActorSystem a;
+  ActorSettings settings;
+  settings.santa=settings.train=false; settings.reducedMotion=true;
+  a.configure(settings);
+  a.update(0.,0.f,{m},targets);
+  a.update(200.,1.f/60,{m},targets);
+  CHECK(!a.anyActive());
+  CHECK(a.trigger(ActorKind::Yeti,201.,{m},targets));
+  CHECK(a.yeti().active);
 }
