@@ -231,8 +231,9 @@ struct SnowmanProp {
   Vec2 pos;            // world position of the part's pivot
   float vx = 0.f, vy = 0.f;
   float rot = 0.f, vr = 0.f;  // the tumble that stays frozen once it lands
-  float size = 1.f;    // draw scale in px: the same multiplier the snowman used
+  float size = 1.f;    // physical pixels per DIP of the original Frost V9 artwork
   float life = 0.f, maxLife = 6.f;
+  int hatVariant = 1;  // preserve top hat, beanie or bucket when shattered
   int palette = 0;     // hat / scarf colour index
   bool landed = false;
 };
@@ -327,9 +328,8 @@ inline constexpr SnowmanBox kSnowmanTopHatRect{-0.063f, -0.995f, 0.063f, -0.866f
 struct SnowmanHitShape {
   Vec2 base;
   float height = 0.f, angle = 0.f;
-  SnowmanParts body;
-  SnowmanBox hatRect{};
-  float hatScale = 1.f, hatPivotY = 0.f, hatTilt = 0.f, hatDrop = 0.f;
+  float bottomScale=0.f,headScale=0.f,bottomY=-40.f,headY=-97.f;
+  SnowmanBox hatRect{};  // canonical Frost DIP coordinates
   bool contains(Vec2 screen) const;
 };
 SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float height,

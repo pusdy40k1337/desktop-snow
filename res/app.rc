@@ -2,6 +2,7 @@
 #include "rail_crew_ids.h"
 IDR_RAIL_CREW_ATLAS RCDATA "rail_crew.png"
 
+4303 RCDATA "frost_snowman/parts.png"
 4301 RCDATA "frost_v9/frames.bin"
 4302 RCDATA "frost_v9/dictionary.png"
 

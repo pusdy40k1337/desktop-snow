@@ -4,6 +4,7 @@
 // every function composes its own local transform with the current one and
 // restores it before returning.
 #pragma once
+#include "gfx_frost_snowman.h"
 #include "gfx_frost.h"
 #include "gfx_common.h"
 #include "gfx_decor_shapes.h"
@@ -28,6 +29,7 @@ class DecorRenderer {
   // Must be called whenever the device context is (re)created; drops caches.
   void Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory);
 
+  bool DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle=0, int palette=-1, float alpha=1);
   FrostRenderer frost;
 
   // base = bottom centre of the trunk, height = full tree height in px
@@ -91,6 +93,7 @@ class DecorRenderer {
   void glow(const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float opacity);
   void drawIcon(Tool tool, float cx, float cy, float size, const DecorFrame& f);
 
+  FrostSnowmanArt snowmanArt_;
   ID2D1DeviceContext* dc_ = nullptr;
   ID2D1Factory1* factory_ = nullptr;
   SolidBrush brush_;

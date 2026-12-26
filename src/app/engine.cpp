@@ -274,7 +274,7 @@ struct Engine::Impl {
   std::unordered_map<uint32_t, double> treeGrow;
   // Optional PNG overrides from <exe dir>\assets (see assets/README.md).
   struct Sprites {
-    ComPtr<ID2D1Bitmap1> tree, snowman, train;
+    ComPtr<ID2D1Bitmap1> tree, train;
   } sprites;
   void LoadSprites();
   ComPtr<ID2D1Bitmap1> LoadPng(const std::wstring& path);
@@ -736,7 +736,6 @@ void Engine::Impl::LoadSprites() {
   if (opts.harness) return;
   std::wstring dir = ExeDir() + L"\\assets\\";
   sprites.tree = LoadPng(dir + L"tree.png");
-  sprites.snowman = LoadPng(dir + L"snowman.png");
   sprites.train = LoadPng(dir + L"train.png");
 }
 
@@ -2172,9 +2171,7 @@ void Engine::Impl::UpdateKnocks(double now) {
 
 RectI Engine::Impl::SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flying) const {
   const float throwMargin = flying ? 240.f : 0.f;
-  const auto sprite = sprites.snowman ? sprites.snowman->GetSize() : D2D1::SizeF(0.f, 0.f);
-  const float spriteHalf = sprite.height > 0.f ? sprite.width / sprite.height * 0.5f : 0.f;
-  const float halfWidth = dr.height * (std::max(0.65f, spriteHalf) + std::abs(std::sin(dr.wobble))) + 8.f;
+  const float halfWidth = dr.height * (0.65f + std::abs(std::sin(dr.wobble))) + 8.f;
   return CanvasObjectBounds(base.x, base.y, halfWidth + throwMargin,
                             dr.height * 1.25f + 8.f + throwMargin, dr.height * 0.5f + 8.f);
 }
@@ -2193,10 +2190,6 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
     decorR.DrawSnowman(f, *dr.sm, p, dr.height, 1.f, 0.f, false, 99.f, &growth);
   } else if (flying) {
     decorR.DrawSnowmanBroken(f, *dr.sm, p, dr.height, age, knock->second.dir, knock->second.seed);
-  } else if (sprites.snowman && dr.sm->rBottom <= 0.01f) {
-    // The PNG asset only replaces classic snowmen; snowmen built from rolled
-    // balls are drawn procedurally so the staged dressing stays visible.
-    DrawSprite(sprites.snowman.Get(), dr.base.x, dr.base.y, dr.height * easeOutCubic(dr.build), false, dr.wobble, 1.f);
   } else {
     decorR.DrawSnowman(f, *dr.sm, p, dr.height, dr.build, dr.wobble, c.decorateMode && c.hoverId == dr.sm->id,
                        dr.dress);
