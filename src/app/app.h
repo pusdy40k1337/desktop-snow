@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #include "../core/fullscreen.h"
 #include "../core/settings.h"
@@ -139,6 +140,15 @@ class App {
   bool decorate_ = false;
   Tool tool_ = Tool::Tree;
   std::vector<HWND> catchers_;
+  void UpdateCatcherRegions(bool fresh = false);
+  struct CatcherClip {
+    std::vector<MaskPart> bodies;
+    std::vector<RectI> ui;
+    RectI work;
+    bool ready = false;
+  };
+  std::unordered_map<HWND, CatcherClip> catcherClips_;
+
   uint32_t hoverId_ = 0;
   DecorSelection decorSelection_;
   bool dragging_ = false, pressed_ = false;

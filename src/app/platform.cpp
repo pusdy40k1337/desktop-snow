@@ -3,7 +3,6 @@
 
 #include "../core/fullscreen.h"
 #include "../core/resize.h"
-#include "../core/train_visibility.h"
 
 #include <dwmapi.h>
 #include <shellscalingapi.h>
@@ -245,49 +244,6 @@ std::optional<RectI> ReadExtendedFrame(HWND hwnd) {
   if (FAILED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect)))) return std::nullopt;
   const RectI result(rect.left, rect.top, rect.right, rect.bottom);
   return result.empty() ? std::nullopt : std::optional<RectI>{result};
-}
-
-std::vector<TrainWindow> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds) {
-  std::vector<TrainWindow> coverage;
-  struct Context {
-    RectI strip;
-    HWND dragging;
-    const RectI* dragBounds;
-    std::vector<TrainWindow>& coverage;
-  } context{strip, dragging, dragBounds, coverage};
-  EnumWindows(
-      [](HWND hwnd, LPARAM param) -> BOOL {
-        auto& ctx = *reinterpret_cast<Context*>(param);
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
-        std::string cls = WindowClass(hwnd);
-        if (!IsTrainOccluderClass(cls)) return TRUE;
-
-        RectI bounds;
-        if (hwnd == ctx.dragging && ctx.dragBounds) {
-          bounds = *ctx.dragBounds;
-        } else {
-          RECT frame{};
-          const bool measured = hwnd == ctx.dragging
-              ? SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))
-              : GetFrameBounds(hwnd, frame);
-          if (!measured) return TRUE;
-          bounds = RectI(frame.left, frame.top, frame.right, frame.bottom);
-        }
-        if (!ctx.strip.intersects(bounds)) return TRUE;
-        DWORD cloaked = 0;
-        std::optional<bool> cloakState;
-        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))))
-          cloakState = cloaked != 0;
-        BYTE alpha = 255;
-        DWORD flags = 0;
-        if ((GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) &&
-            GetLayeredWindowAttributes(hwnd, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
-          return TRUE;
-        ctx.coverage.push_back({bounds, std::move(cls), true, false, cloakState});
-        return TRUE;
-      },
-      reinterpret_cast<LPARAM>(&context));
-  return coverage;
 }
 
 HWND WindowInMoveSize() {

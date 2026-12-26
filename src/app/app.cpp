@@ -166,6 +166,7 @@ void App::PushConfig() {
   // Keep the decorate layer above everything (the snow overlay may be shown or
   // re-stacked by the engine thread at any moment).
   if (decorate_) {
+    UpdateCatcherRegions();
     for (HWND h : catchers_)
       SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
   }
@@ -924,6 +925,39 @@ UiStatus App::Status() {
 
 // ---------------------------------------------------------- decorate mode
 
+void App::UpdateCatcherRegions(bool fresh) {
+  if (catchers_.empty()) return;
+  std::vector<MaskPart> bodies;
+  if (fresh) {
+    // A maximized app may have paused the render loop before entering edit mode.
+    if (const auto snap = tracker_.Snapshot())
+      for (const auto& item : snap->desktopBodies) AppendLiveSceneBody(item, bodies);
+  } else engine_.GetDesktopMask(bodies);
+  for (HWND h : catchers_) {
+    const HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    RECT raw{};
+    if (!GetMonitorInfoW(mon, &mi) || !GetWindowRect(h, &raw)) continue;
+    const RectI monitor(raw.left, raw.top, raw.right, raw.bottom);
+    const RectI work(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+    const float dpi = MonitorScale(mon);
+    const auto pal = LayoutPalette(work, dpi, state_.settings.paletteLeft, state_.settings.paletteTop);
+    const auto pad = [](RectI r) { return RectI(r.left-8, r.top-8, r.right+8, r.bottom+8); };
+    std::vector<RectI> ui{pad(pal.bar), pad(HintRect(work, pal.bar, dpi))};
+    const auto sel = SelectionControls(mon, work, dpi);
+    if (!sel.toolbar.empty() && !dragging_) ui.push_back(sel.toolbar);
+    if (colorPopup_.open && work.contains(colorPopup_.at.x, colorPopup_.at.y))
+      ui.push_back(pad(LayoutColorPicker(colorPopup_.at.x, colorPopup_.at.y, work, dpi).bar));
+    auto& prev = catcherClips_[h];
+    if (prev.ready && prev.bodies == bodies && prev.ui == ui && prev.work == work) continue;
+    HRGN clip = DesktopInputRegion(monitor, work, bodies, ui);
+    if (!clip) continue;
+    if (!SetWindowRgn(h, clip, TRUE)) { DeleteObject(clip); continue; }
+    prev = {bodies, std::move(ui), work, true};
+  }
+}
+
 void App::EnterDecorate() {
   if (decorate_ || opts_.harness) return;
   decorate_ = true;
@@ -939,11 +973,12 @@ void App::EnterDecorate() {
                              WS_POPUP, r.left, r.top, r.width(), r.height(), nullptr, nullptr,
                              GetModuleHandleW(nullptr), nullptr);
     if (!h) continue;
-    // A faint dim marks the mode and makes the whole screen clickable.
+    // Faint dim on editable desktop space. Native region holes leave apps interactive.
     SetLayeredWindowAttributes(h, 0, 48, LWA_ALPHA);
     HWND above = (i < overlays.size() && IsWindowVisible(overlays[i])) ? overlays[i] : HWND_TOPMOST;
-    SetWindowPos(h, above, r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW);
     catchers_.push_back(h);
+    UpdateCatcherRegions(true);
+    SetWindowPos(h, above, r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW);
   }
   if (!catchers_.empty()) SetForegroundWindow(catchers_.front());
   PushConfig();
@@ -959,6 +994,7 @@ void App::ExitDecorate() {
   if (GetCapture()) ReleaseCapture();
   for (HWND h : catchers_) DestroyWindow(h);
   catchers_.clear();
+  catcherClips_.clear();
   hoverId_ = 0;
   decorSelection_ = {};
   PushConfig();
@@ -966,6 +1002,7 @@ void App::ExitDecorate() {
 }
 
 int App::HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree) {
+  if (engine_.DesktopPointCovered(pt)) return -1;  // never pick a hidden object through an app
   engine_.GetDecorLayout(layout);
   const Vec2 point(static_cast<float>(pt.x), static_cast<float>(pt.y));
   // Frontmost items take precedence; the native overlay remains click-through
@@ -1509,7 +1546,7 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         // Hat/scarf tool: a click on an existing snowman (its hat sits a little
         // above the body box) or on an already placed free hat/scarf selects it
         // and opens the colour popup again - never spawns a duplicate.
-        if (tool_ == Tool::Hat || tool_ == Tool::Scarf) {
+        if ((tool_ == Tool::Hat || tool_ == Tool::Scarf) && !engine_.DesktopPointCovered(pt)) {
           const FreeKind wantKind = tool_ == Tool::Hat ? FreeKind::Hat : FreeKind::Scarf;
           std::vector<DecorLayoutItem> lay;
           engine_.GetDecorLayout(lay);
@@ -1726,6 +1763,9 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_APP_SECOND_INSTANCE:
       // Started again (START.cmd twice, autostart + manual): show the settings.
       if (!opts_.harness) settingsWnd_.Show();
+      return 0;
+    case WM_APP_SCENE_MASK:
+      if (decorate_) UpdateCatcherRegions();
       return 0;
     case WM_APP_FOREGROUND:
       CheckFullscreen();

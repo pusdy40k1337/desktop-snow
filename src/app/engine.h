@@ -113,6 +113,8 @@ class Engine {
   void SetDecor(const DecorState& decor);
   void Command(EngineCommand c);
   void TriggerSnowplow();
+  void GetDesktopMask(std::vector<MaskPart>& out);
+  bool DesktopPointCovered(POINT pt);
   void GetDecorLayout(std::vector<DecorLayoutItem>& out);
   void TakeSnowmanUpdates(std::vector<SnowmanUpdate>& out);
   void TakeSnowballSpawns(std::vector<SnowballSnowmanSpawn>& out);

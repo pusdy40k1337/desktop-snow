@@ -262,7 +262,10 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, 
       const bool root = ancestor == hwnd;
       if (!root && event != EVENT_OBJECT_HIDE) return;
       if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_CLOAKED) canvases_.HostHidden(hwnd);
-      else if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_UNCLOAKED) canvases_.RepairOrder();
+      else if (event == EVENT_OBJECT_SHOW || event == EVENT_OBJECT_UNCLOAKED) {
+        canvases_.RepairOrder();
+        AddBodyDuringResize(hwnd);
+      }
       dirtyStructure_ = true;
       if (root && event != EVENT_OBJECT_CREATE) PostFullscreenCheck();
       return;
@@ -275,6 +278,7 @@ void WindowTracker::Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, 
     case EVENT_SYSTEM_MINIMIZESTART:
     case EVENT_SYSTEM_MINIMIZEEND:
       if (event == EVENT_SYSTEM_MINIMIZESTART) canvases_.HostHidden(hwnd);
+      else AddBodyDuringResize(hwnd);
       dirtyStructure_ = true;
       PostFullscreenCheck();
       return;
@@ -300,6 +304,23 @@ void WindowTracker::Publish(std::shared_ptr<TrackerSnapshot> snap) {
   }
 }
 
+// During a drag the engine deliberately suspends full snow-surface scans.
+// Admit a newly shown/restored body from its event without enumerating every
+// window or changing snow physics. Hidden/destroyed HWNDs fail the live check.
+void WindowTracker::AddBodyDuringResize(HWND hwnd) {
+  if (measurementMode_ || !resizing_.load() || !hwnd) return;
+  const auto prev = Snapshot();
+  if (!prev) return;
+  SceneBody b;
+  if (!MeasureSceneBody(hwnd, g_ownPid, settingsWindow_.load(), b)) return;
+  auto next = std::make_shared<TrackerSnapshot>(*prev);
+  const auto existing = std::find_if(next->desktopBodies.begin(), next->desktopBodies.end(),
+                                     [hwnd](const SceneBody& item) { return item.hwnd == hwnd; });
+  if (existing == next->desktopBodies.end()) next->desktopBodies.push_back(std::move(b));
+  else *existing = std::move(b);
+  Publish(std::move(next));
+}
+
 void WindowTracker::FullRebuild() {
   canvases_.Refresh();
   auto snap = std::make_shared<TrackerSnapshot>();
@@ -311,6 +332,10 @@ void WindowTracker::FullRebuild() {
   EnumWindows(
       [](HWND hwnd, LPARAM lp) -> BOOL {
         auto* c = reinterpret_cast<Ctx*>(lp);
+        SceneBody body;
+        if (!c->tracker->measurementMode_ &&
+            MeasureSceneBody(hwnd, g_ownPid, c->tracker->settingsWindow_.load(), body))
+          c->snap->desktopBodies.push_back(std::move(body));
         TrackedWindow w;
         if (c->tracker->Describe(hwnd, w)) {
           w.z = c->z++;

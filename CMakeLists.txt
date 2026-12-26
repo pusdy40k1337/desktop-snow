@@ -84,6 +84,17 @@ if(WIN32)
     endif()
   endif()
 
+  if(SNOW_BUILD_TESTS)
+    add_executable(desktop_mask_probe tests/windows/desktop_mask_probe.cpp src/app/scene_composite.cpp
+                                      src/app/scene_windows.cpp src/app/platform.cpp)
+    target_link_libraries(desktop_mask_probe PRIVATE snowcore d3d11 dxgi d2d1 shcore dwmapi
+                                                     user32 gdi32 shell32 ole32 uuid advapi32)
+    if(MINGW)
+      target_link_options(desktop_mask_probe PRIVATE -static)
+    endif()
+    add_test(NAME desktop_mask_probe COMMAND desktop_mask_probe)
+  endif()
+
   # Shown in the log and in harness results so a report names its build (CI sets the commit).
   if(DEFINED ENV{SNOW_BUILD_ID} AND NOT "$ENV{SNOW_BUILD_ID}" STREQUAL "")
     set(SNOW_BUILD_ID "$ENV{SNOW_BUILD_ID}")

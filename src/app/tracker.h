@@ -2,6 +2,7 @@
 #pragma once
 #include "platform.h"
 #include "platform_canvas.h"
+#include "scene_windows.h"
 
 #include "../core/resize.h"
 
@@ -32,6 +33,7 @@ struct TrackedWindow {
 struct TrackerSnapshot {
   uint64_t seq = 0;
   double time = 0;
+  std::vector<SceneBody> desktopBodies; // graphics only, never passed to World::update
   std::vector<TrackedWindow> windows;  // z-order, topmost first
 };
 
@@ -67,6 +69,7 @@ class WindowTracker {
                                        DWORD, DWORD eventTime);
   void ThreadMain();
   void Handle(DWORD event, HWND hwnd, LONG idObject, LONG idChild, DWORD eventTime);
+  void AddBodyDuringResize(HWND hwnd);
   void FullRebuild();
   void Publish(std::shared_ptr<TrackerSnapshot> snap);
   // Asks the app to re-check fullscreen (rate limited; a timer catches the rest).

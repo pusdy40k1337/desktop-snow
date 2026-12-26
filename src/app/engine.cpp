@@ -37,12 +37,12 @@
 #include "../core/actors.h"
 #include "gfx_snowman_impact.h"
 #include "gfx_rail_crew.h"
+#include "scene_composite.h"
 #include "../core/drag_motion.h"
 #include "../core/motion.h"
 #include "../core/pacing.h"
 #include "../core/shared_stats.h"
 #include "../core/theme.h"
-#include "../core/train_visibility.h"
 #include "../core/world.h"
 #include "../core/window_canvas.h"
 #include "gfx_common.h"
@@ -108,7 +108,7 @@ struct PileGeom {
 };
 
 struct CanvasObject {
-  enum class Kind { Ball, Snowman, Sparkle };
+  enum class Kind { Ball, Sparkle };
   Kind kind;
   size_t index;
   uint32_t id;
@@ -209,6 +209,7 @@ struct Engine::Impl {
   uint64_t decorVer = 0;
   std::deque<EngineCommand> cmds;
   std::vector<DecorLayoutItem> layout;
+  std::vector<MaskPart> publishedMask;
   std::vector<SnowmanUpdate> updates;
   std::vector<HWND> overlayHwnds;
   HANDLE wake = nullptr;
@@ -294,6 +295,7 @@ struct Engine::Impl {
   std::vector<SnowmanImpact> vehicleImpacts;
   TrainState previousImpactTrain;
   bool DrawVehicleSnowmanImpacts(const Overlay& ov, const gfx::DecorFrame& f);
+  std::vector<MaskPart> sceneMask;   // sampled once per frame, shared by all monitors
   std::vector<HWND> destroyedTmp;
 
   // Snowballs: a ball rolled out of a drift stays on the edge after the mouse
@@ -562,6 +564,16 @@ void Engine::TriggerSnowplow() { Command(EngineCommand::Snowplow); }
 void Engine::GetDecorLayout(std::vector<DecorLayoutItem>& out) {
   std::lock_guard<std::mutex> lock(impl_->mu);
   out = impl_->layout;
+}
+
+void Engine::GetDesktopMask(std::vector<MaskPart>& out) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  out = impl_->publishedMask;
+}
+
+bool Engine::DesktopPointCovered(POINT pt) {
+  std::lock_guard<std::mutex> lock(impl_->mu);
+  return InsideDesktopBody(impl_->publishedMask, pt.x, pt.y);
 }
 
 void Engine::TakeSnowmanUpdates(std::vector<SnowmanUpdate>& out) {
@@ -1634,18 +1646,8 @@ Color Engine::Impl::SnowColor() const {
 }
 
 void Engine::Impl::ClearWindowRect(const RectI& rect, float cornerRadius) {
-  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-  D2D1_RECT_F r = D2D1::RectF(static_cast<float>(rect.left), static_cast<float>(rect.top),
-                              static_cast<float>(rect.right), static_cast<float>(rect.bottom));
-  if (cornerRadius > 0.5f) {
-    dc->FillRoundedRectangle(D2D1::RoundedRect(r, cornerRadius, cornerRadius),
-                             brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)));
-  } else {
-    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-    dc->FillRectangle(r, brush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f)));
-    dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-  }
-  dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+  const MaskPart part{rect, cornerRadius};
+  gfx::ClearWindowBodies(dc.Get(), brush(D2D1::ColorF(0.f,0.f,0.f,0.f)), rect, {&part, 1});
 }
 
 void Engine::Impl::BuildPileGeom(const Surface& s, PileGeom& g) {
@@ -2543,16 +2545,6 @@ void Engine::Impl::DestroyCanvases() {
 void Engine::Impl::CollectCanvasObjects(const WindowInput& window, double now, CanvasPaint& paint) {
   const Vec2 origin(static_cast<float>(window.rect.left), static_cast<float>(window.rect.top));
   const auto* surface = world.surface(window.id);
-  for (size_t i = 0; i < snowmenDraw.size(); ++i) {
-    const SnowmanDraw& dr = snowmenDraw[i];
-    if (dr.surfaceId != window.id) continue;
-    if (deadSnowmen.count(dr.sm->id)) continue;
-    paint.bounds = UnionCanvasBounds(paint.bounds, SnowmanFootprint(dr, dr.local, false));
-    paint.objects.push_back({CanvasObject::Kind::Snowman, i, dr.sm->id, dr.local, dr.height,
-                             dr.build, dr.wobble, 0.0});
-    paint.decorVersion = seenDecor;
-    paint.hover = c.decorateMode ? c.hoverId : 0;
-  }
   if (surface && surface->active) {
     for (size_t i = 0; i < balls.size(); ++i) {
       const Ball& b = balls[i];
@@ -2624,7 +2616,6 @@ bool Engine::Impl::PaintCanvas(LocalCanvas& canvas, const CanvasPaint& paint, co
     for (const auto& object : paint.objects) {
       switch (object.kind) {
         case CanvasObject::Kind::Ball: DrawBall(balls[object.index], viewport, f); break;
-        case CanvasObject::Kind::Snowman: DrawSnowman(snowmenDraw[object.index], viewport, f); break;
         case CanvasObject::Kind::Sparkle: DrawSparkle(world.sparkles()[object.index], viewport, now); break;
       }
     }
@@ -2922,13 +2913,13 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         content = true;
       }
     }
-    for (const auto& dr : snowmenDraw)
-      if (!dr.surfaceId) content = DrawSnowman(dr, ov.rect, f) || content;
+    // Window-anchored snowmen still use the host edge for physics and placement.
+    // Paint them here too: a native pile canvas sits above its own HWND and
+    // would put the snowman over apps below that host in the z-order.
+    for (const auto& dr : snowmenDraw) content = DrawSnowman(dr, ov.rect, f) || content;
     for (const auto& w : inputs) {
       if (!w.isTaskbar) continue;
       const auto drawTaskbarDecor = [&]() {
-        for (const auto& dr : snowmenDraw)
-          if (dr.surfaceId == w.id) content = DrawSnowman(dr, ov.rect, f) || content;
         for (const auto& ball : balls)
           if (BallCanvasHost(ball) == w.id) content = DrawBall(ball, ov.rect, f) || content;
       };
@@ -2957,11 +2948,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       const RectI strip(ov.rect.left, std::max(ov.rect.top, static_cast<int>(std::floor(tr.groundY - height))),
                         ov.rect.right, std::min(ov.rect.bottom, static_cast<int>(tr.groundY)));
       if (!strip.empty()) {
-        const auto drag = std::find_if(inputs.begin(), inputs.end(), [&](const WindowInput& w) {
-          return w.id == reinterpret_cast<uintptr_t>(moveCand_);
-        });
-        const auto windows = TrainWindowCoverage(strip, moveCand_, drag != inputs.end() ? &drag->rect : nullptr);
-        // The train is part of the shared guest layer above this block.
+        // Same desktop pass as the crew, plow, visitors and all destruction effects.
         if (sprites.train)
           DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, spriteHeight, tr.dir < 0,
                      0.f, 1.f);
@@ -3018,40 +3005,13 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         content = true;
       }
     };
-    // Trails stay on the desktop layer. Impact groups are composited after its mask.
-    const std::span<const BallDebris> debris(ballDebris);
-    auto drawGroups = [&](bool impacts) {
-      for (size_t first = 0; first < debris.size();) {
-        const uint64_t host = debris[first].host;
-        size_t end = first + 1;
-        while (end < debris.size() && debris[end].host == host) ++end;
-        const auto group = debris.subspan(first, end - first);
-        first = end;
-        if ((host != 0) != impacts) continue;
-        if (!host) {
-          drawDebris(group, ov.rect);
-          continue;
-        }
-        RectI bounds;
-        for (const auto& p : group) {
-          const float extent = p.r * 2.f;
-          bounds = UnionCanvasBounds(bounds, CanvasObjectBounds(p.x, p.y, extent, extent, extent));
-        }
-        for (const auto& band : BurstVisibleBands(bounds.intersect(ov.rect), host, inputs, menuRects)) {
-          dc->PushAxisAlignedClip(D2D1::RectF(static_cast<float>(band.left), static_cast<float>(band.top),
-                                              static_cast<float>(band.right), static_cast<float>(band.bottom)),
-                                  D2D1_ANTIALIAS_MODE_ALIASED);
-          drawDebris(group, band);
-          dc->PopAxisAlignedClip();
-        }
-      }
-    };
+    // All destruction effects (including impacts annotated with a physics host)
+    // belong below app bodies. No draw following the mask may paint world objects.
+    drawDebris(ballDebris, ov.rect);
     dc->SetTransform(base);
-    drawGroups(false);
-    // Desktop-level content is painted behind the measured visible window bodies.
-    for (const auto& w : inputs)
-      if (!w.isTaskbar && w.rect.intersects(ov.rect)) ClearWindowRect(w.rect, w.cornerRadius);
-    drawGroups(true);
+    gfx::ClearWindowBodies(dc.Get(), brush(D2D1::ColorF(0.f,0.f,0.f,0.f)), ov.rect, sceneMask);
+    for (const auto& r : menuRects)
+      if (r.intersects(ov.rect)) ClearWindowRect(r, 0.f);
     if (c.decorateMode && DrawDecorateUi(ov)) content = true;
   }
   if ((c.settings.debugOverlay || opts.debug) && !opts.harness && DrawDebug(ov, ft)) content = true;
@@ -3917,6 +3877,9 @@ bool Engine::Impl::Frame(FrameTiming ft) {
   UpdateDecor(ft.target);
   UpdateKnocks(ft.target, simDt);
   ScanPopupMenus(ft.target);
+  sceneMask.clear();
+  if (!opts.harness && snap)
+    for (const auto& body : snap->desktopBodies) AppendLiveSceneBody(body, sceneMask);
   prevSimTime = ft.target;
 
   const bool canvasPainted = RenderCanvases(ft);
@@ -3941,6 +3904,10 @@ bool Engine::Impl::Frame(FrameTiming ft) {
   if (!opts.harness) {
     std::lock_guard<std::mutex> lock(mu);
     layout = layoutLocal;
+    if (publishedMask != sceneMask) {
+      publishedMask = sceneMask;
+      if (c.decorateMode && notify) PostMessageW(notify, WM_APP_SCENE_MASK, 0, 0);
+    }
   }
   if (frameTrace && monitorPresented)
     std::fprintf(frameTrace, "%llu,%.4f\n", static_cast<unsigned long long>(frameNo), ft.sample * 1000.0);

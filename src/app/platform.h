@@ -14,12 +14,12 @@
 #include <string>
 #include <vector>
 
-#include "../core/train_visibility.h"
 #include "../core/world.h"
 
 namespace snow::win {
 
 // Custom messages posted to the control window.
+constexpr UINT WM_APP_SCENE_MASK = WM_APP + 7;
 constexpr UINT WM_APP_TRAY = WM_APP + 1;
 constexpr UINT WM_APP_FOREGROUND = WM_APP + 2;
 constexpr UINT WM_APP_DECOR_UPDATE = WM_APP + 3;
@@ -60,7 +60,6 @@ std::wstring LegacySettingsPath();  // the Electron app's settings.json
 // Visible frame bounds (no invisible resize borders). Falls back to GetWindowRect.
 bool GetFrameBounds(HWND hwnd, RECT& out);
 std::optional<RectI> ReadExtendedFrame(HWND hwnd);
-std::vector<TrainWindow> TrainWindowCoverage(RectI strip, HWND dragging, const RectI* dragBounds);
 // Physical left button as seen by the low-level hook (GetAsyncKeyState stays 0
 // when the hook swallows a click).
 bool HookLeftButtonDown();
