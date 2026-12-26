@@ -74,7 +74,17 @@ TEST(crew_cleanup_after_tail_and_two_consecutive_passes) {
     auto first=visit(m,dir,0.f);
     pass.observe(first,mons,.1f,true);
     auto l=pass.layout(m.rect,false);
-    CHECK(l.ready>0.f && l.ready<l.count);
+    CHECK(l.ready==0.f);
+    const auto partial=visit(m,dir,.025f);
+    pass.observe(partial,mons,.025f,true);
+    l=pass.layout(m.rect,false);
+    CHECK(l.ready>0.f && l.ready<1.f);
+    const auto firstRail=visit(m,dir,.084f);
+    pass.observe(firstRail,mons,.059f,true);
+    l=pass.layout(m.rect,false);
+    CHECK(l.ready>=1.f && l.ready<l.count);
+    const float axle=firstRail.x-dir*12.f*firstRail.length/316.f;
+    CHECK(dir>0 ? axle<m.rect.left : axle>m.rect.right);
     auto tr=visit(m,dir,(m.rect.width()+330.f*m.scale-1.f)/(120.f*m.scale));
     pass.observe(tr,mons,1.6f,true);
     l=pass.layout(m.rect,false);

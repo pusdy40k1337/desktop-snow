@@ -60,11 +60,14 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
   const float nose = (last_.dir > 0 ? last_.x-rect.left : rect.right-last_.x)/r.scale;
   const bool clearing = after_ >= 0.f;
   // Windows starts the nose at the desktop edge at t=0. Never insert the
-  // Mac's 4.35 s stationary departure. The entrance crew is already leading;
-  // the rest follows the two construction fronts / tool strokes. A jump in
-  // position catches up directly, not through a backlog of frame events.
+  // Mac's 4.35 s stationary departure. The first native wheel is 12 design
+  // points behind the nose (= 10.03 railway-art points). Start genuinely
+  // empty; finish the first joint during that existing free travel. Grow the
+  // rest of the lead over half a second, not in one frame or by holding stock.
   const float lead = 92.f;
-  const float install = std::clamp(std::max(half*ramp(t, 0.f, 3.46f), nose+lead), 0.f, half);
+  const float target = std::clamp(std::max(half*ramp(t, 0.f, 3.46f), nose+lead), 0.f, half);
+  const float wheelFloor = ramp(nose, 0.f, 8.f)*std::max(0.f, nose+r.spacing+2.f);
+  const float install = std::min(target, std::max(wheelFloor, target*ramp(t, 0.f, .58f)));
   const float frontier = clearing ? half*(1.f-ramp(after_, .2f, 2.42f)) : install;
   r.ready = std::min(static_cast<float>(r.count), frontier/r.spacing);
   if (frontier >= half) r.ready = static_cast<float>(r.count);
@@ -85,7 +88,7 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
     const float phase = flag ? ramp(done, -.05f, .17f)*.5f : step*.5f;
     w.frame = reduced ? (flag ? 5 : 0) : std::min(11, static_cast<int>(12.f*(phase-std::floor(phase))));
     const float opacity = clearing ? ramp(after_, 0.f, .25f)*(1.f-ramp(after_, 2.05f, 2.36f))
-                                   : (1.f-ramp(done, .38f, .69f));
+                                   : ramp(t, 0.f, .16f)*(1.f-ramp(done, .38f, .69f));
     const float clearance = last_.dir > 0 ? w.x-nose : r.width-w.x-nose;
     w.opacity = opacity*(clearing ? 1.f : ramp(clearance, 44.f, 60.f));
     w.sink = reduced ? 0.f : 65.f*(1.f-w.opacity);
