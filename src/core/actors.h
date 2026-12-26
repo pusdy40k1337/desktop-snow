@@ -36,6 +36,8 @@ struct TrainState {
   double t = 0;       // seconds since start (smoke puffs)
 };
 
+constexpr float kYetiWalkDipsPerSecond = 170.f;
+
 struct YetiState {
   bool active = false;
   int monitor = 0;
@@ -43,9 +45,9 @@ struct YetiState {
   float x = 0, groundY = 0;
   float lift = 0;     // px above the ground (jump)
   int dir = 1;        // facing
-  float walk = 0;     // walk cycle phase
+  float phaseSeconds = 0;  // visual clock local to current behavior
+  bool didLand = false;    // distinguishes a landing from losing the target
   float scale = 1;
-  float shrug = 0;    // 0..1
   uint32_t target = 0;
   float targetX = 0, targetY = 0;
 };

@@ -270,7 +270,7 @@ struct Engine::Impl {
   std::unordered_map<uint32_t, double> treeGrow;
   // Optional PNG overrides from <exe dir>\assets (see assets/README.md).
   struct Sprites {
-    ComPtr<ID2D1Bitmap1> tree, snowman, santa, train, yeti;
+    ComPtr<ID2D1Bitmap1> tree, snowman, santa, train;
   } sprites;
   void LoadSprites();
   ComPtr<ID2D1Bitmap1> LoadPng(const std::wstring& path);
@@ -733,7 +733,6 @@ void Engine::Impl::LoadSprites() {
   sprites.snowman = LoadPng(dir + L"snowman.png");
   sprites.santa = LoadPng(dir + L"santa.png");
   sprites.train = LoadPng(dir + L"train.png");
-  sprites.yeti = LoadPng(dir + L"yeti.png");
 }
 
 // Draws a sprite with its bottom centre at (cx, bottom), scaled to `height`.
@@ -2863,10 +2862,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     if (actors.yeti().active && actors.yeti().monitor == idx) {
       const YetiState& y = actors.yeti();
-      if (sprites.yeti)
-        DrawSprite(sprites.yeti.Get(), y.x, y.groundY - y.lift, 110.f * y.scale, y.dir < 0, 0.f, 1.f);
-      else
-        decorR.DrawYeti(f, y);
+      decorR.DrawYeti(f, y);
       content = true;
     }
     if (actors.santa().active && actors.santa().monitor == idx) {

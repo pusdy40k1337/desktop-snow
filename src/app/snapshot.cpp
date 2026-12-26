@@ -216,7 +216,7 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId) {
     yeti.x = 820.f;
     yeti.groundY = kH - 48.f;
     yeti.dir = 1;
-    yeti.walk = 0.3f;
+    yeti.phaseSeconds = 0.3f;
     yeti.phase = 1;
     r.DrawYeti(f, yeti);
 

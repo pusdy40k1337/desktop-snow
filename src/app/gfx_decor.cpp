@@ -43,23 +43,6 @@ constexpr float kHatDy = -0.24f;
 constexpr float kTrimTop = -0.90f, kTrimBottom = -0.46f;
 constexpr float kPomX = 1.78f, kPomY = -0.86f + kHatDy;
 
-ComPtr<ID2D1PathGeometry> BuildFur(ID2D1Factory1* fac, float cx, float cy, float rx, float ry, int n, float inner,
-                                   float jitter, int seed) {
-  PathBuilder pb(fac);
-  for (int k = 0; k < n; ++k) {
-    const float a0 = 2.f * kPi * static_cast<float>(k) / static_cast<float>(n);
-    const float a1 = a0 + kPi / static_cast<float>(n);
-    const float a2 = a0 + 2.f * kPi / static_cast<float>(n);
-    const float j0 = 1.f + jitter * (Hash01(k + seed * 131) - 0.5f) * 2.f;
-    const float j2 = 1.f + jitter * (Hash01(((k + 1) % n) + seed * 131) - 0.5f) * 2.f;
-    if (k == 0) pb.begin(cx + rx * j0 * std::cos(a0), cy + ry * j0 * std::sin(a0));
-    pb.line(cx + rx * inner * std::cos(a1), cy + ry * inner * std::sin(a1));
-    pb.line(cx + rx * j2 * std::cos(a2), cy + ry * j2 * std::sin(a2));
-  }
-  pb.end();
-  return pb.finish();
-}
-
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -84,9 +67,7 @@ void DecorRenderer::Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory) {
   santaHat_.Reset();
   elfEar_.Reset();
   elfHat_.Reset();
-  yetiBody_.Reset();
-  yetiHead_.Reset();
-  yetiHorn_.Reset();
+  yetiPainter_.Reset();
   brush_.reset(dc);
   spray_.Reset();
 }
@@ -287,17 +268,7 @@ void DecorRenderer::ensureGeometry() {
     elfHat_ = hb.finish();
   }
 
-  // Yeti (unit space: height 1, feet at y=0): jagged fur outlines and a horn.
-  yetiBody_ = BuildFur(factory_, 0.f, -0.50f, 0.30f, 0.27f, 30, 0.86f, 0.05f, 1);
-  yetiHead_ = BuildFur(factory_, 0.02f, -0.80f, 0.17f, 0.145f, 22, 0.84f, 0.05f, 2);
-  {
-    PathBuilder hb(factory_);
-    hb.begin(-0.5f, 0.f);
-    hb.cubic(-0.5f, -0.8f, -0.2f, -1.5f, 0.4f, -2.f);
-    hb.cubic(0.5f, -1.2f, 0.55f, -0.5f, 0.5f, 0.f);
-    hb.end();
-    yetiHorn_ = hb.finish();
-  }
+
 }
 
 void DecorRenderer::shadedEllipse(GradKind k, const D2D1_COLOR_F& c, float cx, float cy, float rx, float ry, float ox,
@@ -1389,136 +1360,8 @@ void DecorRenderer::DrawTrain(const DecorFrame& f, const TrainState& t) {
 // ---------------------------------------------------------------------------
 // Yeti
 
-void DecorRenderer::DrawYeti(const DecorFrame& f, const YetiState& y) {
-  (void)f;
-  if (!dc_) return;
-  ensureGeometry();
-  const float sc = y.scale > 0.f ? y.scale : 1.f;
-  const float H = 110.f * sc;
-  const float dir = y.dir < 0 ? -1.f : 1.f;
-  const float px = 1.f / H;
-  const int phase = y.phase;
-  const bool walking = phase == 0 || phase == 5;
-  const bool lookUp = phase == 1 || phase == 2;
-  const float armsUp = (phase == 2 || phase == 3) ? 1.f : 0.f;
-  const float shrug = clampf(y.shrug, 0.f, 1.f);
-  const float bob = walking ? std::fabs(std::sin(y.walk)) * (3.f / 110.f) : 0.f;
-
-  {  // ground shadow, shrinks while airborne
-    const float lift = std::max(0.f, y.lift);
-    const float k = 1.f / (1.f + lift / H * 1.5f);
-    glow(Hex(0x0B1428), y.x, y.groundY - 0.01f * H, 0.40f * H * k, 0.07f * H * k, 0.4f * k);
-  }
-
-  TransformScope ts(dc_);
-  ts.set(MakeM(dir * H, 0.f, 0.f, H, y.x, y.groundY - std::max(0.f, y.lift)));
-  const Painter p(dc_, brush_, roundCap_.Get());
-
-  const D2D1_COLOR_F fur = Hex(0xF4F8FD), furMid = Hex(0xDCE8F6), furEdge = Hex(0x7F97BA);
-  const float ol = 1.1f * px;
-
-  // Legs and feet (feet stay on the ground while the body bobs).
-  for (int k = 0; k < 2; ++k) {
-    const float side = k == 0 ? -1.f : 1.f;
-    const float hx = side * 0.11f, hy = -0.30f - bob;
-    float fx = hx, fy = -0.054f;
-    if (walking) {
-      const float ph = y.walk + (k == 0 ? 0.f : kPi);
-      fx = hx + 0.09f * std::sin(ph);
-      fy = -0.054f - std::max(0.f, std::cos(ph)) * 0.05f;
-    } else if (armsUp > 0.f) {
-      fx = hx + side * 0.05f;
-      fy = -0.09f;
-    }
-    p.limb(hx, hy, fx, fy, 0.15f, ol, furMid, furEdge);
-    p.ellipse(fx + 0.025f, fy + 0.012f, 0.098f, 0.045f, furEdge);
-    p.ellipse(fx + 0.025f, fy + 0.012f, 0.09f, 0.038f, Hex(0xE6EEF8));
-  }
-
-  // Body (raised a little when shrugging).
-  TransformScope bodyScope(dc_);
-  bodyScope.set(MakeM(1.f, 0.f, 0.f, 1.f, 0.f, -(bob + shrug * 0.03f)));
-  shadedGeometry(yetiBody_.Get(), GradKind::Snow, Hex(0xF6FAFF), -0.06f, -0.60f, 0.38f, 0.36f, -0.06f, -0.08f);
-  p.stroke(yetiBody_.Get(), furEdge, 1.2f * px);
-  const D2D1_COLOR_F tuft = Hex(0x93AAD0, 0.7f);
-  const float chev[5][2] = {{-0.12f, -0.62f}, {0.10f, -0.60f}, {-0.02f, -0.45f}, {0.15f, -0.40f}, {-0.15f, -0.38f}};
-  for (const auto& c : chev) {
-    p.line(c[0] - 0.035f, c[1] - 0.025f, c[0], c[1], tuft, 1.1f * px);
-    p.line(c[0], c[1], c[0] + 0.035f, c[1] - 0.025f, tuft, 1.1f * px);
-  }
-
-  // Arms: hang and swing, shrug (palms up) or reach up while airborne.
-  for (int k = 0; k < 2; ++k) {
-    const float side = k == 0 ? -1.f : 1.f;
-    const float sx = side * 0.27f, sy = -0.67f - shrug * 0.01f;
-    const float swing = walking ? 0.07f * std::sin(y.walk + (k == 0 ? 0.f : kPi) + kPi) : 0.f;
-    float hx = side * 0.37f, hy = -0.34f + swing;
-    hx = lerpf(hx, side * 0.47f, shrug);
-    hy = lerpf(hy, -0.52f, shrug);
-    hx = lerpf(hx, side * 0.30f, armsUp);
-    hy = lerpf(hy, -1.0f, armsUp);
-    p.limb(sx, sy, hx, hy, 0.15f, ol, fur, furEdge);
-    const D2D1_COLOR_F hand = MixC(furMid, Hex(0x9CB8E0), shrug);
-    float dx = hx - sx, dy = hy - sy;
-    const float dl = std::sqrt(dx * dx + dy * dy);
-    if (dl > 1e-4f) {
-      dx /= dl;
-      dy /= dl;
-    }
-    p.circle(hx, hy, 0.088f, furEdge);
-    p.circle(hx, hy, 0.081f, hand);
-    for (int i = -1; i <= 1; ++i) {
-      const float fx = hx + dx * 0.06f - dy * 0.04f * static_cast<float>(i);
-      const float fy = hy + dy * 0.06f + dx * 0.04f * static_cast<float>(i);
-      p.circle(fx, fy, 0.027f, furEdge);
-      p.circle(fx, fy, 0.022f, hand);
-    }
-  }
-
-  // Head (tilts back while looking up), horns first so the fur overlaps them.
-  TransformScope headScope(dc_);
-  headScope.set(RotAbout(lookUp ? -0.36f : (phase == 3 ? -0.12f : 0.f), 0.f, -0.70f));
-  for (int side = -1; side <= 1; side += 2) {
-    TransformScope hs(dc_);
-    hs.set(Xf(0.05f, 0.05f, 0.28f * static_cast<float>(side), 0.105f * static_cast<float>(side), -0.912f));
-    p.fill(yetiHorn_.Get(), Hex(0xF2E7CC));
-    p.stroke(yetiHorn_.Get(), Hex(0x8A7C5C, 0.9f), 1.f * px / 0.05f);
-  }
-  shadedGeometry(yetiHead_.Get(), GradKind::Snow, Hex(0xF6FAFF), -0.02f, -0.82f, 0.22f, 0.2f, -0.03f, -0.04f);
-  p.stroke(yetiHead_.Get(), furEdge, 1.2f * px);
-
-  const float fcx = 0.04f, fcy = -0.795f;
-  shadedEllipse(GradKind::Shade, Hex(0x5B7392), fcx, fcy, 0.115f, 0.097f, -0.02f, -0.03f);
-  const float lookY = lookUp ? -0.011f : 0.f;
-  for (int side = -1; side <= 1; side += 2) {
-    const float ex = fcx + 0.045f * static_cast<float>(side);
-    p.circle(ex, fcy - 0.018f, 0.028f, Hex(0xFFFFFF));
-    p.circle(ex + 0.007f, fcy - 0.018f + lookY, 0.0145f, Hex(0x141C2A));
-    p.circle(ex + 0.002f, fcy - 0.024f + lookY, 0.005f, Hex(0xFFFFFF, 0.9f));
-  }
-  {  // brows: surprised when looking up/falling, unsure when shrugging, grumpy otherwise
-    const float surprised = (lookUp || phase == 3) ? 1.f : 0.f;
-    const float unsure = phase == 4 ? 1.f : 0.f;
-    const float outerY = fcy - 0.062f - 0.012f * surprised - 0.004f * unsure + 0.008f * (1.f - surprised - unsure);
-    const float innerY = fcy - 0.052f - 0.016f * surprised - 0.022f * unsure - 0.004f * (1.f - surprised - unsure);
-    const D2D1_COLOR_F brow = Hex(0x1B2533);
-    p.line(fcx - 0.078f, outerY, fcx - 0.016f, innerY, brow, 0.017f);
-    p.line(fcx + 0.016f, innerY, fcx + 0.078f, outerY, brow, 0.017f);
-  }
-  p.ellipse(fcx + 0.014f, fcy + 0.012f, 0.02f, 0.013f, Hex(0x222C3E));
-  const float mx = fcx + 0.012f, my = fcy + 0.056f;
-  if (phase == 2 || phase == 3) {
-    p.ellipse(mx, my, 0.03f, 0.034f, Hex(0x2B1A24));
-    p.ellipse(mx, my + 0.014f, 0.017f, 0.012f, Hex(0xB85A6A));
-  } else if (phase == 1) {
-    p.ellipse(mx, my, 0.022f, 0.02f, Hex(0x2B1A24));
-  } else if (phase == 4) {
-    p.line(mx - 0.035f, my + 0.004f, mx + 0.035f, my - 0.004f, Hex(0x2B1A24), 0.012f);
-  } else {
-    p.ellipse(mx, my, 0.048f, 0.022f, Hex(0x2B1A24));
-    p.ellipse(mx - 0.022f, my - 0.012f, 0.008f, 0.014f, Hex(0xFFFFFF));
-    p.ellipse(mx + 0.022f, my - 0.012f, 0.008f, 0.014f, Hex(0xFFFFFF));
-  }
+bool DecorRenderer::DrawYeti(const DecorFrame& f, const YetiState& y) {
+  return yetiPainter_.Draw(dc_, y, f.reducedMotion);
 }
 
 // ---------------------------------------------------------------------------

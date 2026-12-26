@@ -6,6 +6,7 @@
 #pragma once
 #include "gfx_common.h"
 #include "gfx_decor_shapes.h"
+#include "gfx_yeti.h"
 #include "../core/actors.h"
 #include "../core/decor.h"
 #include "../core/theme.h"
@@ -56,7 +57,7 @@ class DecorRenderer {
   void DrawSanta(const DecorFrame& f, const SantaState& s);
   static float TrainHeight(const TrainState& train);
   void DrawTrain(const DecorFrame& f, const TrainState& t);
-  void DrawYeti(const DecorFrame& f, const YetiState& y);
+  bool DrawYeti(const DecorFrame& f, const YetiState& y);
 
   // Free-standing decoration placed anywhere on the desktop.
   void DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_POINT_2F centre, float size, bool highlight);
@@ -108,9 +109,7 @@ class DecorRenderer {
   ComPtr<ID2D1PathGeometry> santaHat_;
   ComPtr<ID2D1PathGeometry> elfEar_;
   ComPtr<ID2D1PathGeometry> elfHat_;
-  ComPtr<ID2D1PathGeometry> yetiBody_;
-  ComPtr<ID2D1PathGeometry> yetiHead_;
-  ComPtr<ID2D1PathGeometry> yetiHorn_;
+  YetiPainter yetiPainter_;
 };
 
 }  // namespace snow::gfx

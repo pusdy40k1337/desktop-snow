@@ -10,7 +10,8 @@ PNG files placed here (they are copied next to the exe by `build.cmd`, into
 | `snowman.png` | whole snowman | bottom centre = feet on the window edge; scaled to ≈92 px at 100%. |
 | `santa.png` | Santa peeking in | facing left (he leans in from the right edge); mirrored for the left edge; scaled to ≈150 px tall. |
 | `train.png` | the whole gift train | facing right (locomotive at the right); mirrored for leftward trips; bottom = rails (taskbar top); ≈90 px tall. |
-| `yeti.png` | the yeti | facing right; bottom centre = feet; ≈110 px tall. |
+
+The animated yeti is embedded in the executable, not overridden by an external PNG. See `docs/yeti-art.md`.
 
 Transparent PNG (32-bit RGBA) works best; any size, scaled with the aspect ratio kept.
 

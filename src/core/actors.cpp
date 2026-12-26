@@ -8,7 +8,6 @@ namespace snow {
 namespace {
 constexpr double kSantaDur = 8.0;
 constexpr float kTrainSpeed = 120.f;  // DIP/s
-constexpr float kYetiWalk = 170.f;    // DIP/s
 }  // namespace
 
 ActorSystem::ActorSystem() : rng_(0xA11CE5EEDULL) {}
@@ -158,7 +157,9 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
     }
     float sc = yeti_.scale;
     float t = static_cast<float>(now - yetiPhaseT0_);
+    yeti_.phaseSeconds = t;
     auto next = [&](int phase) {
+      yeti_.phaseSeconds = 0;
       yeti_.phase = phase;
       yetiPhaseT0_ = now;
     };
@@ -171,13 +172,12 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
         float stopX = yeti_.targetX - static_cast<float>(yeti_.dir) * 34.f * sc;
         float d = stopX - yeti_.x;
         yeti_.dir = d >= 0 ? 1 : -1;
-        float stepX = kYetiWalk * sc * dt;
+        float stepX = kYetiWalkDipsPerSecond * sc * dt;
         if (std::fabs(d) <= stepX) {
           yeti_.x = stopX;
           next(1);
         } else {
           yeti_.x += static_cast<float>(yeti_.dir) * stepX;
-          yeti_.walk += dt * 9.f;
         }
         if (t > 30.f) next(4);
         break;
@@ -202,6 +202,7 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
         }
         if (u >= 1.f) {
           yeti_.lift = 0;
+          yeti_.didLand = true;
           landingPending_ = true;
           landingAt_ = Vec2(yeti_.x, yeti_.groundY);
           next(4);
@@ -213,9 +214,7 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
         break;
       case 4: {  // shrug
         const float dur = 1.4f;
-        yeti_.shrug = std::sin(clampf(t / dur, 0.f, 1.f) * kPi);
         if (t >= dur) {
-          yeti_.shrug = 0;
           float cx = static_cast<float>(mon.rect.left + mon.rect.width() / 2);
           yeti_.dir = yeti_.x < cx ? -1 : 1;
           next(5);
@@ -223,8 +222,7 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
         break;
       }
       case 5: {  // walk out
-        yeti_.x += static_cast<float>(yeti_.dir) * kYetiWalk * 1.1f * sc * dt;
-        yeti_.walk += dt * 10.f;
+        yeti_.x += static_cast<float>(yeti_.dir) * kYetiWalkDipsPerSecond * 1.1f * sc * dt;
         if (yeti_.x < static_cast<float>(mon.rect.left) - 90.f * sc ||
             yeti_.x > static_cast<float>(mon.rect.right) + 90.f * sc)
           yeti_.active = false;
