@@ -5,6 +5,7 @@ bool DrawSnowmanImpact(DecorRenderer& r,const DecorFrame& frame,const SnowmanImp
   if(pose.phase==ImpactPhase::Finished) return false;
   if(pose.phase==ImpactPhase::Lean) {
     DecorFrame leanFrame=frame;
+    if(impact.reduced)leanFrame.time=3.08;
     leanFrame.reducedMotion=false; // apply the already reduced/amplified, physical lean
     r.DrawSnowman(leanFrame,impact.sm,D2D1::Point2F(pose.standingBase.x,pose.standingBase.y),
                   impact.height,impact.build,pose.lean,false,impact.dress);

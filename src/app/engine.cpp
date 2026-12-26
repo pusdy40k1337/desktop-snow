@@ -2157,6 +2157,8 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
   for (auto& impact : vehicleImpacts) {
     if (impact.monitor >= 0 && world.monitorPaused(static_cast<size_t>(impact.monitor))) continue;
     if (!impact.advance(dt)) continue;
+    if (opts.diagnostics) Log("snowman impact settled: id=%u vehicle=%s",impact.sm.id,
+                              impact.hit.kind==SnowmanVehicle::Train?"train":"plow");
     // Only a small, bounded fraction of the final snow remains on an exposed
     // active support. Use the existing capped pile deposition, never a second
     // crater or a new interactive snowball.
@@ -2176,7 +2178,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
   const TrainState& train=actors.train();
   std::vector<SnowmanUpdate> removals;
   auto hitSnowman=[&](const SnowmanDraw& dr,bool frostPreset) {
-    if (!dr.sm || dr.carried || dr.recovering || deadSnowmen.count(dr.sm->id)) return;
+    if (!dr.sm || dr.recovering || deadSnowmen.count(dr.sm->id)) return;
     const int monitor=World::MonitorIndexAt(monitors,dr.base.x,dr.base.y-1.f);
     if (monitor<0 || world.monitorPaused(static_cast<size_t>(monitor))) return;
     // Every construction route feeds the same draw list. Test physical
@@ -2212,7 +2214,15 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     vehicleImpacts.push_back(std::move(run));
     SnowmanUpdate up; up.id=id; up.removed=true; up.frostPreset=frostPreset;
     removals.push_back(up);
-    if (!frostPreset) smRt.erase(id);
+    if (opts.diagnostics)
+      Log("snowman impact: id=%u vehicle=%s kind=%s dir=%d speed=%.1f",id,
+          impact->kind==SnowmanVehicle::Train?"train":"plow",
+          frostPreset?"frost":dr.carried?"carried":dr.sm->rBottom>0.01f?"rolled":dr.sm->free?"free":"anchored",
+          impact->direction,impact->speed);
+    if (!frostPreset) {
+      if (dr.carried) sculpting=false;
+      smRt.erase(id);
+    }
   };
   for (const auto& dr:snowmenDraw) hitSnowman(dr,false);
   // The original Frost preset is a special FreeDecor slot, not a legacy
