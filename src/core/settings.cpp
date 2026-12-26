@@ -1,3 +1,4 @@
+#include "frost.h"
 #include "settings.h"
 
 #include <algorithm>
@@ -127,13 +128,14 @@ void Sanitize(DecorState& d) {
     }
     maxId = std::max(maxId, s.id);
   }
-  if (d.free.size() > static_cast<size_t>(kMaxFreeDecor))
-    d.free.resize(static_cast<size_t>(kMaxFreeDecor));
+  if (d.free.size() > static_cast<size_t>(kMaxFreeDecor + kFrostCount))
+    d.free.resize(static_cast<size_t>(kMaxFreeDecor + kFrostCount));
   for (auto& f : d.free) {
+    if (!IsFrostSlot(f.frostSlot)) f.frostSlot = -1;
     f.nx = clampNum(f.nx, 0, 1, 0.5f);
     f.ny = clampNum(f.ny, 0, 1, 0.5f);
     f.scale = ClampDecorScale(f.scale);
-    f.color = std::clamp(f.color, 0, 63);
+    f.color = std::clamp(f.color, IsFrostSlot(f.frostSlot)?-1:0, 63);
     f.variant = std::clamp(f.variant, 1, 3);
     if (static_cast<int>(f.kind) < 0 || static_cast<int>(f.kind) > static_cast<int>(FreeKind::Bell))
       f.kind = FreeKind::Bauble;
@@ -318,6 +320,7 @@ Value ToJson(const AppState& st) {
     fv.set("y", f.ny);
     fv.set("scale", f.scale);
     fv.set("color", f.color);
+    if (IsFrostSlot(f.frostSlot)) { fv.set("frostSlot", f.frostSlot); fv.set("frostMoved", f.frostMoved); }
     fv.set("variant", f.variant);
     free.push(fv);
   }
@@ -485,6 +488,7 @@ void FromJson(const Value& root, AppState& st) {
       rd(fv, "y", f.ny);
       rd(fv, "scale", f.scale);
       rd(fv, "color", f.color);
+      rd(fv, "frostSlot", f.frostSlot); rd(fv, "frostMoved", f.frostMoved);
       rd(fv, "variant", f.variant);
       d.free.push_back(std::move(f));
     }

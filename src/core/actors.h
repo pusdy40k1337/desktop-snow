@@ -18,6 +18,7 @@ struct SantaState {
   bool fromRight = true;
   float y = 0;        // absolute y of the face centre
   float edgeX = 0;    // absolute x of the screen edge he peeks from
+  double elapsed = 0;    // exact time within this eight-second visit
   float peek = 0;     // 0 hidden .. 1 fully in
   float wave = 0;     // arm angle, radians
   float blink = 0;    // 0 open .. 1 closed
@@ -75,6 +76,7 @@ class ActorSystem {
   // Manual trigger (tray "Surprise me"). Returns false if not possible now.
   bool trigger(ActorKind k, double now, const std::vector<MonitorInfo>& monitors,
                const std::vector<SnowmanSpot>& snowmen);
+  bool startFrostVisit(double now,const std::vector<MonitorInfo>& monitors);
   const SantaState& santa() const { return santa_; }
   const TrainState& train() const { return train_; }
   const YetiState& yeti() const { return yeti_; }

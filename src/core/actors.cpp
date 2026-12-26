@@ -29,6 +29,16 @@ bool ActorSystem::startSanta(double now, const std::vector<MonitorInfo>& m) {
   return true;
 }
 
+bool ActorSystem::startFrostVisit(double now, const std::vector<MonitorInfo>& monitors) {
+  if (monitors.empty() || !s_.santa || s_.reducedMotion) return false;
+  auto it=std::find_if(monitors.begin(),monitors.end(),[](const auto& m){ return m.primary; });
+  int i=it==monitors.end()?0:int(it-monitors.begin());
+  const auto& m=monitors[i];
+  santa_={}; santa_.active=true; santa_.monitor=i; santa_.fromRight=true;
+  santa_.edgeX=float(m.rect.right); santa_.scale=m.scale; santa_.y=m.work.bottom-148.f*m.scale;
+  santaT0_=now; scheduleNext(now); return true;
+}
+
 bool ActorSystem::startTrain(double now, const std::vector<MonitorInfo>& m) {
   if (m.empty()) return false;
   int i = rng_.rangeInt(0, static_cast<int>(m.size()) - 1);
@@ -111,6 +121,7 @@ void ActorSystem::update(double now, float dt, const std::vector<MonitorInfo>& m
       santa_.active = false;
     } else {
       float t = static_cast<float>(now - santaT0_);
+      santa_.elapsed = std::max(0., now - santaT0_);
       if (t >= kSantaDur) {
         santa_.active = false;
       } else {

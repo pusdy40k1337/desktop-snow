@@ -320,7 +320,7 @@ bool InteractiveOption(AppMode mode, std::wstring_view option) {
   // when testing an installed copy. Also recognize their --flag=value forms.
   const auto name = option.substr(0, option.find(L'='));
   for (const auto offline : {L"--test", L"--ci", L"--offline", L"--headless", L"--benchmark",
-                             L"--instance", L"--harness", L"--render-decor", L"--render-settings",
+                             L"--instance", L"--harness", L"--frost-now", L"--frost-dpi", L"--render-frost", L"--render-yeti", L"--render-decor", L"--render-settings",
                              L"--diagnostics", L"--no-persist", L"--no-pause", L"--quit-after",
                              L"--telemetry", L"--trace-frames", L"--sync", L"--predict", L"--predictor",
                              L"--latch-margin", L"--apply-setup"})

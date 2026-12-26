@@ -51,6 +51,7 @@ constexpr float kPomX = 1.78f, kPomY = -0.86f + kHatDy;
 void DecorRenderer::Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory) {
   dc_ = dc;
   factory_ = factory;
+  frost.reset(dc);
   radial_.reset();
   built_ = false;
   roundCap_.Reset();
@@ -338,7 +339,7 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     p.roundedStroke(-tw, -0.17f, tw, 0.f, 0.01f, Fade(acc, 0.85f), 2.f * px);
   }
 
-  if (!f.treeBodyFromSprite) {
+  if (!f.treeBodyFromSprite && !frost.draw(FrostArt::TreeBare,0,true,0,0,1.f/165.f,0,false,false,tree.foliageColor)) {
   // Trunk and the snow mound it stands in.
   p.rounded(-tw, -0.17f, tw, 0.f, 0.01f, Hex(0x7E4F2D));
   p.rounded(tw * 0.2f, -0.17f, tw, 0.f, 0.01f, Hex(0x000000, 0.2f));
@@ -398,6 +399,9 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     const float y = o.v - 1.f;
     const D2D1_COLOR_F c = o.paletteColor >= 0 ? Hex(DecorColorRgb(o.paletteColor)) :
                                 ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
+    FrostArt art=o.kind==OrnamentKind::CandyCane?FrostArt::Cane:FrostArt::Ball;
+    if(frost.draw(art,0,true,x,y,(o.kind==OrnamentKind::CandyCane?.09f:.08f)*o.scale/kFrostSprites[int(art)].h,
+                  0,false,true,o.paletteColor>=0?o.paletteColor:o.color)) {++index; continue;}
     if (o.kind == OrnamentKind::CandyCane) {
       const float ch = 0.09f * o.scale;
       const float flip = (index & 1) ? -1.f : 1.f;
@@ -427,6 +431,7 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     const float pulse = Twinkle(f.time, 0.2f, 0.4f, f.reducedMotion, 0.6f);
     const float R = 0.052f * tree.starScale, cx = 0.f, cy = 0.06f - 1.f;
     glow(sc, cx, cy, 0.17f * tree.starScale, 0.17f * tree.starScale, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
+    if(frost.draw(FrostArt::Star,0,true,cx,cy,2*R/48.f,0,false,true,tree.starColor))return;
     TransformScope ss(dc_);
     ss.set(MakeM(R, 0.f, 0.f, R, cx, cy));
     shadedGeometry(star_.Get(), GradKind::Shade, sc, 0.f, 0.f, 1.15f, 1.15f, -0.2f, -0.25f);
@@ -488,6 +493,12 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   ts.set(Xf(height, height, wob, base.x, base.y));
   const Painter p(dc_, brush_, roundCap_.Get());
 
+  if(!regrowth && build>=.999f && sm.hat==1 && sm.hatColor==0 && sm.scarf==0) {
+    if(frost.draw(FrostArt::Snowman,f.time,f.reducedMotion,0,0,1.f/180)) {
+      if(highlight)p.ring(0,-.5f,.5f,Hex(0x8CD9FF,.7f),2*px);
+      return;
+    }
+  }
   const SnowmanParts parts = SnowmanProportions(sm);
   const float rb = parts.rb, rm = parts.rm, rh = parts.rh;
   const float cbY = parts.cbY, cmY = parts.cmY, chY = parts.chY;
@@ -1076,6 +1087,7 @@ void DecorRenderer::DrawSnowmanBroken(const DecorFrame& f, const SnowmanDecor& s
 // Santa peeking in from a monitor edge
 
 void DecorRenderer::DrawSanta(const DecorFrame& f, const SantaState& s) {
+  if (frost.draw(FrostArt::Santa, s.elapsed, f.reducedMotion, s.edgeX, s.y, s.scale, 0, !s.fromRight)) return;
   if (!dc_ || s.peek <= 0.002f) return;
   ensureGeometry();
   const float R = 44.f * (s.scale > 0.f ? s.scale : 1.f);
@@ -1572,6 +1584,21 @@ void DecorRenderer::DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_
   const Painter p(dc_, brush_, roundCap_.Get());
 
   if (highlight) p.ring(0.f, 0.f, 0.60f, Hex(0x8CD9FF, 0.75f), 3.f * px);
+
+  FrostArt art=FrostArt::Ball;
+  switch(d.kind) {
+    case FreeKind::Bauble: art=(d.color==2?FrostArt::Goldball:d.color==3?FrostArt::Jade:FrostArt::Ball);break;
+    case FreeKind::CandyCane:art=FrostArt::Cane;break;
+    case FreeKind::Star:art=FrostArt::Star;break;
+    case FreeKind::Hat:art=FrostArt::Hat;break;
+    case FreeKind::Scarf:art=FrostArt::Scarf;break;
+    case FreeKind::Gift:art=d.color==0?FrostArt::GiftRed:d.color==2?FrostArt::GiftGold:FrostArt::GiftGreen;break;
+    case FreeKind::Wreath:art=FrostArt::Wreath;break;
+    case FreeKind::Stocking:art=FrostArt::Sock;break;
+    case FreeKind::Bell:art=FrostArt::Bell;break;
+  }
+  if((d.kind!=FreeKind::Hat || d.variant==1) &&
+     frost.draw(art,0,true,0,0,1.f/kFrostSprites[int(art)].h,0,false,true,d.color))return;
 
   switch (d.kind) {
     case FreeKind::Bauble: {

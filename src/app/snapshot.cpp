@@ -7,6 +7,7 @@
 #include <dwrite.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@ using gfx::ComPtr;
 constexpr UINT kW = 1600, kH = 900;
 
 bool SavePng(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, const std::wstring& path) {
+  const auto [kW,kH] = target->GetPixelSize();
   D2D1_BITMAP_PROPERTIES1 rp = D2D1::BitmapProperties1(
       D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
       D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
@@ -38,7 +40,14 @@ bool SavePng(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, const std::wstring& p
   ComPtr<IWICStream> stream;
   ComPtr<IWICBitmapEncoder> enc;
   ComPtr<IWICBitmapFrameEncode> frame;
-  // The background is opaque, so premultiplied and straight alpha are the same.
+  // WIC's PNG encoder expects straight BGRA; convert the actual mapped
+  // premultiplied target exactly once (also handles transparent snapshots).
+  std::vector<BYTE> straight(size_t(kW)*kH*4);
+  for(UINT y=0;y<kH;++y) for(UINT x=0;x<kW;++x) {
+    auto src=m.bits+size_t(y)*m.pitch+x*4; auto dst=straight.data()+(size_t(y)*kW+x)*4;
+    UINT a=src[3]; dst[3]=BYTE(a);
+    for(int c=0;c<3;++c) dst[c]=a?BYTE(std::min(255u,(src[c]*255u+a/2)/a)):0;
+  }
   WICPixelFormatGUID fmt = GUID_WICPixelFormat32bppBGRA;
   bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                                        __uuidof(IWICImagingFactory), reinterpret_cast<void**>(wic.GetAddressOf()))) &&
@@ -49,7 +58,7 @@ bool SavePng(ID2D1DeviceContext* dc, ID2D1Bitmap1* target, const std::wstring& p
             SUCCEEDED(enc->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
             SUCCEEDED(frame->SetSize(kW, kH)) && SUCCEEDED(frame->SetPixelFormat(&fmt)) &&
             IsEqualGUID(fmt, GUID_WICPixelFormat32bppBGRA) &&
-            SUCCEEDED(frame->WritePixels(kH, m.pitch, m.pitch * kH, m.bits)) && SUCCEEDED(frame->Commit()) &&
+            SUCCEEDED(frame->WritePixels(kH, kW*4, UINT(straight.size()), straight.data())) && SUCCEEDED(frame->Commit()) &&
             SUCCEEDED(enc->Commit());
   readback->Unmap();
   return ok;
@@ -79,7 +88,7 @@ TreeDecor MakeTree(int variant) {
 
 }  // namespace
 
-int RenderDecorSnapshots(const std::wstring& dir, const char* buildId) {
+int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float frostDpi) {
   CreateDirectoryW(dir.c_str(), nullptr);
   ComPtr<ID3D11Device> d3d;
   const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
@@ -118,7 +127,24 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId) {
   D2D1_BITMAP_PROPERTIES1 tp = D2D1::BitmapProperties1(
       D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
   ComPtr<ID2D1Bitmap1> target;
-  if (FAILED(dc->CreateBitmap(D2D1::SizeU(kW, kH), nullptr, 0, &tp, &target))) return 2;
+  auto outputSize=frostDpi>0?D2D1::SizeU(UINT(1920*frostDpi),UINT(1080*frostDpi)):D2D1::SizeU(kW,kH);
+  if (FAILED(dc->CreateBitmap(outputSize, nullptr, 0, &tp, &target))) return 2;
+  if (frostDpi>0) {
+    gfx::DecorRenderer r;r.Reset(dc.Get(),factory.Get());
+    DecorState scene; AddFrostPreset(scene);
+    RectI work{0,0,int(outputSize.width),int(1032*frostDpi)};
+    for(int n:{39,93,125,154,169,223,251,348}) {
+      double t=n/50.; dc->SetTarget(target.Get());dc->BeginDraw();dc->SetTransform(D2D1::Matrix3x2F::Identity());
+      dc->Clear(D2D1::ColorF(0.f,0.f,0.f,0.f));
+      for(const auto& item:scene.free)r.frost.piece(item,work,frostDpi,t,false);
+      SantaState s; s.active=true;s.scale=frostDpi;s.elapsed=t;s.edgeX=float(work.right);s.y=work.bottom-148*frostDpi;
+      gfx::DecorFrame f; f.time=t; f.dpiScale=frostDpi;r.DrawSanta(f,s);
+      HRESULT end=dc->EndDraw();dc->SetTarget(nullptr);
+      wchar_t label[32];swprintf_s(label,32,L"\\overlay-%03d.png",n);
+      if(FAILED(end)||!SavePng(dc.Get(),target.Get(),dir+label))return 1;
+    }
+    return 0;
+  }
   ComPtr<IDWriteTextFormat> caption, label;
   dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                        DWRITE_FONT_STRETCH_NORMAL, 16.f, L"", &caption);
@@ -201,6 +227,7 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId) {
     santa.y = 200.f;
     santa.peek = 1.f;
     santa.wave = 0.6f;
+    santa.elapsed=3.08;
     r.DrawSanta(f, santa);
     TrainState train;
     train.active = true;

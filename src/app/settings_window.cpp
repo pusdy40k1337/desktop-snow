@@ -249,6 +249,7 @@ bool SameMonitors(const std::vector<UiMonitor>& a, const std::vector<UiMonitor>&
 
 UiAction ActionFor(const std::string& key, bool& ok) {
   ok = true;
+  if (key == "frost-preset") return UiAction::FrostPreset;
   if (key == "decorate") return UiAction::Decorate;
   if (key == "santa") return UiAction::Santa;
   if (key == "train") return UiAction::Train;
@@ -798,7 +799,7 @@ struct SettingsWindow::Impl {
       if (MessageBoxW(hwnd, msg.c_str(), title.c_str(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
     }
     // Decorating happens on the desktop, so get out of the way.
-    if (a == UiAction::Decorate) Hide();
+    if (a == UiAction::Decorate || a == UiAction::FrostPreset) Hide();
     host.action(a);
     Reload();
     RefreshStatus(true);

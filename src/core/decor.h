@@ -16,6 +16,8 @@ enum class OrnamentKind : int { Bauble = 0, CandyCane = 1 };
 enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf, Gift, Wreath, Stocking, Bell };
 
 struct FreeDecor {
+  int frostSlot = -1;           // supplied preset slot, -1 for a regular decoration
+  bool frostMoved = false;      // moved by user: use persisted work-area coordinates
   uint32_t id = 0;
   FreeKind kind = FreeKind::Bauble;
   std::string monitor;         // monitor device name; empty = primary
@@ -271,7 +273,7 @@ inline void ClearSnowmenOnly(DecorState& d) { d.snowmen.clear(); }
 
 constexpr int kMaxTrees = 3;
 constexpr int kMaxSnowmen = 12;
-constexpr int kMaxFreeDecor = 24;
+constexpr int kMaxFreeDecor = 24;  // manual placements; preset slots are reserved separately
 constexpr int kMaxOrnamentsPerTree = 40;
 
 // Shared colour palette for free decorations, scarves and hats.

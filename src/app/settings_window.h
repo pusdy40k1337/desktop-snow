@@ -14,6 +14,7 @@
 namespace snow::win {
 
 enum class UiAction {
+  FrostPreset,
   Decorate,
   ClearSnow,
   ClearDecorations,

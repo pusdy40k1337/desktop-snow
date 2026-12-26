@@ -93,7 +93,7 @@ std::vector<SchemaItem> BuildItems() {
                      {{"auto", UiStr::OptAuto}, {"on", UiStr::OptOn}, {"off", UiStr::OptOff}}));
   // Decorations
   v.push_back(Buttons(ItemId::DecorateNow, S::Decorations, UiStr::SettingDecorateNow, UiStr::DescDecorateNow,
-                      {{"decorate", UiStr::BtnDecorate}}, true));
+                      {{"decorate", UiStr::BtnDecorate}, {"frost-preset", UiStr::ThemeFrost}}, true));
   v.push_back(Make(ItemId::DecorCount, S::Decorations, K::Info, UiStr::SettingDecorCount, UiStr::DecorCount));
   v.push_back(Choice(ItemId::Theme, S::Decorations, UiStr::SettingTheme, kNoText,
                      {{"classic", UiStr::ThemeClassic},

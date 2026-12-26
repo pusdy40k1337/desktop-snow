@@ -26,6 +26,7 @@ struct LaunchOptions {
   std::wstring frameTracePath; // per-frame CSV: frame, t_sample_ms (for integration FPS)
   std::wstring logPath;       // --log: append the log here instead of %LOCALAPPDATA%\DesktopSnow\logs
   bool diagnostics = false;   // --diagnostics: log every pause decision every 0.5 s
+  bool frostNow=false;
   bool trainNow = false;      // --train-now: send the gift train once, ~2 s after start
   int quitAfter = 0;          // --quit-after <s>: exit after this many seconds (0 = never)
   std::string syncOverride;   // "latch" | "vsync" | ""
@@ -57,7 +58,7 @@ struct EngineConfig {
   std::string diagText;   // pause decisions for the debug layer, one line per monitor
 };
 
-enum class EngineCommand { ClearSnow, ClearSnowballs, Santa, Train, Yeti, Snowplow, MonitorsChanged, ReassertTopmost };
+enum class EngineCommand { ClearSnow, ClearSnowballs, Frost, Santa, Train, Yeti, Snowplow, MonitorsChanged, ReassertTopmost };
 
 struct DecorLayoutItem {
   uint32_t id = 0;
@@ -66,6 +67,7 @@ struct DecorLayoutItem {
   float left = 0, top = 0, right = 0, bottom = 0;  // hit box, absolute px
   float baseX = 0, baseY = 0, height = 0;
   FreeKind freeKind = FreeKind::Bauble;
+  int frostSlot = -1;
   int freeVariant = 1;
   uint64_t hwnd = 0;   // snowman: window it stands on (0 = taskbar / ground)
   bool visible = true;

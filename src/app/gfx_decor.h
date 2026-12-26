@@ -4,6 +4,7 @@
 // every function composes its own local transform with the current one and
 // restores it before returning.
 #pragma once
+#include "gfx_frost.h"
 #include "gfx_common.h"
 #include "gfx_decor_shapes.h"
 #include "gfx_yeti.h"
@@ -26,6 +27,8 @@ class DecorRenderer {
  public:
   // Must be called whenever the device context is (re)created; drops caches.
   void Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory);
+
+  FrostRenderer frost;
 
   // base = bottom centre of the trunk, height = full tree height in px
   // (star included). Tree width = TreeWidth(height) (core/decor.h);

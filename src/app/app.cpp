@@ -1,3 +1,4 @@
+#include "../core/frost.h"
 #include "app.h"
 
 #ifndef SNOW_BUILD_ID
@@ -32,7 +33,7 @@ enum : UINT {
   ID_QUIT,
 };
 
-enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_AUTO, T_UPDATE_POLL };
+enum : UINT_PTR { T_FULLSCREEN = 1, T_SAVE, T_MONITORS, T_SLOW, T_TOPMOST, T_QUIT_AFTER, T_FS_DEBOUNCE, T_PAUSE_HOUR, T_TRAIN_NOW, T_FAST_FS, T_UPDATE_AUTO, T_UPDATE_POLL, T_FROST_NOW };
 constexpr UINT HK_TOGGLE = 1, HK_DECORATE = 2;
 constexpr UINT WM_APP_SECOND_INSTANCE = WM_APP + 10;
 constexpr size_t kDiagHistory = 200;  // decision changes kept for "Copy diagnostics"
@@ -845,6 +846,12 @@ void App::ApplySettings(Settings s) {
 void App::SettingsAction(UiAction a) {
   switch (a) {
     case UiAction::CheckUpdates: CheckUpdates(true); break;
+    case UiAction::FrostPreset:
+      AddFrostPreset(state_.decor);
+      PushDecor();
+      engine_.Command(EngineCommand::Frost);
+      ScheduleSave();
+      break;
     case UiAction::Decorate:
       settingsWnd_.Hide();
       EnterDecorate();
@@ -974,7 +981,7 @@ int App::HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree) {
         FreeDecor shape;
         shape.kind = it.freeKind;
         shape.variant = it.freeVariant;
-        if (!FreeDecorHit(shape, base, it.height, point)) continue;
+        if (IsFrostSlot(it.frostSlot) ? !DecorItemBounds(it).containsF(point.x,point.y) : !FreeDecorHit(shape, base, it.height, point)) continue;
       } else if (DecorSelectionAt(it, pt).attachment == kWholeDecor) {
         float u, v;
         if (!TreeScreenToLocal(base, it.height, point, u, v)) continue;
@@ -1173,7 +1180,7 @@ void App::DecorClick(POINT pt) {
     TreeScreenToLocal(Vec2(it.baseX, it.baseY), it.height, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)), u, v);
   }
   auto spawnFree = [&](FreeKind kind, int color, int variant) -> FreeDecor* {
-    if (static_cast<int>(d.free.size()) >= kMaxFreeDecor) return nullptr;
+    if (std::count_if(d.free.begin(),d.free.end(),[](const FreeDecor& f){return !IsFrostSlot(f.frostSlot);}) >= kMaxFreeDecor) return nullptr;
     FreeDecor f;
     f.id = d.nextId++;
     f.kind = kind;
@@ -1606,6 +1613,7 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
                                 static_cast<float>(work.right) - 10.f * dpi);
               float by = clampf(static_cast<float>(pt.y) - dragOffY_, static_cast<float>(work.top) + 10.f * dpi,
                                 static_cast<float>(work.bottom) - 10.f * dpi);
+              if (IsFrostSlot(fr.frostSlot)) fr.frostMoved=true;
               fr.monitor = Narrow(mi2.szDevice);
               fr.nx = clampf((bx - static_cast<float>(work.left)) / static_cast<float>(std::max(1, work.width())), 0.01f, 0.99f);
               fr.ny = clampf((by - static_cast<float>(work.top)) / static_cast<float>(std::max(1, work.height())), 0.01f, 0.99f);
@@ -1820,6 +1828,10 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
           KillTimer(hwnd_, T_TOPMOST);
           engine_.Command(EngineCommand::ReassertTopmost);
           break;
+        case T_FROST_NOW:
+          KillTimer(hwnd_,T_FROST_NOW);
+          SettingsAction(UiAction::FrostPreset);
+          break;
         case T_TRAIN_NOW:
           KillTimer(hwnd_, T_TRAIN_NOW);
           engine_.Command(EngineCommand::Train);
@@ -2019,6 +2031,7 @@ int App::Run(const LaunchOptions& opts) {
   SetTimer(hwnd_, T_FULLSCREEN, 500, nullptr);
   SetTimer(hwnd_, T_FAST_FS, 45, nullptr);
   SetTimer(hwnd_, T_SLOW, 30000, nullptr);
+  if (opts_.frostNow) SetTimer(hwnd_,T_FROST_NOW,750,nullptr);
   if (opts_.trainNow) SetTimer(hwnd_, T_TRAIN_NOW, 2000, nullptr);
   if (!opts_.harness && !opts_.noPersist && state_.decor.trees.empty() && state_.decor.snowmen.empty() &&
       !store_->file().empty()) {

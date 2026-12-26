@@ -255,6 +255,7 @@ struct Engine::Impl {
   std::vector<Overlay> overlays;
   std::vector<MonitorInfo> monitors;
   World world;
+  double frostEpoch=0;    // shared wall-clock epoch for the three V9 tracks
   ActorSystem actors;
   RailCrewPass railCrew;
   gfx::RailCrewRenderer railArt;
@@ -273,7 +274,7 @@ struct Engine::Impl {
   std::unordered_map<uint32_t, double> treeGrow;
   // Optional PNG overrides from <exe dir>\assets (see assets/README.md).
   struct Sprites {
-    ComPtr<ID2D1Bitmap1> tree, snowman, santa, train;
+    ComPtr<ID2D1Bitmap1> tree, snowman, train;
   } sprites;
   void LoadSprites();
   ComPtr<ID2D1Bitmap1> LoadPng(const std::wstring& path);
@@ -736,7 +737,6 @@ void Engine::Impl::LoadSprites() {
   std::wstring dir = ExeDir() + L"\\assets\\";
   sprites.tree = LoadPng(dir + L"tree.png");
   sprites.snowman = LoadPng(dir + L"snowman.png");
-  sprites.santa = LoadPng(dir + L"santa.png");
   sprites.train = LoadPng(dir + L"train.png");
 }
 
@@ -1054,6 +1054,7 @@ void Engine::Impl::PullShared() {
         }
         break;
       case EngineCommand::Snowplow: world.triggerSnowplow(); break;
+      case EngineCommand::Frost: frostEpoch=Now(); actors.startFrostVisit(frostEpoch, monitors); break;
       case EngineCommand::Santa: actors.trigger(ActorKind::Santa, Now(), monitors, spots); break;
       case EngineCommand::Train: actors.trigger(ActorKind::Train, Now(), monitors, spots); break;
       case EngineCommand::Yeti: actors.trigger(ActorKind::Yeti, Now(), monitors, spots); break;
@@ -1355,6 +1356,14 @@ void Engine::Impl::UpdateDecor(double now) {
   for (const auto& fd : d.free) {
     const MonitorInfo* m = monitorFor(fd.monitor);
     if (!m) continue;
+    if (IsFrostSlot(fd.frostSlot)) {
+      auto pose=PlaceFrost(fd,m->work,m->scale,std::max(0.,now-frostEpoch),c.reducedMotion);
+      auto b=FrostBounds(fd.frostSlot,pose);
+      DecorLayoutItem it; it.id=fd.id; it.cls=2; it.frostSlot=fd.frostSlot; it.freeKind=fd.kind;
+      it.baseX=pose.anchor.x;it.baseY=pose.anchor.y;it.height=float(b.height());
+      it.left=float(b.left);it.top=float(b.top);it.right=float(b.right);it.bottom=float(b.bottom);
+      layoutLocal.push_back(it);continue;
+    }
     const float size = FreeDecorBaseSize(fd.kind) * fd.scale * m->scale;
     const float cx = static_cast<float>(m->work.left) + fd.nx * m->work.width();
     const float cy = static_cast<float>(m->work.top) + fd.ny * m->work.height();
@@ -2816,6 +2825,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       for (const auto& it : layoutLocal) {
         if (it.cls != 2 || it.id != fd.id) continue;
         if (!ov.rect.containsF(it.baseX, it.baseY)) continue;
+        if (IsFrostSlot(fd.frostSlot)) {
+          dc->PushAxisAlignedClip(D2D1::RectF(float(ov.work.left),float(ov.work.top),float(ov.work.right),float(ov.work.bottom)),D2D1_ANTIALIAS_MODE_ALIASED);
+          decorR.frost.piece(fd,ov.work,ov.scale,std::max(0.,now-frostEpoch),f.reducedMotion,c.decorateMode && c.hoverId==fd.id);
+          dc->PopAxisAlignedClip();content=true;continue;
+        }
         decorR.DrawFreeDecor(f, fd, D2D1::Point2F(it.baseX, it.baseY), it.height,
                              c.decorateMode && c.hoverId == fd.id);
         content = true;
@@ -2875,15 +2889,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     }
     if (actors.santa().active && actors.santa().monitor == idx) {
       const SantaState& s = actors.santa();
-      if (sprites.santa) {
-        float h = 150.f * s.scale;
-        D2D1_SIZE_F sz = sprites.santa->GetSize();
-        float w = sz.height > 0 ? h * sz.width / sz.height : h;
-        float cx = s.fromRight ? s.edgeX + w * 0.5f - s.peek * w * 0.75f : s.edgeX - w * 0.5f + s.peek * w * 0.75f;
-        DrawSprite(sprites.santa.Get(), cx, s.y + h * 0.5f, h, !s.fromRight, 0.f, 1.f);
-      } else {
-        decorR.DrawSanta(f, s);
-      }
+      decorR.DrawSanta(f, s);
       content = true;
     }
     for (const auto& b : balls)

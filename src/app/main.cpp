@@ -81,6 +81,8 @@ void PrintUsage() {
       "  --train-now          send the gift train once, about two seconds after start\n"
       "  --quit-after <s>     exit after <s> seconds\n"
       "  --render-yeti <dir>  render the complete native yeti visit at three DPI scales\n"
+      "  --render-frost <dir> [--frost-dpi 100|125|150] eight transparent native frames\n"
+      "  --frost-now             launch the live V9 preset without saving settings\n"
       "  --render-decor <dir> render every decoration and visitor with Direct2D into\n"
       "                       <dir>\\decor-<theme>.png and exit\n"
       "  --render-settings <dir>  render every settings page into <dir>\\settings-*.png and exit\n");
@@ -107,6 +109,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   opts.interactive = argc > 0 && !GetEnvironmentVariableW(L"CI", ci, 16) &&
                      !GetEnvironmentVariableW(L"GITHUB_ACTIONS", ci, 16);
   const auto mode = snow::win::LaunchMode();
+  float frostDpi=0.f;
   bool help = false;
   std::wstring renderDecorDir, renderSettingsDir, renderYetiDir;
   for (int i = 1; i < argc; ++i) {
@@ -117,6 +120,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (a == L"--update-relaunch") opts.updateRelaunch = true;
     else if (a == L"--debug") opts.debug = true;
     else if (a == L"--render-yeti") renderYetiDir = next();
+    else if (a == L"--render-frost") { renderDecorDir=next(); frostDpi=1.f; }
+    else if (a == L"--frost-dpi") { auto s=next(); frostDpi=(s==L"150"?1.5f:(s==L"125"?1.25f:1.f)); }
+    else if (a == L"--frost-now") { opts.frostNow=true; opts.noPersist=true; }
     else if (a == L"--render-decor") renderDecorDir = next();
     else if (a == L"--render-settings") renderSettingsDir = next();
     else if (a == L"--diagnostics") opts.diagnostics = true;
@@ -162,7 +168,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   if (!renderDecorDir.empty() || !renderSettingsDir.empty()) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    int rc = !renderDecorDir.empty() ? snow::win::RenderDecorSnapshots(renderDecorDir, SNOW_BUILD_ID)
+    int rc = !renderDecorDir.empty() ? snow::win::RenderDecorSnapshots(renderDecorDir, SNOW_BUILD_ID, frostDpi)
                                      : snow::win::RenderSettingsSnapshots(renderSettingsDir, SNOW_BUILD_ID);
     std::fflush(stdout);
     CoUninitialize();
