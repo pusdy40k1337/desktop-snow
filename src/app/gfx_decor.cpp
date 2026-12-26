@@ -478,7 +478,6 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   world.set(Xf(1,1,f.reducedMotion?0.f:wobble,base.x,base.y));
   const float k=SnowmanFrostScale(height);
   const auto g=FrostSnowmanGrowthAt(sm,build,dressSeconds,regrowth);
-  const double t=FrostFrame(f.time,f.reducedMotion)/50.;
   const bool mature=g.bottom>=.999f&&g.head>=.999f&&g.face>=.999f&&g.nose>=.999f&&g.arms>=.999f&&g.scarf>=.999f&&g.hat>=.999f;
   const Painter p(dc_,brush_,roundCap_.Get());
   if(highlight){
@@ -493,66 +492,13 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
     TransformScope mound(dc_);mound.set(Xf(height,height,0,0,0));
     DrawSnowmanMound(*regrowth,1.f/height);
   }
-  auto draw=[&](FrostSnowmanPart art,Vec2 pivot,float scale=1,float angle=0,int tint=-1,float alpha=1) {
-    return DrawFrostSnowmanPart(art,{pivot.x*k,(pivot.y-4.f)*k},scale*k,angle,tint,alpha);
-  };
-  auto canonical=[](FrostSnowmanPart art){return FrostSnowmanPartPivot(art);};
-  const float turn=std::sin(kPi*float(t)/4);
-  const float refTurn=std::sin(kPi*3.08f/4);
-  const float headAngle=.055f*(turn-refTurn);
-  const float armAngle=-.13f*(std::sin(kPi*float(t)/2)-std::sin(kPi*3.08f/2));
-  const float scarfAngle=.06f*(turn-refTurn);
-  const float bodyDrop=39*(1-g.bottom);
-  // Head settles onto the actual lower tier as it forms. Each part shares
-  // the source art pivot and the snowball it belongs to.
-  const float headDrop=78*(1-g.bottom)+29*(1-g.head);
-  auto bodyPivot=[&](FrostSnowmanPart part){
-    Vec2 q=canonical(part);const Vec2 b=canonical(FrostSnowmanPart::BottomBall);
-    return b+(q-b)*g.bottom+Vec2{0,bodyDrop};
-  };
-  auto headPivot=[&](FrostSnowmanPart part){
-    Vec2 q=canonical(part),h=canonical(FrostSnowmanPart::HeadBall),v=(q-h)*g.head;
-    const float c=std::cos(headAngle),s=std::sin(headAngle);
-    return h+Vec2{v.x*c-v.y*s,v.x*s+v.y*c+headDrop};
-  };
-  using Part=FrostSnowmanPart;
-  draw(Part::ArmRight,bodyPivot(Part::ArmRight),g.bottom*g.arms,armAngle);
-  draw(Part::ArmLeft,bodyPivot(Part::ArmLeft),g.bottom*g.arms);
-  const bool body=draw(Part::BottomBall,bodyPivot(Part::BottomBall),g.bottom);
-  if(g.bottom>.005f&&!body) {
-    // Resource-loss fallback still uses the same embedded source artwork.
-    // Normal drawing never falls back to the old procedural three-ball art.
-    frost.draw(FrostArt::Snowman,f.time,f.reducedMotion,0,-4*k,k*clampf(build,0,1));
-    return;
-  }
-  draw(Part::Buttons,bodyPivot(Part::Buttons),g.bottom,0,-1,g.buttons);
-  draw(Part::HeadBall,headPivot(Part::HeadBall),g.head,headAngle);
-  if(sm.hat!=0 && g.hat>.005f){
-    auto hat=FrostSnowmanHat(sm.hat);
-    Vec2 at=headPivot(hat);at.y-=30*(1-g.hat);float rot=headAngle,scale=g.head,alpha=g.hat;
-    if(regrowth){
-      at={regrowth->hat.pivot.x*165,regrowth->hat.pivot.y*165+4};
-      // The original recovery spring finishes at its legacy pivot; blend
-      // that position back to the actual V9 hat as recovery finishes.
-      float u=clampf(regrowth->accessories,0,1);Vec2 to=headPivot(hat);
-      at=at+(to-at)*u;rot=regrowth->hat.angle*(1-u)+headAngle;scale=regrowth->hat.scale;alpha=1;
-    }
-    draw(hat,at,scale,rot,sm.hatColor,alpha);
-  }
-  const bool blink=!f.reducedMotion&&(std::abs(t-3.83)<.09||std::abs(t-6.1)<.075);
-  auto face=blink?Part::FaceBlink:Part::Face;
-  draw(face,headPivot(face),g.head,headAngle,-1,g.face);
-  draw(Part::Carrot,headPivot(Part::Carrot),g.head*(.25f+.75f*g.nose),headAngle,-1,g.nose);
-  if(g.scarf>.005f) {
-    if(regrowth){
-      float u=clampf(regrowth->accessories,0,1);
-      Vec2 at{regrowth->scarf.pivot.x*165,regrowth->scarf.pivot.y*165+4},to=canonical(Part::Scarf);
-      draw(Part::Scarf,at+(to-at)*u,regrowth->scarf.scale,regrowth->scarf.angle*(1-u),sm.scarf);
-    }else {
-      auto neck=[&](Part a){Vec2 q=canonical(a);q.y+=headDrop;return q;};
-      draw(Part::ScarfBack,neck(Part::ScarfBack),g.scarf,scarfAngle,sm.scarf,g.scarf);
-      draw(Part::ScarfBand,neck(Part::ScarfBand),g.scarf,0,sm.scarf,g.scarf);
-      draw(Part::ScarfTail,neck(Part::ScarfTail),g.scarf,scarfAngle,sm.scarf,g.scarf);
+  const auto pose=FrostSnowmanPoseAt(sm,{0.f,0.f},height,build,dressSeconds,0.f,f.time,f.reducedMotion,regrowth);
+  for(size_t i=0;i<pose.count;++i) {
+    const auto& part=pose.parts[i];
+    const bool ok=DrawFrostSnowmanPart(part.part,part.pos,part.scale,part.angle,part.palette,part.alpha);
+    if(part.part==FrostSnowmanPart::BottomBall&&!ok) {
+      frost.draw(FrostArt::Snowman,f.time,f.reducedMotion,0,-4*k,k*clampf(build,0,1));
+      return;
     }
   }
 }

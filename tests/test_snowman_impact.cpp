@@ -65,7 +65,8 @@ TEST(vehicle_leans_detaches_and_reassembles_after_clearance) {
     CHECK(!s.advance(s.rebuildTime()*.5f,true));
     CHECK(s.sample().phase==ImpactPhase::Reassemble);
     CHECK(s.rebuildProgress>0 && s.rebuildProgress<1);
-    CHECK(s.advance(s.rebuildTime(),true));CHECK(!s.advance(1.f,true));
+    CHECK(!s.advance(s.rebuildTime(),true));CHECK(s.sample().completePose);
+    CHECK(s.advance(.05f,true));CHECK(!s.advance(1.f,true));
     CHECK(s.sample().phase==ImpactPhase::Finished);CHECK(s.sample().count==0);
   }
 }
@@ -179,17 +180,19 @@ TEST(vehicle_reassembly_preserves_parked_pieces_pause_home_and_interruptions) {
   CHECK(a.sample().phase==ImpactPhase::AwaitClearance);
   CHECK(!a.advance(a.rebuildTime()*.99f,true));
   const auto end=a.sample();
-  CHECK(end.phase==ImpactPhase::Reassemble && end.assembled);
+  CHECK(end.phase==ImpactPhase::FinalSettle && !end.assembled);
   CHECK(std::abs(end.standingBase.x-a.home.x)<.5f);
   CHECK(std::abs(end.standingBase.y-a.home.y)<.5f);
   CHECK(std::abs(end.height-a.homeHeight)<.5f);
   CHECK(std::abs(end.lean)<.01f);
-  CHECK(a.advance(.1f,true));CHECK(!a.advance(.1f,true));
+  CHECK(!a.advance(.1f,true));CHECK(a.sample().completePose);
+  CHECK(a.advance(.05f,true));CHECK(!a.advance(.1f,true));
   CHECK(a.sm.id==37 && a.sm.hat==3 && a.sm.scarf==2 && a.sm.hatColor==3);
   CHECK_NEAR(a.sm.rBottom,.23f,1e-6f);CHECK_NEAR(a.sm.rMiddle,.16f,1e-6f);
   CHECK_NEAR(a.sm.rTop,.12f,1e-6f);
   auto fast=run(SnowmanVehicle::Plow);fast.reduced=true;
-  CHECK(fast.advance(30.f,true));CHECK(fast.sample().count==0);
+  CHECK(!fast.advance(30.f,true));CHECK(fast.sample().completePose);
+  CHECK(fast.advance(.05f,true));CHECK(fast.sample().count==0);
 }
 
 TEST(vehicle_real_train_and_plow_reassemble_same_three_ids_twice) {
@@ -242,4 +245,85 @@ TEST(vehicle_real_train_and_plow_reassemble_same_three_ids_twice) {
     CHECK(valid);CHECK(passes==2);CHECK(debris.empty());
     for(int j=0;j<3;++j){CHECK(hits[j]==2);CHECK(restores[j]==2);}
   }
+}
+
+namespace {
+const SnowmanFragment* find(const SnowmanImpactFrame& f,FrostSnowmanPart part) {
+  for(size_t i=0;i<f.count;++i)
+    if(f.pieces[i].part==part && f.pieces[i].clump==0.f)return &f.pieces[i];
+  return nullptr;
+}
+float angleDiff(float a,float b){return std::abs(std::remainder(a-b,2.f*kPi));}
+}
+TEST(vehicle_final_settle_continuity_and_exact_shared_idle_pose) {
+  bool joins=true,grounded=true,aligned=true,adjacent=true,finished=true;
+  for(auto vehicle:{SnowmanVehicle::Train,SnowmanVehicle::Plow})
+  for(int dir:{1,-1}) for(int hat:{0,1,2,3}) for(float dpi:{1.f,1.25f,1.5f}) {
+    auto impact=run(vehicle,dir,41+hat);
+    impact.sm.hat=hat;impact.sm.rBottom=.23f;impact.sm.rMiddle=.15f;impact.sm.rTop=.13f;
+    impact.height=165*dpi;impact.hit.scale=dpi;impact.hit.speed*=dpi;impact.initialLean=.1f*dir;
+    impact.age=impact.destructionTime()+impact.restBeat();
+    const auto reference=impact.restPose();
+    const float join=impact.reverseFlightTime();
+    impact.rebuildProgress=(join-.0001f)/impact.rebuildTime();
+    const auto before=impact.sample();
+    impact.rebuildProgress=(join+.0001f)/impact.rebuildTime();
+    const auto joined=impact.sample();
+    joins &= before.phase==ImpactPhase::Reassemble && joined.phase==ImpactPhase::FinalSettle &&
+             !joined.assembled && !joined.completePose;
+    for(size_t i=0;i<reference.count;++i) {
+      const auto& expected=reference.parts[i];
+      const auto* old=find(before,expected.part);
+      const auto* next=find(joined,expected.part);
+      if(old&&next) joins &= std::abs(next->pos.x-old->pos.x)<.4f*dpi &&
+                            std::abs(next->pos.y-old->pos.y)<.4f*dpi &&
+                            angleDiff(next->angle,old->angle)<.015f;
+    }
+    for(float fps:{30.f,60.f}) {
+      auto s=impact;s.rebuildProgress=join/s.rebuildTime();
+      SnowmanImpactFrame prev=s.sample();
+      bool gotComplete=false;
+      for(int frame=0;frame<60;++frame) {
+        if(s.advance(1.f/fps,true)) {finished&=gotComplete;break;}
+        auto f=s.sample();
+        for(size_t i=0;i<reference.count;++i) {
+          const auto& t=reference.parts[i];const auto* q=find(f,t.part);const auto* old=find(prev,t.part);
+          if(!q){aligned=false;continue;}
+          if(old) {
+            adjacent &= std::hypot(q->pos.x-old->pos.x,q->pos.y-old->pos.y)<22.f*dpi;
+            adjacent &= angleDiff(q->angle,old->angle)<.70f;
+          }
+          if(t.part==FrostSnowmanPart::BottomBall)
+            grounded &= q->pos.y+SnowmanPartGroundReach(q->part,q->angle,q->scale)<=s.returnBase().y+2.f*dpi;
+          if(f.completePose)
+            aligned &= q->pos.x==t.pos.x && q->pos.y==t.pos.y && q->scale==t.scale &&
+                       q->angle==t.angle && q->palette==t.palette && q->alpha==t.alpha;
+        }
+        if(f.completePose){gotComplete=true;aligned &= f.count==reference.count;}
+        prev=f;
+      }
+      finished &= s.merged && gotComplete;
+    }
+  }
+  CHECK(joins);CHECK(grounded);CHECK(aligned);CHECK(adjacent);CHECK(finished);
+  CHECK(FrostFrame(kSnowmanRestPhase,false)==154);
+}
+TEST(vehicle_terminal_settle_pause_and_no_early_handoff) {
+  auto s=run(SnowmanVehicle::Plow);
+  s.advance(s.destructionTime()+s.restBeat()+s.reverseFlightTime()+.15f,true);
+  CHECK(s.sample().phase==ImpactPhase::FinalSettle);
+  const auto before=s.sample();
+  CHECK(!s.advance(0.f,true));
+  const auto after=s.sample();
+  CHECK(before.count==after.count);
+  for(size_t i=0;i<before.count;++i) {
+    CHECK(before.pieces[i].pos.x==after.pieces[i].pos.x);
+    CHECK(before.pieces[i].pos.y==after.pieces[i].pos.y);
+    CHECK(before.pieces[i].angle==after.pieces[i].angle);
+  }
+  CHECK(!s.advance(12.f,true)); // skipped frames still land on a completed render
+  CHECK(s.sample().completePose);CHECK(!s.merged);
+  CHECK(!s.advance(0.f,true));
+  CHECK(!s.advance(.01f,true));CHECK(s.sample().completePose);
+  CHECK(s.advance(.05f,true));CHECK(s.merged);
 }

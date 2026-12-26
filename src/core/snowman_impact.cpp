@@ -106,8 +106,22 @@ bool PlowBlocksSnowmanRebuild(const Snowplow& p,Vec2 base,float height) {
 }
 float SnowmanImpact::destructionTime() const { return hit.kind==SnowmanVehicle::Train?2.85f:3.15f; }
 float SnowmanImpact::restBeat() const { return .35f; }
-float SnowmanImpact::rebuildTime() const { return reduced?1.05f:1.55f; }
-float SnowmanImpact::duration() const { return destructionTime()+restBeat()+rebuildTime(); }
+float SnowmanImpact::oldReverseTime() const { return reduced?1.05f:1.55f; }
+float SnowmanImpact::joinProgress() const {
+  // Preserve the exact approved reverse-flight trajectory until just before
+  // damageAt would replace detached poses with the whole leaning sprite.
+  const float wanted=1.f-(leanTime()+.085f)/destructionTime();
+  float lo=0.f,hi=1.f;
+  for(int i=0;i<20;++i) {
+    const float m=(lo+hi)*.5f;
+    if(smooth(m)<wanted)lo=m;else hi=m;
+  }
+  return (lo+hi)*.5f;
+}
+float SnowmanImpact::reverseFlightTime() const { return oldReverseTime()*joinProgress(); }
+float SnowmanImpact::finalSettleTime() const { return reduced?.35f:.45f; }
+float SnowmanImpact::rebuildTime() const { return reverseFlightTime()+finalSettleTime(); }
+float SnowmanImpact::duration() const { return destructionTime()+restBeat()+rebuildTime()+.05f; }
 float SnowmanImpact::leanTime() const { return hit.kind==SnowmanVehicle::Train?.105f:.265f; }
 float SnowmanImpact::severity() const {
   const float normal=hit.kind==SnowmanVehicle::Train?120.f:160.f;
@@ -119,20 +133,33 @@ bool SnowmanImpact::advance(float dt,bool clearToRebuild) {
   const float waitEnd=destructionTime()+restBeat();
   const float usable=std::max(0.f,dt-std::max(0.f,waitEnd-age));
   age+=dt;
-  if(clearToRebuild) rebuildProgress=std::min(1.f,rebuildProgress+usable/rebuildTime());
-  else rebuildProgress=std::max(0.f,rebuildProgress-usable/.65f);
-  if(rebuildProgress<1.f) return false;
+  if(!clearToRebuild) {
+    rebuildProgress=std::max(0.f,rebuildProgress-usable/.65f);
+    terminalHold=0;
+    return false;
+  }
+  if(rebuildProgress<1.f) {
+    rebuildProgress=std::min(1.f,rebuildProgress+usable/rebuildTime());
+    return false; // no timer can release a pose on the same tick it reaches it
+  }
+  terminalHold+=usable;
+  if(terminalHold<.04f)return false; // one complete rendered pose at 30/60 Hz
   merged=true;
   return true;
 }
 SnowmanImpactFrame SnowmanImpact::sample() const {
   if(merged || !(height>0.f) || !drawable) return {};
-  const float progress=smooth(rebuildProgress);
+  const float elapsed=rebuildProgress*rebuildTime();
+  return elapsed>=reverseFlightTime()?settleAt(elapsed-reverseFlightTime()):
+                                      reverseAt(elapsed/oldReverseTime());
+}
+SnowmanImpactFrame SnowmanImpact::reverseAt(float reverseProgress) const {
+  const float progress=smooth(reverseProgress);
   const float damageAge=std::min(age,destructionTime())*(1.f-progress);
   const float visualBuild=lerpf(build,1.f,progress);
   const float visualDress=lerpf(dress,99.f,progress);
   auto f=damageAt(damageAge,visualBuild,visualDress);
-  if(rebuildProgress>0.f) {
+  if(reverseProgress>0.f) {
     f.phase=ImpactPhase::Reassemble;
     const float scale=lerpf(1.f,returnHeight()/height,progress);
     const Vec2 target=base+(returnBase()-base)*progress;
@@ -144,6 +171,105 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
       auto& p=f.pieces[i];p.pos=map(p.pos);p.scale*=scale;p.clump*=scale;
     }
   } else if(age>=destructionTime()) f.phase=ImpactPhase::AwaitClearance;
+  return f;
+}
+FrostSnowmanPose SnowmanImpact::restPose() const {
+  // This exact authored phase is also the first ordinary frame after handoff.
+  return FrostSnowmanPoseAt(sm,returnBase(),returnHeight(),1.f,99.f,0.f,kSnowmanRestPhase,reduced);
+}
+namespace {
+float shortestDelta(float from,float to) {return std::remainder(to-from,2.f*kPi);}
+float hermite(float start,float end,float v,float seconds,float u) {
+  const float z=u*u,w=z*u;
+  return (2*w-3*z+1)*start+(w-2*z+u)*seconds*v+(-2*w+3*z)*end;
+}
+const SnowmanFragment* findPart(const SnowmanImpactFrame& f,Part kind) {
+  for(size_t i=0;i<f.count;++i)
+    if(f.pieces[i].clump==0.f && f.pieces[i].part==kind)return &f.pieces[i];
+  return nullptr;
+}
+bool sourcePart(const SnowmanImpactFrame& f,Part kind,SnowmanFragment& out) {
+  if(auto* p=findPart(f,kind)){out=*p;return true;}
+  // The three original scarf layers fly rigidly as one composite up to the
+  // join. Split at their EXACT existing world transform, not their targets.
+  if(kind==Part::ScarfBack||kind==Part::ScarfBand||kind==Part::ScarfTail) {
+    if(auto* scarf=findPart(f,Part::Scarf)) {
+      out=*scarf;out.part=kind;
+      out.pos=out.pos+rotate((FrostSnowmanPartPivot(kind)-FrostSnowmanPartPivot(Part::Scarf))*out.scale,out.angle);
+      return true;
+    }
+  }
+  return false;
+}
+float partFinish(Part p) {
+  switch(p) {
+    case Part::BottomBall:return .78f;
+    case Part::ButtonTop:case Part::ButtonMiddle:case Part::ButtonBottom:return .83f;
+    case Part::HeadBall:case Part::Face:case Part::FaceBlink:return .88f;
+    case Part::ArmLeft:case Part::ArmRight:return .94f;
+    case Part::Carrot:return .95f;
+    case Part::ScarfBack:case Part::ScarfBand:case Part::ScarfTail:return .98f;
+    default:return 1.f; // hat finishes last
+  }
+}
+}
+SnowmanImpactFrame SnowmanImpact::settleAt(float seconds) const {
+  SnowmanImpactFrame f;
+  f.phase=ImpactPhase::FinalSettle;f.height=returnHeight();f.standingBase=returnBase();
+  const auto target=restPose();
+  const float duration=finalSettleTime();
+  // Measure velocities from the exact continuous reverse flight at the join.
+  // The derivative uses a short time interval, never display refresh cadence.
+  constexpr float derivativeDt=.001f;
+  const float join=joinProgress();
+  const auto start=reverseAt(join);
+  const auto prev=reverseAt(std::max(0.f,join-derivativeDt/oldReverseTime()));
+  const float u=clampf(seconds/duration,0.f,1.f);
+  f.completePose=u>=.999999f;
+  for(size_t i=0;i<target.count;++i) {
+    const auto& end=target.parts[i];
+    SnowmanFragment startPart{end.part,end.pos,0.f,end.angle,1.f,end.palette,0.f},previousPart=startPart;
+    const bool available=sourcePart(start,end.part,startPart);
+    if(!available)startPart.pos=base;
+    previousPart=startPart;
+    sourcePart(prev,end.part,previousPart);
+    const float d=duration*partFinish(end.part);
+    const float p=f.completePose?1.f:clampf(seconds/d,0.f,1.f);
+    SnowmanFragment out{end.part,end.pos,end.scale,end.angle,end.alpha,end.palette,0.f};
+    if(p<1.f) {
+      const Vec2 v=(startPart.pos-previousPart.pos)*(1.f/derivativeDt);
+      const float spin=shortestDelta(previousPart.angle,startPart.angle)/derivativeDt;
+      const float scaleV=(startPart.scale-previousPart.scale)/derivativeDt;
+      out.pos={hermite(startPart.pos.x,end.pos.x,v.x,d,p),hermite(startPart.pos.y,end.pos.y,v.y,d,p)};
+      // Preserve the measured angular velocity at the join but rapidly
+      // damp it, rather than allowing a fast-spinning carrot/hat to overshoot
+      // its shortest return arc under a long cubic tangent.
+      const float arc=shortestDelta(startPart.angle,end.angle);
+      const float tau=std::min(.035f,std::max(.006f,.4f*std::abs(arc)/(std::abs(spin)+.001f)));
+      const float ease=smooth(p);
+      const float inertia=spin*tau*(1.f-std::exp(-seconds/tau))*(1.f-ease);
+      out.angle=startPart.angle+arc*ease+inertia;
+      out.scale=std::max(0.f,hermite(startPart.scale,end.scale,scaleV,d,p));
+      // Never sink beneath the surface. Honor both the physical landing and
+      // the original standing anchor's tiny, intentional drift embedding.
+      const float sourceGround=std::max(hit.floor,startPart.pos.y+SnowmanPartGroundReach(startPart.part,startPart.angle,startPart.scale));
+      const float ground=lerpf(sourceGround,std::max(returnBase().y,end.pos.y+SnowmanPartGroundReach(end.part,end.angle,end.scale)),smooth(p));
+      if(end.part==Part::BottomBall)
+        out.pos.y=std::min(out.pos.y,ground-SnowmanPartGroundReach(out.part,out.angle,out.scale));
+    }
+    f.pieces[f.count++]=out;
+  }
+  // Residual powder from the same reverse flight is pulled into the rolling
+  // bottom ball, shrinking to zero size; no opacity mask or new flash.
+  const float powderU=clampf(seconds/(duration*.72f),0.f,1.f);
+  if(powderU<1.f) {
+    const Vec2 to=returnBase()+Vec2{0,-12.f*SnowmanFrostScale(returnHeight())};
+    for(size_t i=0;i<start.count && f.count<f.pieces.size();++i) {
+      const auto& p=start.pieces[i];if(p.clump<=0.f)continue;
+      auto out=p;out.pos=p.pos+(to-p.pos)*smooth(powderU);out.clump=p.clump*(1.f-smooth(powderU));
+      if(out.clump>.001f)f.pieces[f.count++]=out;
+    }
+  }
   return f;
 }
 Vec2 SnowmanImpact::reconstructionSpan() const {
@@ -263,8 +389,9 @@ SnowmanImpactFrame SnowmanImpact::damageAt(float damageAge,float visualBuild,flo
     for(int i=0;i<3;++i) {
       const Vec2 pivot=anchor(Part::Buttons,false)+rotate(Vec2(0.f,static_cast<float>(i-1)*10.f)*sc*growth.bottom,tilt);
       auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,4.5f*sc,hit.floor,t);
-      v.p.y=std::min(v.p.y,hit.floor-SnowmanPartGroundReach(Part::Coal,v.a,sc*growth.buttons));
-      add({Part::Coal,v.p,sc*growth.buttons,v.a,1.f,-1,0});
+      const Part button=static_cast<Part>(static_cast<int>(Part::ButtonTop)+i);
+      v.p.y=std::min(v.p.y,hit.floor-SnowmanPartGroundReach(button,v.a,sc*growth.buttons));
+      add({button,v.p,sc*growth.buttons,v.a,1.f,-1,0});
     }
   }
   // Local powder at the actual contact and around the separating pieces.

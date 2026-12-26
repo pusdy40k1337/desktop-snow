@@ -20,5 +20,8 @@ constexpr FrostSnowmanAtlasItem kSnowmanAtlas[] = {
   {708,1368,106,50,94,14}, // ScarfBack
   {1110,1354,135,45,66,24}, // ScarfBand
   {97,1745,45,109,31,21}, // ScarfTail
+  {524,1020,16,16,8,8}, // ButtonTop
+  {530,1056,16,16,8,8}, // ButtonMiddle
+  {524,1092,16,16,8,8}, // ButtonBottom
 };
 }

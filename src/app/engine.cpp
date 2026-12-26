@@ -297,6 +297,9 @@ struct Engine::Impl {
   std::vector<DecorLayoutItem> layoutLocal;
   // Vehicle hits own their detached art until the last snow clump settles.
   std::vector<SnowmanImpact> vehicleImpacts;
+  // Restored figures resume their own actual V9 idle cycle from the exact
+  // authored end pose, not the shared wall-clock's arbitrary animation frame.
+  std::unordered_map<uint32_t,double> snowmanIdleEpoch;
   TrainState previousImpactTrain;
   bool DrawVehicleSnowmanImpacts(const Overlay& ov, const gfx::DecorFrame& f);
   bool VehicleSnowmanSuppressed(uint32_t id) const;
@@ -1337,6 +1340,10 @@ void Engine::Impl::UpdateDecor(double now) {
                         [&](const SnowmanDecor& sm) { return sm.id == id; }) &&
            std::none_of(d.free.begin(),d.free.end(),[&](const FreeDecor& f){return f.id==id;});
   });
+  std::erase_if(snowmanIdleEpoch,[&](const auto& e){
+    return std::none_of(d.snowmen.begin(),d.snowmen.end(),[&](const SnowmanDecor& sm){return sm.id==e.first;}) &&
+           std::none_of(d.free.begin(),d.free.end(),[&](const FreeDecor& fd){return fd.id==e.first;});
+  });
   if (opts.harness) return;
   // Every snowman rocks on its own spring: a click or a landing on one of them
   // never tilts the others.
@@ -2178,6 +2185,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     uint64_t surface=0;
     int monitor=-1;
     bool frost=false,carried=false;
+    int presetTint=-1;
   };
   // Continue resolving the ordinary logical source while it is suppressed, so
   // a moved support/resized display cannot make the restored figure jump.
@@ -2201,9 +2209,9 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     const auto& mon=monitors[static_cast<size_t>(monitor)];
     const auto pose=PlaceFrost(item,mon.work,mon.scale,std::max(0.,now-frostEpoch),c.reducedMotion);
     SnowmanDecor art;
-    art.id=item.id;art.free=true;art.hat=1;art.scarf=art.hatColor=0;
+    art.id=item.id;art.free=true;art.hat=1;art.scarf=art.hatColor=std::max(0,item.color);
     targets.push_back({std::move(art),{pose.anchor.x,pose.anchor.y+4.f*pose.scale},165.f*pose.scale,
-                       1.f,99.f,0.f,0,monitor,true,false});
+                       1.f,99.f,0.f,0,monitor,true,false,item.color});
   }
 
   auto onMonitor=[&](const Surface& surface,int monitor) {
@@ -2253,6 +2261,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
                      ? false : clearZone(impact);
     if(impact.advance(dt,clear)) {
       restored.push_back(impact.sm.id);
+      snowmanIdleEpoch[impact.sm.id]=now-kSnowmanRestPhase;
       if(opts.diagnostics)Log("snowman impact restored: id=%u vehicle=%s",impact.sm.id,
                                impact.hit.kind==SnowmanVehicle::Train?"train":"plow");
     } else if(opts.diagnostics && !wasRebuilding && impact.rebuildProgress>0.f) {
@@ -2286,6 +2295,9 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     run.sm=target.sm;run.hit=*hit;run.base=target.base;run.height=target.height;
     run.build=target.build;run.dress=target.dress;run.initialLean=target.wobble;run.seed=id*2654435761u;
     run.monitor=monitor;run.reduced=c.reducedMotion;
+    run.frostPreset=target.frost;run.presetTint=target.presetTint;
+    const auto epoch=snowmanIdleEpoch.find(id);
+    run.sourceIdleEpoch=epoch!=snowmanIdleEpoch.end()?epoch->second:(target.frost?frostEpoch:0.);
     vehicleImpacts.push_back(std::move(run));
     if(opts.diagnostics)
       Log("snowman impact: id=%u vehicle=%s kind=%s dir=%d speed=%.1f",id,
@@ -2338,8 +2350,10 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
     const auto growth = SnowmanRegrowthAt(*dr.sm, dr.recoveryProgress, dr.height, f.dpiScale, f.reducedMotion);
     decorR.DrawSnowman(f, *dr.sm, p, dr.height, 1.f, 0.f, false, 99.f, &growth);
   } else {
-    decorR.DrawSnowman(f, *dr.sm, p, dr.height, dr.build, dr.wobble, c.decorateMode && c.hoverId == dr.sm->id,
-                       dr.dress);
+    gfx::DecorFrame idle=f;
+    if(const auto e=snowmanIdleEpoch.find(dr.sm->id);e!=snowmanIdleEpoch.end())idle.time=std::max(0.,f.time-e->second);
+    decorR.DrawSnowman(idle, *dr.sm, p, dr.height, dr.build, dr.wobble, c.decorateMode && c.hoverId == dr.sm->id,
+                        dr.dress);
   }
   return true;
 }
@@ -2955,7 +2969,11 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         if (!ov.rect.containsF(it.baseX, it.baseY)) continue;
         if (IsFrostSlot(fd.frostSlot)) {
           dc->PushAxisAlignedClip(D2D1::RectF(float(ov.work.left),float(ov.work.top),float(ov.work.right),float(ov.work.bottom)),D2D1_ANTIALIAS_MODE_ALIASED);
-          decorR.frost.piece(fd,ov.work,ov.scale,std::max(0.,now-frostEpoch),f.reducedMotion,c.decorateMode && c.hoverId==fd.id);
+          double epoch=frostEpoch;
+          if(kFrostLayout[fd.frostSlot].art==FrostArt::Snowman) {
+            if(const auto e=snowmanIdleEpoch.find(fd.id);e!=snowmanIdleEpoch.end())epoch=e->second;
+          }
+          decorR.frost.piece(fd,ov.work,ov.scale,std::max(0.,now-epoch),f.reducedMotion,c.decorateMode && c.hoverId==fd.id);
           dc->PopAxisAlignedClip();content=true;continue;
         }
         decorR.DrawFreeDecor(f, fd, D2D1::Point2F(it.baseX, it.baseY), it.height,

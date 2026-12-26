@@ -14,7 +14,7 @@ for m in re.finditer(r'\{(\d+),(\d+),(\d+),(\d+),(-?\d+),(-?\d+)\}, // (\w+)',me
         ang=k*math.tau/32
         samples.append(math.ceil(max(u*math.sin(ang)+v*math.cos(ang) for u,v in pts)*2))
     rows.append('  {'+', '.join(map(str,samples))+'}, // '+name)
-assert len(rows)==17
+assert len(rows)==20
 (root/'src/core/frost_snowman_contact.h').write_text(
     '#pragma once\n// Maximum downward support of actual V9 alpha silhouette, 32 orientations.\n'
     '// Generated from res/frost_snowman/parts.png, relative to original part pivots.\n'

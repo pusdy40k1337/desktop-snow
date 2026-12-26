@@ -54,6 +54,13 @@ for i,(name,ids,pos) in enumerate(parts):
  atlas.paste(bmp.crop(box),(x,y))
  w=box[2]-box[0];h=box[3]-box[1];ax=(84+pos[0])*2-box[0];ay=(180+pos[1])*2-box[1]
  rows.append(f'  {{{x},{y},{w},{h},{ax},{ay}}}, // {name}')
+# Crop each of the three original button shapes independently; retain the exact
+# atlas pixels (no duplicate asset, no synthesized texture).
+import re
+bm = re.search(r'\{(\d+),(\d+),(\d+),(\d+),(-?\d+),(-?\d+)\}', rows[9])
+bx,by,bw,bh,_,_ = map(int,bm.groups())
+for name,dx,dy in [('ButtonTop',0,0),('ButtonMiddle',6,36),('ButtonBottom',0,72)]:
+ rows.append(f'  {{{bx+dx},{by+dy},16,16,8,8}}, // {name}')
 atlas.save(arg/'parts.png',compress_level=9)
 (Path(__file__).parents[1]/'src/app/frost_snowman_atlas.h').write_text('#pragma once\n// Generated from V9 SVG layers. Anchors in 2x pixel units.\nnamespace snow::gfx {\nstruct FrostSnowmanAtlasItem { int x,y,w,h,ax,ay; };\nconstexpr FrostSnowmanAtlasItem kSnowmanAtlas[] = {\n'+'\n'.join(rows)+'\n};\n}\n',encoding='utf8')
 

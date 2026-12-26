@@ -20,7 +20,7 @@ std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow, Vec2 ba
 
 bool TrainBlocksSnowmanRebuild(const TrainState& train,Vec2 base,float height);
 bool PlowBlocksSnowmanRebuild(const Snowplow& plow,Vec2 base,float height);
-enum class ImpactPhase { Lean, Scatter, Settling, AwaitClearance, Reassemble, Finished };
+enum class ImpactPhase { Lean, Scatter, Settling, AwaitClearance, Reassemble, Finished, FinalSettle };
 float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale);
 struct SnowmanFragment {
   FrostSnowmanPart part = FrostSnowmanPart::BottomBall;
@@ -34,7 +34,8 @@ struct SnowmanImpactFrame {
   ImpactPhase phase = ImpactPhase::Finished;
   Vec2 standingBase;
   float lean = 0, height=0, build=1, dress=99;
-  bool assembled = false; // one intact silhouette only, including the terminal reverse lean
+  bool assembled = false; // only the original forward lean
+  bool completePose = false; // every final part is aligned, exact normal render is now safe
   std::array<SnowmanFragment, 48> pieces{};
   size_t count = 0;
 };
@@ -48,6 +49,10 @@ struct SnowmanImpact {
   bool reduced = false;
   bool merged = false; // transient cycle is finished, original logical snowman remains
   float rebuildProgress = 0;
+  float terminalHold = 0; // ensure the completed pose is actually shown before release
+  double sourceIdleEpoch = 0;
+  bool frostPreset = false;
+  int presetTint = -1;
   Vec2 home;                 // current resolved logical anchor, if it moved during the scene
   float homeHeight = 0;      // zero means the original height/base
   bool drawable = true;
@@ -56,6 +61,9 @@ struct SnowmanImpact {
   float destructionTime() const;
   float restBeat() const;
   float rebuildTime() const;
+  float reverseFlightTime() const;
+  float finalSettleTime() const;
+  FrostSnowmanPose restPose() const;
   Vec2 returnBase() const { return homeHeight>0?home:base; }
   float returnHeight() const { return homeHeight>0?homeHeight:height; }
   float leanTime() const;
@@ -70,6 +78,10 @@ struct SnowmanImpact {
   bool advance(float dt,bool clearToRebuild=true);
  private:
   SnowmanImpactFrame damageAt(float damageAge,float visualBuild,float visualDress) const;
+  SnowmanImpactFrame reverseAt(float reverseProgress) const;
+  SnowmanImpactFrame settleAt(float seconds) const;
+  float joinProgress() const;
+  float oldReverseTime() const;
 };
 bool TrainBlocksSnowmanRebuild(const TrainState& train,const SnowmanImpact& impact);
 bool PlowBlocksSnowmanRebuild(const Snowplow& plow,const SnowmanImpact& impact);
