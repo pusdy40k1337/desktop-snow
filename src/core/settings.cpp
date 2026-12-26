@@ -122,6 +122,14 @@ void Sanitize(DecorState& d) {
     s.hat = std::clamp(s.hat, 0, 3);
     s.scarf = std::clamp(s.scarf, 0, 63);
     s.hatColor = std::clamp(s.hatColor, 0, 63);
+    // Older saves contain no rolled-ball geometry and must retain the classic
+    // defaults. New saves preserve the physical snow we actually consumed.
+    s.rBottom = clampNum(s.rBottom, 0.f, 0.48f, 0.f);
+    s.rMiddle = clampNum(s.rMiddle, 0.f, 0.40f, 0.f);
+    s.rTop = clampNum(s.rTop, 0.f, 0.34f, 0.f);
+    s.layers = s.layers == 2 ? 2 : 3;
+    if (s.layers == 2) s.rMiddle = 0.f;
+    if (s.rBottom <= .01f) {s.rBottom=s.rMiddle=s.rTop=0.f;s.layers=3;}
     if (s.free) {
       s.nx = clampNum(s.nx, 0, 1, 0.5f);
       s.ny = clampNum(s.ny, 0, 1, 1);
@@ -295,6 +303,12 @@ Value ToJson(const AppState& st) {
     mv.set("monitor", m.monitor);
     mv.set("x", m.nx);
     mv.set("y", m.ny);
+    if (m.rBottom > .01f) {
+      mv.set("rBottom",m.rBottom);
+      mv.set("rMiddle",m.rMiddle);
+      mv.set("rTop",m.rTop);
+      mv.set("layers",m.layers);
+    }
     men.push(mv);
   }
   decor.set("snowmen", men);
@@ -467,6 +481,10 @@ void FromJson(const Value& root, AppState& st) {
       rd(mv, "monitor", m.monitor);
       rd(mv, "x", m.nx);
       rd(mv, "y", m.ny);
+      rd(mv,"rBottom",m.rBottom);
+      rd(mv,"rMiddle",m.rMiddle);
+      rd(mv,"rTop",m.rTop);
+      rd(mv,"layers",m.layers);
       d.snowmen.push_back(std::move(m));
     }
     for (const Value& fv : decor["free"].elements()) {
