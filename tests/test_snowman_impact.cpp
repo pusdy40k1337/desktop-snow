@@ -63,6 +63,25 @@ TEST(vehicle_leans_then_detaches_lands_and_disappears) {
   }
 }
 
+TEST(vehicle_fragments_rest_on_their_actual_rotated_silhouettes) {
+  bool valid=true;
+  for(int variant:{1,2,3}) for(auto kind:{SnowmanVehicle::Train,SnowmanVehicle::Plow}) {
+    auto impact=run(kind);impact.sm.hat=variant;
+    for(float age=impact.leanTime();age<impact.duration();age+=.013f) {
+      impact.age=age;const auto frame=impact.sample();
+      for(size_t i=0;i<frame.count;++i) {
+        const auto& p=frame.pieces[i];
+        if(!p.clump && p.part!=FrostSnowmanPart::Face)
+          valid &= p.pos.y+SnowmanPartGroundReach(p.part,p.angle,p.scale)<=impact.hit.floor+.01f;
+      }
+    }
+  }
+  CHECK(valid);
+  CHECK(SnowmanPartGroundReach(FrostSnowmanPart::Scarf,0,1)>35.f);
+  CHECK(SnowmanPartGroundReach(FrostSnowmanPart::Hat,0,1)<20.f);
+  CHECK(SnowmanPartGroundReach(FrostSnowmanPart::Hat,kPi,1)>35.f);
+}
+
 TEST(vehicle_pause_skip_speed_seed_and_reduced) {
   auto a=run(SnowmanVehicle::Train,1,123),b=a,c=run(SnowmanVehicle::Train,1,124),fast=run(SnowmanVehicle::Train,1,123,220);
   for(int i=0;i<50;++i)a.advance(.01f);
@@ -145,4 +164,3 @@ TEST(vehicle_real_train_and_plow_retire_three_distinct_snowmen_each) {
     CHECK(retired.size()==3);CHECK(merged==3);CHECK(debris.empty());
   }
 }
-

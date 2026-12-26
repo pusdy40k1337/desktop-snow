@@ -19,6 +19,7 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& train, con
 std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow, Vec2 base, float height, uint64_t surface);
 
 enum class ImpactPhase { Lean, Scatter, Settling, Finished };
+float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale);
 struct SnowmanFragment {
   FrostSnowmanPart part = FrostSnowmanPart::BottomBall;
   Vec2 pos;

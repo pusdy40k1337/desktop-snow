@@ -1,4 +1,5 @@
 #include "snowman_impact.h"
+#include "frost_snowman_contact.h"
 #include "knock.h"
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,17 @@ Flight fly(Vec2 p, float vx,float vy,float spin,float a,float gravity,float radi
   return {{p.x+vx*motion,std::min(y,bottomY)},a+spin*motion,land+bounceT};
 }
 } // namespace
+
+float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale) {
+  const int p=static_cast<int>(part);
+  if (p<0 || p>=static_cast<int>(FrostSnowmanPart::Count)) return 0;
+  const float u=std::fmod(std::fmod(angle,2.f*kPi)+2.f*kPi,2.f*kPi)*(32.f/(2.f*kPi));
+  const int i=static_cast<int>(u)%32;
+  // Convex hull sampled at 32 evenly spaced orientations. Interpolate, with
+  // a fraction of a DIP of conservative coverage for antialiasing and arcs.
+  const float reach=.5f*lerpf(kFrostPartGroundReach[p][i],kFrostPartGroundReach[p][(i+1)%32],u-std::floor(u))+.55f;
+  return reach*scale;
+}
 
 std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const TrainState* prev,
                                                     Vec2 base,float height,uint64_t surface) {
@@ -107,9 +119,12 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
     if (scale<=.02f) return Flight{{},0,0};
     const bool head=part!=Part::ArmLeft && part!=Part::ArmRight;
     const Vec2 pivot=anchor(part,head);
-    const auto v=fly(pivot,hit.direction*vx*dpi*power*rnd(seed,k,.84f,1.18f),
+    auto v=fly(pivot,hit.direction*vx*dpi*power*rnd(seed,k,.84f,1.18f),
                      vy*dpi*power*rnd(seed,k+81,.88f,1.12f),
                      spin*hit.direction*(reduced?.28f:1.f),tilt,g,radius*sc*scale,hit.floor,t);
+    const float contactY=hit.floor-SnowmanPartGroundReach(part,v.a,sc*scale);
+    v.p.y=std::min(v.p.y,contactY);
+    v.p.y=lerpf(v.p.y,contactY,ramp(t,v.landedAt,v.landedAt+.16f));
     const float a=1.f-ramp(t,v.landedAt+.18f,duration()-leanTime());
     add({part,v.p,sc*scale,v.a,a,palette,0});
     return v;
@@ -126,7 +141,11 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
     auto flight=fly(pivot,vx,vy,spin,tilt,g,r,hit.floor,t);
     const float crack=std::clamp(flight.landedAt+(head?.24f:.04f),.26f,1.35f);
     const float dissolve=ramp(t,crack,crack+.33f);
-    add({part,flight.p,sc*growthScale*(1.f-.12f*dissolve),flight.a,1.f-dissolve,-1,0});
+    const float size=sc*growthScale*(1.f-.12f*dissolve);
+    const float contactY=hit.floor-SnowmanPartGroundReach(part,flight.a,size);
+    flight.p.y=std::min(flight.p.y,contactY);
+    flight.p.y=lerpf(flight.p.y,contactY,ramp(t,flight.landedAt,flight.landedAt+.12f));
+    add({part,flight.p,size,flight.a,1.f-dissolve,-1,0});
     if (head && growth.face>.02f) {
       add({Part::Face,flight.p,sc*growth.face*growthScale,flight.a,(1.f-dissolve)*(1.f-ramp(t,.30f,.85f)),-1,0});
     }
@@ -154,7 +173,8 @@ SnowmanImpactFrame SnowmanImpact::sample() const {
   if(growth.buttons>.02f) {
     for(int i=0;i<3;++i) {
       const Vec2 pivot=anchor(Part::Buttons,false)+rotate(Vec2(0.f,static_cast<float>(i-1)*10.f)*sc*growth.bottom,tilt);
-      auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,3.f*sc,hit.floor,t);
+      auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,4.5f*sc,hit.floor,t);
+      v.p.y=std::min(v.p.y,hit.floor-SnowmanPartGroundReach(Part::Coal,v.a,sc*growth.buttons));
       add({Part::Coal,v.p,sc*growth.buttons,v.a,1.f-ramp(t,1.3f,duration()-leanTime()),-1,0});
     }
   }
