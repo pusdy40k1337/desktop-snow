@@ -88,7 +88,7 @@ TreeDecor MakeTree(int variant) {
 
 }  // namespace
 
-int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float frostDpi) {
+int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float frostDpi, bool toolbar) {
   CreateDirectoryW(dir.c_str(), nullptr);
   ComPtr<ID3D11Device> d3d;
   const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
@@ -127,6 +127,41 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float fro
   D2D1_BITMAP_PROPERTIES1 tp = D2D1::BitmapProperties1(
       D2D1_BITMAP_OPTIONS_TARGET, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
   ComPtr<ID2D1Bitmap1> target;
+
+  if (toolbar) {
+    gfx::DecorRenderer r;
+    r.Reset(dc.Get(),factory.Get());
+    std::vector<std::wstring> labels;
+    for (int i=0;i<static_cast<int>(Tool::Count);++i)
+      labels.push_back(Widen(Tr(static_cast<Str>(static_cast<int>(Str::ToolTree)+i),Lang::Ru)));
+    std::vector<const wchar_t*> ptrs;
+    for (const auto& label:labels) ptrs.push_back(label.c_str());
+    for(int percent:{100,125,150}) {
+      const float scale=percent/100.f;
+      const auto dims=D2D1::SizeU(UINT(1080*scale),UINT(116*scale));
+      target.Reset();
+      if(FAILED(dc->CreateBitmap(dims,nullptr,0,&tp,&target))) return 2;
+      ComPtr<IDWriteTextFormat> fmt;
+      if(FAILED(dw->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
+          DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,11.f*scale,L"",&fmt))) return 2;
+      const auto pal=LayoutPalette(RectI(0,0,int(dims.width),int(dims.height)),scale);
+      gfx::DecorFrame frame;
+      frame.time=3.08;
+      frame.dpiScale=scale;
+      frame.theme=&GetTheme("classic");
+      for(int active=0;active<=static_cast<int>(Tool::Count);++active) {
+        dc->SetTarget(target.Get());dc->BeginDraw();
+        dc->SetTransform(D2D1::Matrix3x2F::Identity());
+        dc->Clear(D2D1::ColorF(0x304356));
+        r.DrawPalette(frame,pal,static_cast<Tool>(active),ptrs.data(),fmt.Get());
+        const HRESULT end=dc->EndDraw();dc->SetTarget(nullptr);
+        wchar_t filename[64]{};
+        swprintf_s(filename,64,L"\\toolbar-%d-%02d.png",percent,active);
+        if(FAILED(end)||!SavePng(dc.Get(),target.Get(),dir+filename))return 1;
+      }
+    }
+    return 0;
+  }
   auto outputSize=frostDpi>0?D2D1::SizeU(UINT(1920*frostDpi),UINT(1080*frostDpi)):D2D1::SizeU(kW,kH);
   if (FAILED(dc->CreateBitmap(outputSize, nullptr, 0, &tp, &target))) return 2;
   if (frostDpi>0) {

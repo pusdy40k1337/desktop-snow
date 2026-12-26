@@ -2,6 +2,7 @@
 // train, the yeti and the decorate-mode palette. Everything is vector-drawn
 // from path geometries built once in unit space and placed with transforms.
 #include "gfx_decor.h"
+#include "../core/frost_thumbnail.h"
 
 #include "../core/knock.h"
 
@@ -1078,12 +1079,8 @@ void DecorRenderer::DrawPalette(const DecorFrame& f, const PaletteLayout& layout
 
 void DecorRenderer::drawIcon(Tool tool, float cx, float cy, float size, const DecorFrame& f) {
   if (size < 2.f) return;
-  if (tool == Tool::Gift || tool == Tool::Wreath || tool == Tool::Stocking || tool == Tool::Bell) {
-    FreeDecor icon;
-    icon.kind = tool == Tool::Gift ? FreeKind::Gift : tool == Tool::Wreath ? FreeKind::Wreath :
-                tool == Tool::Stocking ? FreeKind::Stocking : FreeKind::Bell;
-    icon.color = tool == Tool::Bell ? 2 : 0;
-    DrawFreeDecor(f, icon, Pt(cx, cy), size, false);
+  if (const auto art = FrostToolbarArt(tool)) {
+    frost.thumbnail(*art,cx,cy,size);
     return;
   }
   const Theme& th = ThemeOf(f);
@@ -1092,35 +1089,9 @@ void DecorRenderer::drawIcon(Tool tool, float cx, float cy, float size, const De
   const Painter p(dc_, brush_, roundCap_.Get());
   const float px = 1.f / size;
   const D2D1_COLOR_F ink = Hex(0x0A1020, 0.6f);
-  auto orn = [&](int i) { return ToD2D(th.ornaments[static_cast<size_t>(ModIdx(i, static_cast<int>(th.ornaments.size())))]); };
   auto lit = [&](int i) { return ToD2D(th.lights[static_cast<size_t>(ModIdx(i, static_cast<int>(th.lights.size())))]); };
-  auto scarfC = [&](int i) { return ToD2D(th.scarves[static_cast<size_t>(ModIdx(i, static_cast<int>(th.scarves.size())))]); };
 
   switch (tool) {
-    case Tool::Tree: {
-      TransformScope ls(dc_);
-      ls.set(MakeM(0.98f, 0.f, 0.f, 0.98f, 0.f, 0.49f));
-      const float lp = px / 0.98f;
-      p.rect(-0.05f, -0.17f, 0.05f, 0.f, Hex(0x7E4F2D));
-      for (int j = 2; j >= 0; --j) {
-        p.fill(treeTier_[j].Get(), Hex(kTierGreen[j]));
-        p.stroke(treeTier_[j].Get(), Hex(0x14502B, 0.8f), 1.f * lp);
-        p.fill(treeFrost_[j].Get(), Hex(0xF4F8FF, 0.95f));
-      }
-      TransformScope st(dc_);
-      st.set(MakeM(0.075f, 0.f, 0.f, 0.075f, 0.f, -0.93f));
-      p.fill(star_.Get(), ToD2D(th.star));
-      break;
-    }
-    case Tool::Bauble: {
-      const D2D1_COLOR_F c = orn(0);
-      p.rounded(-0.085f, -0.31f, 0.085f, -0.22f, 0.03f, Hex(0xE6B93C));
-      p.ring(0.f, -0.36f, 0.07f, Hex(0xE6B93C), 0.03f);
-      shadedEllipse(GradKind::Shade, c, 0.f, 0.08f, 0.31f, 0.31f, -0.1f, -0.12f);
-      p.ring(0.f, 0.08f, 0.31f, Darken(c, 0.5f), 1.2f * px);
-      p.circle(-0.11f, -0.03f, 0.075f, Hex(0xFFFFFF, 0.7f));
-      break;
-    }
     case Tool::Lights: {
       const float ys = 0.30f;
       for (int i = 0; i < 24; ++i) {
@@ -1136,67 +1107,6 @@ void DecorRenderer::drawIcon(Tool tool, float cx, float cy, float size, const De
         p.circle(x, y, 0.065f, Lighten(c, 0.25f));
         p.circle(x - 0.02f, y - 0.025f, 0.02f, Hex(0xFFFFFF, 0.7f));
       }
-      break;
-    }
-    case Tool::CandyCane: {
-      TransformScope cs(dc_);
-      cs.set(MakeM(0.92f, 0.f, 0.f, 0.92f, -0.23f, 0.f));
-      const float w = 0.26f, ol = px / 0.92f;
-      p.stroke(candy_.Get(), Hex(0x5A1A22, 0.8f), w + 2.f * ol);
-      p.stroke(candy_.Get(), Hex(0xFFFFFF), w);
-      if (candyDash_ && candy_) {
-        if (auto* sb = brush_(Hex(0xD8283A))) dc_->DrawGeometry(candy_.Get(), sb, w, candyDash_.Get());
-      }
-      break;
-    }
-    case Tool::Star: {
-      const D2D1_COLOR_F sc = ToD2D(th.star);
-      glow(sc, 0.f, 0.03f, 0.55f, 0.55f, 0.5f);
-      TransformScope st(dc_);
-      st.set(MakeM(0.46f, 0.f, 0.f, 0.46f, 0.f, 0.04f));
-      shadedGeometry(star_.Get(), GradKind::Shade, sc, 0.f, 0.f, 1.1f, 1.1f, -0.2f, -0.25f);
-      p.stroke(star_.Get(), Fade(Darken(sc, 0.55f), 0.9f), 1.2f * px / 0.46f);
-      break;
-    }
-    case Tool::Snowman: {
-      const D2D1_COLOR_F snowC = Hex(0xF8FBFF), edge = Hex(0x7F96BE, 0.9f);
-      shadedEllipse(GradKind::Snow, snowC, 0.f, 0.2f, 0.27f, 0.27f, -0.08f, -0.1f);
-      p.ring(0.f, 0.2f, 0.27f, edge, 1.2f * px);
-      shadedEllipse(GradKind::Snow, snowC, 0.f, -0.15f, 0.2f, 0.2f, -0.06f, -0.08f);
-      p.ring(0.f, -0.15f, 0.2f, edge, 1.2f * px);
-      p.rounded(-0.1f, -0.5f, 0.1f, -0.33f, 0.02f, Hex(0x25252D));
-      p.rounded(-0.16f, -0.355f, 0.16f, -0.315f, 0.02f, Hex(0x25252D));
-      p.rect(-0.1f, -0.39f, 0.1f, -0.36f, Hex(0xC8312F));
-      p.circle(-0.07f, -0.17f, 0.025f, Hex(0x24242C));
-      p.circle(0.07f, -0.17f, 0.025f, Hex(0x24242C));
-      p.line(0.f, -0.12f, 0.15f, -0.1f, Hex(0xF28A25), 0.045f);
-      p.circle(0.f, 0.15f, 0.025f, Hex(0x24242C));
-      p.circle(0.f, 0.27f, 0.025f, Hex(0x24242C));
-      break;
-    }
-    case Tool::Hat: {
-      TransformScope hs(dc_);
-      const float k = 0.27f;
-      hs.set(MakeM(k, 0.f, 0.f, k, -0.465f * k, 1.19f * k));
-      const float lp = px / k;
-      p.fill(santaHat_.Get(), Hex(0xD22A33));
-      p.stroke(santaHat_.Get(), Hex(0x7E1520), 1.2f * lp);
-      p.rounded(-1.13f, kTrimTop, 1.13f, kTrimBottom, 0.22f, Hex(0xFFFFFF));
-      p.roundedStroke(-1.13f, kTrimTop, 1.13f, kTrimBottom, 0.22f, Hex(0x93A6C8, 0.8f), 1.f * lp);
-      p.circle(kPomX, kPomY, 0.3f, Hex(0xFFFFFF));
-      p.ring(kPomX, kPomY, 0.3f, Hex(0x93A6C8, 0.8f), 1.f * lp);
-      break;
-    }
-    case Tool::Scarf: {
-      const D2D1_COLOR_F sc = scarfC(0);
-      TransformScope rs(dc_);
-      rs.set(RotAbout(-0.2f, 0.f, 0.f));
-      p.rounded(0.06f, -0.04f, 0.26f, 0.42f, 0.04f, sc);
-      p.roundedStroke(0.06f, -0.04f, 0.26f, 0.42f, 0.04f, ink, 1.f * px);
-      for (int i = 0; i < 4; ++i) p.line(0.09f + 0.045f * static_cast<float>(i), 0.42f, 0.09f + 0.045f * static_cast<float>(i), 0.49f, Darken(sc, 0.85f), 0.02f);
-      p.rounded(-0.44f, -0.18f, 0.3f, 0.06f, 0.06f, sc);
-      for (int i = 0; i < 4; ++i) p.line(-0.32f + 0.17f * static_cast<float>(i), -0.17f, -0.32f + 0.17f * static_cast<float>(i), 0.05f, Lighten(sc, 0.55f), 0.045f);
-      p.roundedStroke(-0.44f, -0.18f, 0.3f, 0.06f, 0.06f, ink, 1.f * px);
       break;
     }
     case Tool::Erase: {

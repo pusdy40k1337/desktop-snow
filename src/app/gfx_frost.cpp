@@ -1,4 +1,5 @@
 #include "gfx_frost.h"
+#include "../core/frost_thumbnail.h"
 #include <wincodec.h>
 #include <cmath>
 #include <cstring>
@@ -42,7 +43,7 @@ struct Dictionary {
 const Dictionary& dict() { static const Dictionary d; return d; }
 }
 void FrostRenderer::reset(ID2D1DeviceContext* dc) {
-  dc_=dc; cache_={}; static_={}; staging_.clear(); brush_.reset(dc);
+  dc_=dc; cache_={}; static_={}; icons_={}; staging_.clear(); brush_.reset(dc);
   if(dc_) (void)dict();
 }
 bool FrostRenderer::prepare(FrostArt art,int frame,int tint,Slot& slot) {
@@ -104,5 +105,45 @@ void FrostRenderer::piece(const FreeDecor& f,RectI work,float dpi,double t,bool 
     dc_->DrawRectangle(D2D1::RectF(float(b.left),float(b.top),float(b.right),float(b.bottom)),brush_(D2D1::ColorF(0x8cd9ff,.8f)),dpi);
   }
 }
+bool FrostRenderer::thumbnail(FrostArt art,float cx,float cy,float size) {
+  auto& d=dict();
+  if(!dc_ || !d.tracks || size<2.f) return false;
+  const int a=int(art), side=std::clamp(static_cast<int>(std::lround(size)),2,256);
+  auto& icons=icons_[a];
+  auto found=std::find_if(icons.begin(),icons.end(),[&](const auto& icon){return icon.size==side && icon.image;});
+  if(found==icons.end()) {
+    // Reconstruct only this requested stable authored frame from the same
+    // premultiplied tile dictionary as the normally placed decorations.
+    const auto tr=d.tracks[a];
+    const unsigned cols=(tr.w+7)/8,rows=(tr.h+7)/8;
+    const int frame=tr.n>1?FrostFrame(0,true):0;
+    auto map=d.tiles+tr.offset+size_t(frame)*cols*rows;
+    const size_t stride=cols*32u;
+    std::vector<unsigned char> src(size_t(cols)*rows*256);
+    for(unsigned y=0;y<rows;++y) for(unsigned x=0;x<cols;++x) {
+      auto tile=d.pixels.data()+size_t(map[y*cols+x])*256;
+      auto dest=src.data()+size_t(y*8)*stride+x*32;
+      for(unsigned j=0;j<8;++j) std::memcpy(dest+j*stride,tile+j*32,32);
+    }
+    auto pixels=FrostThumbnail(src.data(),int(tr.w),int(tr.h),int(stride),side);
+    if(pixels.empty()) return false;
+    const auto prop=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+    ComPtr<ID2D1Bitmap1> bitmap;
+    if(FAILED(dc_->CreateBitmap({UINT(side),UINT(side)},pixels.data(),UINT32(side*4),&prop,&bitmap))) return false;
+    // Four-entry MRU covers multiple monitors and constrained-width toolbars.
+    std::rotate(icons.rbegin(),icons.rbegin()+1,icons.rend());
+    icons.front()={side,std::move(bitmap)};
+  } else if(found!=icons.begin()) {
+    std::rotate(icons.begin(),found,found+1);
+  }
+  // Physical pixel edges: live overlay uses integer screen-origin translation.
+  // Do not filter the already area-filtered thumbnail again at fractional offset.
+  const float x=std::round(cx-side*.5f), y=std::round(cy-side*.5f);
+  dc_->DrawBitmap(icons.front().image.Get(),D2D1::RectF(x,y,x+side,y+side),1,
+                  D2D1_INTERPOLATION_MODE_LINEAR);
+  return true;
+}
+
 }
 
