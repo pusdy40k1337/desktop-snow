@@ -1,0 +1,170 @@
+#include "snowman_impact.h"
+#include "knock.h"
+#include <algorithm>
+#include <cmath>
+
+namespace snow {
+namespace {
+using Part = FrostSnowmanPart;
+float smooth(float x) { x=clampf(x,0.f,1.f); return x*x*(3.f-2.f*x); }
+float ramp(float t,float a,float b) { return smooth((t-a)/(b-a)); }
+float rnd(uint32_t seed,int k,float a,float b) {
+  return static_cast<float>(KnockRand(seed+997u*static_cast<uint32_t>(k+1),a,b));
+}
+Vec2 rotate(Vec2 p,float a) {
+  const float c=std::cos(a),s=std::sin(a);return {p.x*c-p.y*s,p.x*s+p.y*c};
+}
+// Contact with the visible bottom oval (the Frost sprite's lowest body).
+Vec2 bottom(Vec2 base,float height) { return base+(FrostSnowmanPartPivot(Part::BottomBall)+Vec2(0.f,-4.f))*SnowmanFrostScale(height); }
+struct Flight { Vec2 p; float a; float landedAt; };
+Flight fly(Vec2 p, float vx,float vy,float spin,float a,float gravity,float radius,float floor,float t) {
+  // One restitution bounce followed by an exponentially slowing slide. This
+  // closed form is independent of frame rate or missing intermediate frames.
+  radius=std::max(0.f,radius);
+  const float bottomY=floor-radius;
+  p.y=std::min(p.y,bottomY);
+  float drop=std::max(0.f,bottomY-p.y);
+  float land=(-vy+std::sqrt(std::max(0.f,vy*vy+2.f*gravity*drop)))/gravity;
+  float vBounce=(vy+gravity*land)*.22f;
+  float bounceT=2.f*vBounce/gravity;
+  float u=std::max(0.f,t-land), b=std::min(u,bounceT), slide=std::max(0.f,u-bounceT);
+  float motion=std::min(t,land)+.56f*b+.12f*(1.f-std::exp(-5.f*slide));
+  float y=t<land?p.y+vy*t+.5f*gravity*t*t:bottomY-vBounce*b+.5f*gravity*b*b;
+  return {{p.x+vx*motion,std::min(y,bottomY)},a+spin*motion,land+bounceT};
+}
+} // namespace
+
+std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const TrainState* prev,
+                                                    Vec2 base,float height,uint64_t surface) {
+  if (!tr.active || height<=0 || tr.scale<=0) return {};
+  const float scale=SnowmanFrostScale(height);
+  const Vec2 c=bottom(base,height);
+  const float rx=42.f*scale, ry=39.f*scale;
+  // Same native rail height; the locomotive bumper occupies roughly 5..34
+  // train-design points above contact. Don't hit far-away window-top snowmen.
+  const float bodyTop=tr.groundY-34.f*tr.length/316.f, bodyBottom=tr.groundY+3.f*tr.scale;
+  if (c.y+ry<bodyTop || c.y-ry>bodyBottom) return {};
+  // Include the full train footprint (a snowman placed during a crossing can
+  // be struck by a carriage), and the swept nose even when a frame is skipped.
+  float back=tr.x-tr.dir*tr.length;
+  float speed=120.f*tr.scale;
+  if (prev && prev->active && prev->monitor==tr.monitor && prev->dir==tr.dir && tr.t>prev->t) {
+    const float observed=tr.dir*(tr.x-prev->x)/static_cast<float>(tr.t-prev->t);
+    if (observed>0.f) speed=observed;
+    const float oldBack=prev->x-prev->dir*prev->length;
+    back=tr.dir>0?std::min(back,oldBack):std::max(back,oldBack);
+  }
+  const float front=tr.x+5.f*tr.length/316.f*tr.dir;
+  if (c.x+rx<std::min(back,front) || c.x-rx>std::max(back,front)) return {};
+  return SnowmanVehicleHit{SnowmanVehicle::Train,tr.dir,speed,tr.scale,tr.groundY,surface};
+}
+
+std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 base,float height,uint64_t surface) {
+  if (height<=0.f || !plow.swept) return {};
+  const float scale=SnowmanFrostScale(height);
+  if (!plow.bladeHits(bottom(base,height),39.f*scale)) return {};
+  return SnowmanVehicleHit{SnowmanVehicle::Plow,plow.direction,plow.speed,plow.scale,plow.y,surface};
+}
+float SnowmanImpact::duration() const { return hit.kind==SnowmanVehicle::Train?2.85f:3.15f; }
+float SnowmanImpact::leanTime() const { return hit.kind==SnowmanVehicle::Train?.105f:.265f; }
+float SnowmanImpact::severity() const {
+  const float normal=hit.kind==SnowmanVehicle::Train?120.f:160.f;
+  return clampf(hit.speed/(normal*std::max(.25f,hit.scale)),.55f,1.65f);
+}
+float SnowmanImpact::settleX() const {
+  return base.x+hit.direction*(hit.kind==SnowmanVehicle::Train?106.f:68.f)*hit.scale*severity();
+}
+bool SnowmanImpact::advance(float dt) {
+  age=std::min(duration(),age+std::max(0.f,dt));
+  if (age<duration() || merged) return false;
+  merged=true; return true;
+}
+SnowmanImpactFrame SnowmanImpact::sample() const {
+  SnowmanImpactFrame f;
+  if (!(height>0) || age>=duration()) return f;
+  const bool train=hit.kind==SnowmanVehicle::Train;
+  const float power=severity(), sc=SnowmanFrostScale(height), dpi=hit.scale;
+  const float tilt=(train?.54f:1.00f)*std::min(1.f,power)*(reduced?.6f:1.f)*hit.direction;
+  const float shift=(train?9.f:15.f)*sc*hit.direction*power;
+  if (age<leanTime()) {
+    const float k=smooth(age/leanTime());
+    f.phase=ImpactPhase::Lean;
+    f.standingBase={base.x+shift*k,base.y};
+    f.lean=lerpf(initialLean,tilt,k);
+    return f;
+  }
+  const float t=age-leanTime(), g=850.f*std::max(.5f,dpi);
+  f.phase=t<1.15f?ImpactPhase::Scatter:ImpactPhase::Settling;
+  Vec2 start={base.x+shift,base.y};
+  const auto growth=FrostSnowmanGrowthAt(sm,build,dress);
+  auto anchor=[&](Part part,bool head) {
+    const Vec2 b=FrostSnowmanPartPivot(head?Part::HeadBall:Part::BottomBall);
+    const float drop=head?78.f*(1.f-growth.bottom)+29.f*(1.f-growth.head):39.f*(1.f-growth.bottom);
+    return start+rotate((b+(FrostSnowmanPartPivot(part)-b)*(head?growth.head:growth.bottom)+Vec2(0.f,drop-4.f))*sc,tilt);
+  };
+  auto add=[&](const SnowmanFragment& p){if(p.alpha>0.f && f.count<f.pieces.size()) f.pieces[f.count++]=p;};
+  auto launch=[&](Part part,int k,float scale,int palette,float radius,float vx,float vy,float spin) {
+    if (scale<=.02f) return Flight{{},0,0};
+    const bool head=part!=Part::ArmLeft && part!=Part::ArmRight;
+    const Vec2 pivot=anchor(part,head);
+    const auto v=fly(pivot,hit.direction*vx*dpi*power*rnd(seed,k,.84f,1.18f),
+                     vy*dpi*power*rnd(seed,k+81,.88f,1.12f),
+                     spin*hit.direction*(reduced?.28f:1.f),tilt,g,radius*sc*scale,hit.floor,t);
+    const float a=1.f-ramp(t,v.landedAt+.18f,duration()-leanTime());
+    add({part,v.p,sc*scale,v.a,a,palette,0});
+    return v;
+  };
+  // The lower ball disintegrates into chunks on its first bounce. Head flies
+  // farther, then rotates along the drift and sheds smaller snow granules.
+  auto body=[&](Part part,int k,float growthScale,float radius,bool head) {
+    if (growthScale<=.02f) return;
+    const Vec2 pivot=anchor(part,head);
+    const float vx= (train ? (head?245.f:170.f) : (head?138.f:96.f))*rnd(seed,k,.84f,1.19f)*dpi*power*hit.direction;
+    const float vy=-(train ? (head?270.f:155.f) : (head?130.f:70.f))*rnd(seed,k+1,.84f,1.19f)*dpi*power;
+    const float spin=(head?6.6f:3.5f)*hit.direction*(reduced?.28f:1.f);
+    const float r=radius*sc*growthScale;
+    auto flight=fly(pivot,vx,vy,spin,tilt,g,r,hit.floor,t);
+    const float crack=std::clamp(flight.landedAt+(head?.24f:.04f),.26f,1.35f);
+    const float dissolve=ramp(t,crack,crack+.33f);
+    add({part,flight.p,sc*growthScale*(1.f-.12f*dissolve),flight.a,1.f-dissolve,-1,0});
+    if (head && growth.face>.02f) {
+      add({Part::Face,flight.p,sc*growth.face*growthScale,flight.a,(1.f-dissolve)*(1.f-ramp(t,.30f,.85f)),-1,0});
+    }
+    if (t<crack) return;
+    auto at=fly(pivot,vx,vy,spin,tilt,g,r,hit.floor,crack);
+    const int n=reduced?3:head?6:10;
+    for(int i=0;i<n;++i) {
+      const int a=k*31+i*5;
+      float cr=r*rnd(seed,a,.14f,.27f);
+      Vec2 source=at.p+Vec2(r*rnd(seed,a+1,-.5f,.5f),r*rnd(seed,a+2,-.45f,.25f));
+      auto c=fly(source,dpi*hit.direction*rnd(seed,a+3,45.f,150.f)*power,
+                      -dpi*rnd(seed,a+4,35.f,105.f),spin*rnd(seed,a+5,.5f,1.5f),0,g,cr,hit.floor,t-crack);
+      float u=t-crack;
+      add({part,c.p,1.f,c.a,dissolve*(1.f-ramp(u,c.landedAt+.16f,std::max(c.landedAt+.2f,duration()-leanTime()-crack))),-1,cr*(1.f-.45f*ramp(u,.4f,1.2f))});
+    }
+  };
+  body(Part::BottomBall,2,growth.bottom,42.f,false);
+  body(Part::HeadBall,7,growth.head,31.f,true);
+  const auto hat=sm.hat==2?Part::HatBeanie:sm.hat==3?Part::HatBucket:Part::Hat;
+  if(sm.hat) launch(hat,11,growth.hat,sm.hatColor,25.f,train?235.f:135.f,-(train?350.f:215.f),11.f);
+  launch(Part::Scarf,12,growth.scarf,sm.scarf,19.f,train?192.f:105.f,-120.f,-5.f);
+  launch(Part::Carrot,13,growth.nose,-1,10.f,train?310.f:172.f,-190.f,13.f);
+  launch(Part::ArmLeft,14,growth.arms,-1,25.f,train?125.f:63.f,-170.f,-8.f);
+  launch(Part::ArmRight,15,growth.arms,-1,25.f,train?280.f:146.f,-140.f,9.f);
+  if(growth.buttons>.02f) {
+    for(int i=0;i<3;++i) {
+      const Vec2 pivot=anchor(Part::Buttons,false)+rotate(Vec2(0.f,static_cast<float>(i-1)*10.f)*sc*growth.bottom,tilt);
+      auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,3.f*sc,hit.floor,t);
+      add({Part::Coal,v.p,sc*growth.buttons,v.a,1.f-ramp(t,1.3f,duration()-leanTime()),-1,0});
+    }
+  }
+  // Local powder at the actual contact and around the separating pieces.
+  for(int i=0;i<(reduced?3:12);++i) {
+    const float r=sc*rnd(seed,150+i,1.8f,4.5f);
+    Vec2 p{start.x+sc*rnd(seed,200+i,-19.f,17.f),base.y-sc*rnd(seed,240+i,8.f,40.f)};
+    auto v=fly(p,hit.direction*dpi*rnd(seed,270+i,55.f,215.f)*power,-dpi*rnd(seed,310+i,80.f,205.f)*power,0,0,g,r,hit.floor,t);
+    add({Part::BottomBall,v.p,1.f,0,(1.f-ramp(t,.24f,.81f))*.82f,-1,r*(1.f+.6f*ramp(t,0.f,.3f))});
+  }
+  return f;
+}
+} // namespace snow
