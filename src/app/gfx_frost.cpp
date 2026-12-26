@@ -87,7 +87,7 @@ bool FrostRenderer::draw(FrostArt art,double t,bool still,float x,float y,float 
   const float cs=std::cos(angle)*scale, sn=std::sin(angle)*scale, dir=mirror?-1.f:1.f;
   state.set(D2D1::Matrix3x2F(dir*cs,dir*sn,-sn,cs,x,y));
   if(centre) {s.ax=s.w*.5f;s.ay=s.h*.5f;}
-  dc_->DrawBitmap(current.image.Get(),D2D1::RectF(-s.ax,-s.ay,s.w-s.ax,s.h-s.ay),1,D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+  dc_->DrawBitmap(current.image.Get(),D2D1::RectF(-s.ax,-s.ay,s.w-s.ax,s.h-s.ay),1,D2D1_INTERPOLATION_MODE_LINEAR);
   return true;
 }
 void FrostRenderer::piece(const FreeDecor& f,RectI work,float dpi,double t,bool still,bool highlight) {
