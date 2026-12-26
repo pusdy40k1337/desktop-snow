@@ -63,7 +63,7 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
   // Mac's 4.35 s stationary departure. The entrance crew is already leading;
   // the rest follows the two construction fronts / tool strokes. A jump in
   // position catches up directly, not through a backlog of frame events.
-  const float lead = 84.f;
+  const float lead = 92.f;
   const float install = std::clamp(std::max(half*ramp(t, 0.f, 3.46f), nose+lead), 0.f, half);
   const float frontier = clearing ? half*(1.f-ramp(after_, .2f, 2.42f)) : install;
   r.ready = std::min(static_cast<float>(r.count), frontier/r.spacing);
@@ -75,7 +75,8 @@ RailLayout RailCrewPass::layout(const RectI& rect, bool reduced) const {
     auto& w = r.workers[static_cast<size_t>(j)];
     const bool start = j == 0;
     const int side = start ? last_.dir : -last_.dir;
-    const float feet = std::max(0.f, frontier-(start ? 19.f : 16.f));
+    // Source worker pivots: 20 points behind the first joint, 30 at the centre.
+    const float feet = std::max(0.f, frontier-(20.f+10.f*frontier/half));
     w.x = side > 0 ? feet : r.width-feet;
     w.facing = clearing ? -side : side;
     // The source green foreman hammers/signals; the red helper carries ties.
