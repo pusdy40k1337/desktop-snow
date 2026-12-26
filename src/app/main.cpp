@@ -4,6 +4,7 @@
 #include "platform.h"
 #include "settings_window.h"
 #include "snapshot.h"
+#include "snapshot_yeti.h"
 #include "updater.h"
 
 #ifndef SNOW_BUILD_ID
@@ -79,6 +80,7 @@ void PrintUsage() {
       "  --diagnostics        log the pause decision of every monitor every 0.5 s\n"
       "  --train-now          send the gift train once, about two seconds after start\n"
       "  --quit-after <s>     exit after <s> seconds\n"
+      "  --render-yeti <dir>  render the complete native yeti visit at three DPI scales\n"
       "  --render-decor <dir> render every decoration and visitor with Direct2D into\n"
       "                       <dir>\\decor-<theme>.png and exit\n"
       "  --render-settings <dir>  render every settings page into <dir>\\settings-*.png and exit\n");
@@ -106,7 +108,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                      !GetEnvironmentVariableW(L"GITHUB_ACTIONS", ci, 16);
   const auto mode = snow::win::LaunchMode();
   bool help = false;
-  std::wstring renderDecorDir, renderSettingsDir;
+  std::wstring renderDecorDir, renderSettingsDir, renderYetiDir;
   for (int i = 1; i < argc; ++i) {
     std::wstring a = argv[i];
     opts.interactive = opts.interactive && snow::InteractiveOption(mode, a);
@@ -114,6 +116,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (a == L"--apply-setup") opts.applySetup = next();
     if (a == L"--update-relaunch") opts.updateRelaunch = true;
     else if (a == L"--debug") opts.debug = true;
+    else if (a == L"--render-yeti") renderYetiDir = next();
     else if (a == L"--render-decor") renderDecorDir = next();
     else if (a == L"--render-settings") renderSettingsDir = next();
     else if (a == L"--diagnostics") opts.diagnostics = true;
@@ -140,6 +143,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!iswalnum(ch) && ch != L'-' && ch != L'_') ch = L'_';
   if (opts.syncOverride != "latch" && opts.syncOverride != "vsync") opts.syncOverride.clear();
 
+  if (!renderYetiDir.empty()) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    int rc = snow::win::RenderYetiSnapshots(renderYetiDir);
+    CoUninitialize();
+    return rc;
+  }
   if (!renderDecorDir.empty() || !renderSettingsDir.empty()) opts.console = true;
   if (opts.console || help) {
     if (!AttachConsole(ATTACH_PARENT_PROCESS)) AllocConsole();
