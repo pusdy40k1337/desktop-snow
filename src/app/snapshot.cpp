@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "../core/decor.h"
+#include "../core/settings.h"
 #include "../core/strings.h"
 #include "../core/theme.h"
 #include "gfx_common.h"
@@ -298,6 +299,50 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float fro
       std::printf("render-decor: FAILED for theme %s (0x%08lx)\n", themeId.c_str(), static_cast<unsigned long>(hr));
     }
     r.Reset(nullptr, nullptr);
+  }
+  // Supplemental native comparison: all completed figures at the same size,
+  // real intermediate build/dressing stages and accessory choices.
+  {
+    gfx::DecorRenderer r;r.Reset(dc.Get(),factory.Get());gfx::SolidBrush brush;brush.reset(dc.Get());
+    gfx::DecorFrame f;f.theme=&GetTheme("frost");f.time=3.08;f.dpiScale=1;
+    dc->SetTarget(target.Get());dc->BeginDraw();dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    dc->Clear(D2D1::ColorF(0x172338));
+    auto title=[&](float y,const wchar_t* text){
+      dc->DrawText(text,UINT32(std::wcslen(text)),caption.Get(),D2D1::RectF(30,y,kW-30,y+38),brush(D2D1::ColorF(0xeef5ff)));
+    };
+    auto cell=[&](int column,int row,const SnowmanDecor& sm,float build,float dress,const wchar_t* text){
+      float x=160+310.f*column,bottom=252+286.f*row;
+      dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-130,bottom-194,x+130,bottom+30),12,12),brush(D2D1::ColorF(0x23334a)));
+      dc->DrawLine({x-100,bottom},{x+100,bottom},brush(D2D1::ColorF(0x829ebd,.55f)),1);
+      r.DrawSnowman(f,sm,{x,bottom},165,build,0,false,dress);
+      auto box=D2D1::RectF(x-115,bottom+7,x+115,bottom+29);
+      label->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+      dc->DrawText(text,UINT32(std::wcslen(text)),label.Get(),box,brush(D2D1::ColorF(0xeef5ff)));
+    };
+    SnowmanDecor tool;auto rolled=MakeSnowmanFromBalls(17,1,.5f,.25f,.15f,.112f,3,0,0);
+    AppState before,after;before.decor.snowmen.push_back(rolled);FromJson(ToJson(before),after);
+    auto rolled2=MakeSnowmanFromBalls(18,1,.5f,.25f,0,.112f,2,0,0);
+    title(18,L"Frost V9 | one native appearance for every snowman creation and reload");
+    cell(0,0,tool,1,99,L"Tool / finished");cell(1,0,rolled,1,99,L"Three rolled balls / finished");
+    cell(2,0,rolled2,1,99,L"Two rolled balls / finished");
+    cell(3,0,after.decor.snowmen.front(),1,99,L"Saved and restored");
+    // A bare-hat option must not leak the default top hat.
+    SnowmanDecor bare=tool;bare.hat=0;cell(4,0,bare,1,99,L"Hat disabled");
+    title(304,L"Formation | tool placement (0..1) and sculpted snow dressing (seconds)");
+    cell(0,1,tool,.22f,99,L"Tool: 22%");cell(1,1,tool,.58f,99,L"Tool: 58%");
+    cell(2,1,tool,.89f,99,L"Tool: 89%");cell(3,1,rolled,1,.30f,L"Rolled: .30 seconds");
+    cell(4,1,rolled,1,.72f,L"Rolled: .72 seconds");
+    title(590,L"Accessory settings and recovery | same Frost layers");
+    SnowmanDecor tint=tool;tint.hatColor=5;tint.scarf=3;cell(0,2,tint,1,99,L"Blue hat band + green scarf");
+    SnowmanDecor beanie=tool;beanie.hat=2;beanie.hatColor=7;beanie.scarf=6;cell(1,2,beanie,1,99,L"Beanie + purple scarf");
+    SnowmanDecor bucket=tool;bucket.hat=3;bucket.hatColor=2;bucket.scarf=4;cell(2,2,bucket,1,99,L"Bucket + teal scarf");
+    // Draw source-compatible pieces without faking a simulation frame.
+    float x=1090,bottom=824;dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x-130,bottom-194,x+130,bottom+30),12,12),brush(D2D1::ColorF(0x23334a)));
+    auto regrowth=SnowmanRegrowthAt(tool,.58f,165,1,false);r.DrawSnowman(f,tool,{x,bottom},165,1,0,false,99,&regrowth);
+    auto debris=SpawnSnowmanProps(tint,{1400,805},165,17);
+    for(size_t i=0;i<debris.size();++i){debris[i].pos={1350.f+float(i%3)*55,665.f+float(i/3)*45};debris[i].rot=.18f*float(i);r.DrawSnowmanProp(f,debris[i]);}
+    hr=dc->EndDraw();dc->SetTarget(nullptr);
+    if(FAILED(hr)||!SavePng(dc.Get(),target.Get(),dir+L"\\snowman-v9-stages.png"))return 1;
   }
   std::printf("render-decor: %d image(s), Direct2D on %s\n", written, driver);
   return written == static_cast<int>(ThemeIds().size()) ? 0 : 1;
