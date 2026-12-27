@@ -78,7 +78,7 @@ bool ActorSystem::updateTrainRoute(const std::vector<MonitorInfo>& monitors) {
     train_.length = 330.f * dpi;
     trainMonitorRect_ = mon.rect;
   }
-  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), dpi, train_.length);
+  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), dpi, train_.length, mon.railBottomBar);
   train_.groundY = route.wheelY;
   train_.supportY = route.supportY;
   return true;

@@ -10,6 +10,7 @@
 #include "geom.h"
 #include "motion.h"
 #include "pile.h"
+#include "rail_placement.h"
 #include "rng.h"
 
 namespace snow {
@@ -26,6 +27,8 @@ struct MonitorInfo {
   // Railway-only live work rectangle (including a temporarily shown taskbar).
   // Do not change the global snow or decorations' work area for this scene.
   std::optional<RectI> railWork = {};
+  // Actual live visible bottom shell taskbar, never synthesized from work.
+  std::optional<BottomRailBar> railBottomBar = {};
 };
 
 struct WindowInput {

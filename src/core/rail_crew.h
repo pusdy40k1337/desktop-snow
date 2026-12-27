@@ -25,6 +25,7 @@ class RailCrewPass {
   bool visible() const { return seen_; }
   int monitor() const { return last_.monitor; }
   float groundY() const { return last_.groundY; }
+  float length() const { return last_.length; }
   float cleanup() const { return after_; }  // -1 while the train owns the route
   RailLayout layout(const RectI& rect, bool reduced) const;
  private:

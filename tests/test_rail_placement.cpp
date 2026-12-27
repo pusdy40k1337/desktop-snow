@@ -144,3 +144,132 @@ TEST(rail_raised_train_still_hits_true_floor_and_waits_for_last_car) {
     CHECK(!TrainBlocksSnowmanRebuild(tr,{-900.f,route.supportY},92.f*dpi));
   }
 }
+
+TEST(rail_visible_bottom_taskbar_contains_wheels_and_fitted_track_at_each_dpi) {
+  for (float dpi : {1.f,1.25f,1.5f}) for (float height : {29.f,40.f,48.f}) {
+    const RectI screen{-1907,-120,0,960};
+    const RectI bar{screen.left,screen.bottom-int(std::lround(height*dpi)),screen.right,screen.bottom};
+    const auto work=RailWorkArea(screen,screen,std::array{bar});
+    const auto bottom=BottomRailTaskbar(screen,work,std::array{bar});
+    CHECK(bottom && bottom->visible==bar && bottom->fullHeight==bar.height());
+    const auto route=PlaceRailway(work,dpi,330*dpi,bottom);
+    CHECK(route.supportY==bar.top && route.wheelY>bar.top);
+    CHECK(route.wheelY<=bar.top+std::ceil(dpi));
+    CHECK(route.clip.top==work.top && route.clip.left==work.left && route.clip.right==work.right);
+    CHECK(route.clip.bottom<=bar.top+bar.height()/5);
+    CHECK(route.clip.bottom<=bar.top+std::floor(6.f*dpi));
+    CHECK(route.clip.bottom<bar.top+int(std::ceil(8.f*dpi))); // screenshot's icon top
+    CHECK(route.taskbarLane.top==bar.top && route.taskbarLane.bottom==route.clip.bottom);
+    CHECK(route.tileScaleY>0 && route.tileScaleY<route.artScale);
+    CHECK_NEAR(route.artScale,330*dpi/kRailArtLength,.001f);
+    // Every partially installed tie and emerging worker stays inside the
+    // same lane. The completed rail head still touches the wheel exactly.
+    for(bool reduced : {false,true}) for(float op : {0.f,.1f,.5f,.9f,1.f}) {
+      const float y=route.wheelY+(RailTileTop(op,reduced)+kRailTileHeight)*route.tileScaleY;
+      CHECK(y<=route.clip.bottom-.5f+.001f);
+      const float sink=std::min(RailWorkerSink(op,reduced),route.maxWorkerSink);
+      CHECK(route.wheelY+(kRailWorkerFootOffset+sink+kRailWorkerArtBottom)*route.artScale
+            <=route.clip.bottom-.5f+.001f);
+    }
+    CHECK_NEAR(route.wheelY+(RailTileTop(1,false)+2.5f)*route.tileScaleY,route.wheelY,.001f);
+    // Snowmen stand at the true taskbar edge, not the art's wheel line.
+    for(int dir : {-1,1}) {
+      TrainState tr;
+      tr.active=true;tr.dir=dir;tr.scale=dpi;tr.length=330*dpi;
+      tr.groundY=route.wheelY;tr.supportY=route.supportY;tr.x=-900.f+80.f*dpi*dir;
+      for(float heightDip : {46.f,92.f,165.f,230.f}) {
+        const Vec2 base{-900.f,route.supportY+2.5f*dpi};
+        const auto hit=TrainSnowmanImpact(tr,nullptr,base,heightDip*dpi,7);
+        CHECK(hit && hit->floor==route.supportY && hit->surface==7);
+        CHECK(TrainBlocksSnowmanRebuild(tr,base,heightDip*dpi));
+        CHECK(!TrainSnowmanImpact(tr,nullptr,{base.x,route.wheelY-260.f*dpi},heightDip*dpi,0));
+        CHECK(TrainHitsSnowman({tr.x,tr.length,tr.dir,tr.groundY,dpi},base.x,route.supportY));
+      }
+    }
+  }
+}
+
+TEST(rail_only_bottom_shell_uses_taskbar_lane_and_reveal_is_continuous) {
+  for(float dpi : {1.f,1.25f,1.5f}) {
+    const RectI monitor{-1920,-120,0,960};
+    const int height=int(std::lround(40*dpi));
+    float prior=0.f;
+    for(int n=0;n<=height;++n) {
+      const RectI visibleBar{monitor.left,monitor.bottom-n,monitor.right,monitor.bottom-n+height};
+      const auto area=RailWorkArea(monitor,monitor,std::array{visibleBar});
+      const auto bottom=BottomRailTaskbar(monitor,area,std::array{visibleBar});
+      const auto route=PlaceRailway(area,dpi,330*dpi,bottom);
+      CHECK(route.supportY==monitor.bottom-n);
+      CHECK(route.clip.bottom<=monitor.bottom);
+      CHECK(route.wheelY+kRailArtBottom*route.tileScaleY<=route.clip.bottom-.5f+.001f);
+      const float relative=route.wheelY-route.supportY;
+      if(n) CHECK(std::abs(relative-prior)<6.f*dpi);
+      else CHECK(!bottom && route.taskbarLane.empty());
+      if(n==height) CHECK(route.wheelY>route.supportY);
+      prior=relative;
+    }
+    const RectI top{monitor.left,monitor.top,monitor.right,monitor.top+height};
+    const RectI side{monitor.left,monitor.top,monitor.left+height,monitor.bottom};
+    const RectI other{0,monitor.bottom-height,1920,monitor.bottom};
+    for(const auto bar : {top,side,other}) {
+      const auto area=RailWorkArea(monitor,monitor,std::array{bar});
+      const auto bottom=BottomRailTaskbar(monitor,area,std::array{bar});
+      CHECK(!bottom);
+      const auto route=PlaceRailway(area,dpi,330*dpi,bottom);
+      CHECK(route.taskbarLane.empty() && route.clip==area &&
+            route.wheelY+kRailArtBottom*route.tileScaleY<=area.bottom-kRailGapDips*dpi-1.f+.001f);
+    }
+  }
+}
+
+TEST(rail_native_control_holes_are_limited_to_the_taskbar_lane) {
+  const RectI screen{0,0,1907,1080}, bar{0,1051,1907,1080};
+  const auto work=RailWorkArea(screen,screen,std::array{bar});
+  const auto route=PlaceRailway(work,1.f,330.f,BottomRailTaskbar(screen,work,std::array{bar}));
+  const RectI inset{820,1052,848,1070}; // measured unusually high native child
+  const RectI icons{855,1059,1080,1076}; // ordinary program icons below lane
+  const auto uncut=RailwayVisibleRects(route,std::array{icons});
+  CHECK(uncut.size()==1 && uncut.front()==route.clip);
+  const auto clipped=RailwayVisibleRects(route,std::array{inset,icons});
+  const RectI hole=route.taskbarLane.intersect(RectI(819,1051,849,1071));
+  int area=0;bool desktop=false;
+  for(const RectI& r:clipped) {
+    CHECK(!r.intersects(hole));
+    CHECK(r.intersect(route.clip)==r);
+    desktop|=r.contains(830,1050);
+    area+=r.width()*r.height();
+  }
+  CHECK(desktop);
+  CHECK(area==route.clip.width()*route.clip.height()-hole.width()*hole.height());
+  CHECK(!hole.empty());
+}
+
+TEST(rail_live_train_and_cleanup_share_the_in_bar_route) {
+  const RectI screen{-1920,0,0,1080};
+  std::vector<MonitorInfo> monitors{{"secondary",screen,screen,1.25f,false}};
+  ActorSystem actors;
+  ActorSettings settings;settings.santa=settings.train=settings.yeti=false;actors.configure(settings);
+  CHECK(actors.trigger(ActorKind::Train,0,monitors,{}));
+  RailCrewPass crew;actors.update(.25,.25f,monitors,{});
+  crew.observe(actors.train(),monitors,.25f,true);
+  const auto old=actors.train();
+  auto& mon=monitors.front();
+  const RectI bar{screen.left,screen.bottom-38,screen.right,screen.bottom};
+  mon.railWork=RailWorkArea(screen,screen,std::array{bar});
+  mon.railBottomBar=BottomRailTaskbar(screen,*mon.railWork,std::array{bar});
+  actors.update(.25,0,monitors,{});
+  crew.observe(actors.train(),monitors,0,true);
+  const auto tr=actors.train();
+  CHECK(tr.groundY>bar.top && tr.supportY==bar.top && crew.groundY()==tr.groundY);
+  CHECK(tr.x==old.x && tr.t==old.t && tr.wheel==old.wheel && tr.length==old.length);
+  for(int i=0;i<400 && actors.train().active;++i) {
+    actors.update(.35+i*.1,.1f,monitors,{});
+    crew.observe(actors.train(),monitors,.1f,true);
+  }
+  CHECK(!actors.train().active && crew.visible() && crew.cleanup()>=0);
+  const auto age=crew.cleanup();
+  mon.railWork=screen;mon.railBottomBar={};
+  crew.observe(actors.train(),monitors,0,true);
+  CHECK(crew.cleanup()==age);
+  CHECK(crew.groundY()==PlaceRailway(screen,mon.scale,330.f*mon.scale).wheelY);
+}

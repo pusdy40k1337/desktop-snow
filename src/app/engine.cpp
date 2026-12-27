@@ -38,6 +38,7 @@
 #include "../core/rail_placement.h"
 #include "gfx_snowman_impact.h"
 #include "gfx_rail_crew.h"
+#include "rail_shell.h"
 #include "scene_composite.h"
 #include "../core/drag_motion.h"
 #include "../core/motion.h"
@@ -84,6 +85,7 @@ struct Overlay {
   std::string device;
   RectI lastRailWork;
   std::vector<HWND> autoHideBars;
+  std::vector<RectI> railControls;
   RectI rect;
   RectI work;
   float scale = 1;
@@ -477,6 +479,8 @@ struct Engine::Impl {
   void BuildInputs(const FrameTiming& ft);
   void RefreshRailwayAreas();
   std::vector<HWND> railTaskbars_;
+  struct RailControlsSample { int width=0, height=0; double at=-1; std::vector<RectI> local; };
+  std::unordered_map<HWND,RailControlsSample> railControlsSamples_;
   void UpdateDecor(double now);
   SimSettings MakeSimSettings() const;
   void ConfigureWorld();
@@ -3083,24 +3087,28 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     const bool crewHere = c.settings.extras.train && railCrew.visible() && railCrew.monitor() == idx;
     const auto& tr = actors.train();
     const bool trainHere = tr.active && tr.monitor == idx;
-    const RectI railClip = monitors[static_cast<size_t>(idx)].railWork.value_or(ov.work.intersect(ov.rect));
-    if ((crewHere || trainHere) && !railClip.empty()) {
-      // A single work-area safety clip encloses the full railway scene.
-      // Placement has already reserved the full uncropped construction
-      // envelope; this is protection only (including side/top taskbars).
-      dc->PushAxisAlignedClip(D2D1::RectF(float(railClip.left), float(railClip.top),
-                                         float(railClip.right), float(railClip.bottom)),
-                              D2D1_ANTIALIAS_MODE_ALIASED);
-      if (crewHere) content = railArt.draw(dc.Get(), railCrew, ov.rect, c.reducedMotion) || content;
-      if (trainHere) {
-        if (sprites.train)
-          DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, 90.f * tr.scale, tr.dir < 0,
-                     0.f, 1.f);
-        else
-          decorR.DrawTrain(f, tr);
-        content = true;
+    if (crewHere || trainHere) {
+      const auto& mon=monitors[static_cast<size_t>(idx)];
+      const auto route=PlaceRailway(mon.railWork.value_or(ov.work.intersect(ov.rect)),
+                                   mon.scale, trainHere ? tr.length : railCrew.length(), mon.railBottomBar);
+      // The scene rides inside the top margin of the actual bottom taskbar.
+      // Measured inset native controls are additionally protected wherever
+      // they intrude on that lane; never clear or mask the desktop itself.
+      for (const RectI& clip : RailwayVisibleRects(route,ov.railControls)) {
+        dc->PushAxisAlignedClip(D2D1::RectF(float(clip.left), float(clip.top),
+                                           float(clip.right), float(clip.bottom)),
+                                D2D1_ANTIALIAS_MODE_ALIASED);
+        if (crewHere) content = railArt.draw(dc.Get(), railCrew, ov.rect, route, c.reducedMotion) || content;
+        if (trainHere) {
+          if (sprites.train)
+            DrawSprite(sprites.train.Get(), tr.x - tr.dir * tr.length * 0.5f, tr.groundY, 90.f * tr.scale, tr.dir < 0,
+                       0.f, 1.f);
+          else
+            decorR.DrawTrain(f, tr);
+          content = true;
+        }
+        dc->PopAxisAlignedClip();
       }
-      dc->PopAxisAlignedClip();
     }
     if (actors.yeti().active && actors.yeti().monitor == idx) {
       const YetiState& y = actors.yeti();
@@ -4015,7 +4023,7 @@ void Engine::Impl::RefreshRailwayAreas() {
       if (std::find(railTaskbars_.begin(), railTaskbars_.end(), owned)==railTaskbars_.end())
         railTaskbars_.push_back(owned);
   }
-  struct Bar { RectI rect; HMONITOR owner; };
+  struct Bar { RectI rect; HMONITOR owner; HWND hwnd; };
   std::vector<Bar> visibleBars;
   visibleBars.reserve(railTaskbars_.size());
   for (HWND hwnd : railTaskbars_) {
@@ -4032,15 +4040,37 @@ void Engine::Impl::RefreshRailwayAreas() {
         owner = ov.monitor;
         break;
       }
-    visibleBars.push_back({rect, owner});
+    visibleBars.push_back({rect, owner, hwnd});
   }
+  const bool railwayVisible = actors.train().active || railCrew.visible();
+  const double sampledAt=railwayVisible ? Now() : 0.;
+  // Cache local HWND control extents while the scene is visible. Unlike the
+  // live outer bar frame, these need not be enumerated each render tick.
+  if (!railwayVisible) railControlsSamples_.clear();
+  else std::erase_if(railControlsSamples_,[&](const auto& entry) {
+    return std::none_of(visibleBars.begin(),visibleBars.end(),
+                       [&](const Bar& bar){return bar.hwnd==entry.first;});
+  });
   for (size_t i=0; i<overlays.size(); ++i) {
-    const auto& ov=overlays[i];
+    auto& ov=overlays[i];
     std::vector<RectI> bars;
     for (const auto& bar : visibleBars)
       if ((!bar.owner || bar.owner==ov.monitor) && bar.rect.intersects(ov.rect))
         bars.push_back(bar.rect);
     monitors[i].railWork = RailWorkArea(ov.rect,ov.lastRailWork,bars);
+    monitors[i].railBottomBar = BottomRailTaskbar(ov.rect,*monitors[i].railWork,bars);
+    ov.railControls.clear();
+    if (!railwayVisible || !monitors[i].railBottomBar) continue;
+    for (const Bar& bar:visibleBars) {
+      if ((bar.owner && bar.owner!=ov.monitor) ||
+          ov.rect.intersect(bar.rect)!=monitors[i].railBottomBar->visible) continue;
+      auto& sample=railControlsSamples_[bar.hwnd];
+      if (sample.at<0 || sampledAt-sample.at>=.25 || sample.width!=bar.rect.width() ||
+          sample.height!=bar.rect.height()) {
+        sample={bar.rect.width(),bar.rect.height(),sampledAt,RailShellControls(bar.hwnd,bar.rect)};
+      }
+      for (const auto& r:sample.local) ov.railControls.push_back(r.offset(bar.rect.left,bar.rect.top));
+    }
   }
 }
 

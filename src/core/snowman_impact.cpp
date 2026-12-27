@@ -59,9 +59,8 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const T
   const float scale=SnowmanFrostScale(height);
   const Vec2 c=bottom(base,height);
   const float rx=42.f*scale, ry=39.f*scale;
-  // Collision follows the *raised* wheel/body line. A very small figure
-  // at the true support may now reach the bumper with its upper ball before
-  // its lower oval does. Its fallen pieces still land on the actual support.
+  // Collision follows the rolling stock's actual wheel/body line, separately
+  // from the taskbar top that supports the snowman and its fallen pieces.
   const float bodyTop=tr.groundY-34.f*tr.length/316.f, bodyBottom=tr.groundY+3.f*tr.scale;
   const float headTop=base.y+(FrostSnowmanPartPivot(Part::HeadBall).y-4.f-29.f)*scale;
   if (!sm.sculpted() && (c.y+ry<bodyTop || std::min(c.y-ry,headTop)>bodyBottom)) return {};

@@ -31,13 +31,13 @@ void RailCrewRenderer::reset(ID2D1DeviceContext* dc) {
   dc->CreateBitmapFromWicBitmap(conv.Get(), &bp, &sheet_);
 }
 
-bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, const RectI& rect, bool reduced) const {
+bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, const RectI& rect, const RailPlacement& route, bool reduced) const {
   if (!dc || !sheet_ || !pass.visible()) return false;
   const auto r = pass.layout(rect, reduced);
   if (!r.count) return false;
   const float s = r.scale, floor = pass.groundY();
-  // The engine clips all railway layers together to the measured live work
-  // area. This renderer paints the complete atlas frames, including tie ends.
+  // The engine clips all railway layers to the measured safe lane; native
+  // tile widths and complete source frames stay intact.
   {
     TransformScope xf(dc);
     auto paint = [&](D2D1_RECT_F dst, D2D1_RECT_F src, float opacity) {
@@ -56,8 +56,8 @@ bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, co
       auto rail = [&](int first, int n, float u) {
         const int x0 = std::abs(r.boundary(side,first,rect)-origin);
         const int x1 = std::abs(r.boundary(side,first+n,rect)-origin);
-        const float top = RailTileTop(u,reduced)*s;
-        paint(D2D1::RectF(static_cast<float>(x0),top,static_cast<float>(x1),top+kRailTileHeight*s),
+        const float top = RailTileTop(u,reduced)*route.tileScaleY;
+        paint(D2D1::RectF(static_cast<float>(x0),top,static_cast<float>(x1),top+kRailTileHeight*route.tileScaleY),
               D2D1::RectF(stripX,stripY,stripX+36.f*n,stripY+30.f),u);
       };
       for (int i=0; i<whole; i+=copies) rail(i,std::min(copies,whole-i),1.f);
@@ -72,7 +72,7 @@ bool RailCrewRenderer::draw(ID2D1DeviceContext* dc, const RailCrewPass& pass, co
       // Red carry samples already face left; green samples already face right.
       const int native = w.pose == CrewPose::RedCarry ? -1 : 1;
       xf.set(D2D1::Matrix3x2F::Scale(s*w.facing*native,s) *
-             D2D1::Matrix3x2F::Translation(rect.left+w.x*s,floor+(kRailWorkerFootOffset+w.sink)*s));
+             D2D1::Matrix3x2F::Translation(rect.left+w.x*s,floor+(kRailWorkerFootOffset+std::min(w.sink,route.maxWorkerSink))*s));
       const float x = 2.f+172.f*w.frame, y = 2.f+184.f*row;
       paint(D2D1::RectF(-42.f,-86.f,42.f,kRailWorkerArtBottom),D2D1::RectF(x,y,x+168.f,y+180.f),w.opacity);
     }

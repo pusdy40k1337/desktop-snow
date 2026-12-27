@@ -41,7 +41,7 @@ void RailCrewPass::observe(const TrainState& tr, const std::vector<MonitorInfo>&
   last_.monitor = static_cast<int>(found-monitors.begin());
   last_.scale = mon.scale;
   last_.length = 330.f * mon.scale;
-  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), mon.scale, last_.length);
+  const auto route = PlaceRailway(mon.railWork.value_or(mon.work.intersect(mon.rect)), mon.scale, last_.length, mon.railBottomBar);
   last_.groundY = route.wheelY;
   last_.supportY = route.supportY;
   if (after_ >= kClean) { seen_ = false; after_ = -1.f; }
