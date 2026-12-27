@@ -141,6 +141,7 @@ class App {
   Tool tool_ = Tool::Tree;
   std::vector<HWND> catchers_;
   void UpdateCatcherRegions(bool fresh = false);
+  void CancelCatcherGesture();
   struct CatcherClip {
     std::vector<MaskPart> bodies;
     std::vector<RectI> ui;
@@ -152,6 +153,7 @@ class App {
   uint32_t hoverId_ = 0;
   DecorSelection decorSelection_;
   bool dragging_ = false, pressed_ = false;
+  bool releasingCatcherCapture_ = false;
   bool swallowUp_ = false;  // the press was consumed by the toolbar/picker: ignore its release
   // Toolbar drag (the whole bar can be pulled around the work area).
   bool paletteDrag_ = false;

@@ -239,18 +239,18 @@ bool SetPlacedDecorColor(DecorState& decor, DecorColorPart part, uint32_t id, in
 
 PaletteLayout LayoutPalette(const RectI& work, float dpiScale, int left, int top) {
   PaletteLayout l;
-  const int count = static_cast<int>(Tool::Count);
-  float btnW = 66.f * dpiScale, btnH = 60.f * dpiScale, gap = 6.f * dpiScale, pad = 10.f * dpiScale;
-  float total = count * btnW + (count - 1) * gap + 2 * pad;
-  float avail = static_cast<float>(work.width()) - 20.f * dpiScale;
-  if (total > avail && avail > 0) {
-    float k = avail / total;
-    btnW *= k;
-    btnH *= k;
-    gap *= k;
-    pad *= k;
-    total = avail;
-  }
+  // Visual order is independent of the stable command IDs in Tool.
+  constexpr Tool order[] = {Tool::Tree, Tool::Bauble, Tool::Lights, Tool::CandyCane, Tool::Star,
+      Tool::Snowman, Tool::Hat, Tool::Scarf, Tool::Gift, Tool::Wreath, Tool::Stocking, Tool::Bell,
+      Tool::Erase, Tool::Done};
+  constexpr int count=static_cast<int>(std::size(order));
+  static_assert(count==static_cast<int>(Tool::Count));
+  if(work.empty())return l;
+  constexpr float totalDip=count*66.f+(count-1)*6.f+20.f+6.f;
+  const float avail=std::max(1.f,float(work.width())-20.f*dpiScale);
+  l.scale=std::min({dpiScale,avail/totalDip,float(work.height())/80.f});
+  const float btnW=66.f*l.scale,btnH=60.f*l.scale,gap=6.f*l.scale,pad=10.f*l.scale,eraserGap=6.f*l.scale;
+  const float total=totalDip*l.scale;
   int barLeft = work.left + static_cast<int>((work.width() - total) / 2);
   int barTop = work.top + static_cast<int>(16.f * dpiScale);
   if (!(left == -1 && top == -1)) {
@@ -262,12 +262,10 @@ PaletteLayout LayoutPalette(const RectI& work, float dpiScale, int left, int top
   barLeft = l.bar.left;
   barTop = l.bar.top;
   for (int i = 0; i < count; ++i) {
-    int x = barLeft + static_cast<int>(pad + i * (btnW + gap));
+    const float separator=order[i]==Tool::Erase || order[i]==Tool::Done ? eraserGap : 0.f;
+    const int x=barLeft+static_cast<int>(pad+i*(btnW+gap)+separator);
     int y = barTop + static_cast<int>(pad);
-    // Keep Done at the far end, without changing the existing tool enum values.
-    const Tool tool = i < static_cast<int>(Tool::Done) ? static_cast<Tool>(i) :
-                      (i == count - 1 ? Tool::Done : static_cast<Tool>(i + 1));
-    l.buttons.push_back({tool, RectI(x, y, x + static_cast<int>(btnW), y + static_cast<int>(btnH))});
+    l.buttons.push_back({order[i], RectI(x, y, x + static_cast<int>(btnW), y + static_cast<int>(btnH))});
   }
   return l;
 }
@@ -297,8 +295,9 @@ bool PaletteUiHit(const PaletteLayout& layout, int x, int y, int margin) {
 }
 
 RectI HintRect(const RectI& work, const RectI& bar, float dpiScale) {
-  const float w = std::min(720.f * dpiScale, static_cast<float>(work.width()) - 40.f * dpiScale);
-  const float h = 46.f * dpiScale;
+  if(work.empty())return {};
+  const float w=std::max(1.f,std::min(720.f*dpiScale,std::max(float(work.width())*.75f,float(work.width())-40.f*dpiScale)));
+  const float h=std::min(float(work.height()),46.f*std::min(dpiScale,w/720.f));
   const float x = static_cast<float>(work.left) + (static_cast<float>(work.width()) - w) / 2.f;
   const bool topHalf = bar.top < work.top + work.height() / 2;
   const float y = topHalf ? static_cast<float>(bar.bottom) + 8.f * dpiScale : static_cast<float>(bar.top) - h - 8.f * dpiScale;

@@ -81,6 +81,8 @@ const Entry kTable[] = {
     {"Bell", "Колокол", "Дзвін"},
     {"Paused", "На паузе", "На паузі"},
     {"Pause during fullscreen", "Пауза в полноэкранном режиме", "Пауза в повноекранному режимі"},
+    {"Remove decoration — click an item on the desktop.", "Убрать украшение — нажми на предмет на рабочем столе",
+     "Прибрати прикрасу — натисни на предмет на робочому столі"},
 };
 
 static_assert(sizeof(kTable) / sizeof(kTable[0]) == static_cast<size_t>(Str::Count),

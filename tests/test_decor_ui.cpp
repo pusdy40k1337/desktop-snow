@@ -1,12 +1,13 @@
 #include "test.h"
 
 #include "../src/core/decor.h"
+#include "../src/core/strings.h"
 
 using namespace snow;
 
 namespace {
 const RectI kWork(0, 0, 1920, 1050);
-const RectI kBar(449, 16, 1471, 96);  // default toolbar at 100 %
+const RectI kBar(446, 16, 1474, 96);  // default toolbar at 100 %
 }  // namespace
 
 TEST(palette_default_position_is_centred_at_the_top) {
@@ -15,6 +16,34 @@ TEST(palette_default_position_is_centred_at_the_top) {
   CHECK(pl.bar.left == kBar.left);
   CHECK(pl.bar.right == kBar.right);
   CHECK(pl.buttons.size() == static_cast<size_t>(Tool::Count));
+}
+
+TEST(palette_keeps_stable_command_ids_and_erase_at_the_end_for_all_dpi) {
+  CHECK(static_cast<int>(Tool::Erase)==8);
+  CHECK(static_cast<int>(Tool::Done)==9);
+  constexpr Tool order[]={Tool::Tree,Tool::Bauble,Tool::Lights,Tool::CandyCane,Tool::Star,Tool::Snowman,
+      Tool::Hat,Tool::Scarf,Tool::Gift,Tool::Wreath,Tool::Stocking,Tool::Bell,Tool::Erase,Tool::Done};
+  for(float dpi:{1.f,1.25f,1.5f}) for(auto work:{RectI{0,0,1920,1050},RectI{-1280,40,0,760},RectI{0,0,600,420}}) {
+    const auto layout=LayoutPalette(work,dpi);
+    CHECK(layout.bar.intersect(work)==layout.bar);
+    CHECK(layout.buttons.size()==std::size(order));
+    for(size_t i=0;i<layout.buttons.size();++i) {
+      const auto& b=layout.buttons[i];Tool hit=Tool::Count;
+      CHECK(b.tool==order[i]);
+      CHECK(!b.rect.empty() && b.rect.intersect(layout.bar)==b.rect);
+      CHECK(PaletteHit(layout,(b.rect.left+b.rect.right)/2,(b.rect.top+b.rect.bottom)/2,hit));
+      CHECK(hit==order[i]);
+      if(i>0)CHECK(layout.buttons[i-1].rect.right<b.rect.left);
+    }
+    const auto& b=layout.buttons;
+    CHECK(b[12].rect.left-b[11].rect.right > b[11].rect.left-b[10].rect.right);
+    const auto hint=HintRect(work,layout.bar,dpi);
+    CHECK(hint.intersect(work)==hint);
+    CHECK(!hint.intersects(layout.bar));
+  }
+  CHECK(std::string(Tr(Str::TipDecorErase,Lang::Ru))=="Убрать украшение — нажми на предмет на рабочем столе");
+  CHECK(std::string(Tr(Str::TipDecorErase,Lang::Uk)).find("Прибрати прикрасу")!=std::string::npos);
+  CHECK(std::string(Tr(Str::TipDecorErase,Lang::En)).find("Remove decoration")!=std::string::npos);
 }
 
 TEST(palette_drag_clamps_inside_the_monitor) {

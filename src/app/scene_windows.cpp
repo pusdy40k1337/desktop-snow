@@ -83,7 +83,18 @@ void AppendLiveSceneBody(const SceneBody& b, std::vector<MaskPart>& out) {
       AddDesktopMask(out, fresh.frame, fresh.raw, fresh.shaped, fresh.region, fresh.corner);
   }
 }
-HRGN DesktopInputRegion(RectI monitor, RectI work, std::span<const MaskPart> bodies, std::span<const RectI> ui) {
+void SampleDesktopMask(HWND settings,std::vector<MaskPart>& out) {
+  struct Context {HWND settings;std::vector<MaskPart>& out;DWORD ownPid;} c{settings,out,GetCurrentProcessId()};
+  EnumWindows([](HWND hwnd,LPARAM param)->BOOL {
+    auto& c=*reinterpret_cast<Context*>(param);
+    SceneBody b;
+    if(MeasureSceneBody(hwnd,c.ownPid,c.settings,b))
+      AddDesktopMask(c.out,b.frame,b.raw,b.shaped,b.region,b.corner);
+    return TRUE;
+  },reinterpret_cast<LPARAM>(&c));
+}
+
+HRGN DesktopInputRegion(RectI monitor, RectI work, std::span<const MaskPart> bodies, std::span<const RectI> foregroundUi) {
   const auto local = work.intersect(monitor).offset(-monitor.left, -monitor.top);
   HRGN dest = CreateRectRgn(local.left, local.top, local.right, local.bottom); // taskbar/tray stays interactive
   if (!dest) return nullptr;
@@ -98,7 +109,7 @@ HRGN DesktopInputRegion(RectI monitor, RectI work, std::span<const MaskPart> bod
     return ok;
   };
   for (const auto& b : bodies) if (!combine(b.rect, b.radius, RGN_DIFF)) { DeleteObject(dest); return nullptr; }
-  for (auto r : ui) if (!combine(r.intersect(work).intersect(monitor), 0, RGN_OR)) { DeleteObject(dest); return nullptr; }
+  for (auto r : foregroundUi) if (!combine(r.intersect(work).intersect(monitor), 0, RGN_OR)) { DeleteObject(dest); return nullptr; }
   return dest;
 }
 }  // namespace snow::win

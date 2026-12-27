@@ -258,7 +258,7 @@ struct Engine::Impl {
   gfx::SolidBrush brush;
   gfx::DecorRenderer decorR;
   std::vector<std::wstring> toolLabels;
-  std::wstring hintText;
+  std::wstring hintText, eraseTipText;
   Lang labelsLang = static_cast<Lang>(-1);
 
   std::vector<Overlay> overlays;
@@ -510,6 +510,7 @@ struct Engine::Impl {
   void BuildPileGeom(const Surface& s, PileGeom& g);
   bool DrawParticles(const Overlay& ov);
   bool DrawDebug(const Overlay& ov, const FrameTiming& ft);
+  bool DrawDesktopPalette(const Overlay& ov);
   bool DrawDecorateUi(const Overlay& ov);
   // Snowball rolling: press on a snow drift, drag to scoop it up and grow.
   static LRESULT CALLBACK MouseHookProc(int code, WPARAM w, LPARAM l);
@@ -2079,11 +2080,15 @@ void Engine::Impl::EnsureLabels() {
                      Str::ToolGift, Str::ToolWreath, Str::ToolStocking, Str::ToolBell};
   for (Str s : ids) toolLabels.push_back(Widen(Tr(s, c.lang)));
   hintText = Widen(Tr(Str::TipDecorateHint, c.lang));
+  eraseTipText=Widen(Tr(Str::TipDecorErase,c.lang));
 }
 
-bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
+bool Engine::Impl::DrawDesktopPalette(const Overlay& ov) {
   EnsureLabels();
   PaletteLayout pal = LayoutPalette(ov.work, ov.scale, c.paletteLeft, c.paletteTop);
+  if(pal.bar.empty())return false;
+  dc->PushAxisAlignedClip(D2D1::RectF(float(ov.work.left),float(ov.work.top),float(ov.work.right),float(ov.work.bottom)),
+                          D2D1_ANTIALIAS_MODE_ALIASED);
   const wchar_t* labels[static_cast<int>(Tool::Count)];
   for (int i = 0; i < static_cast<int>(Tool::Count); ++i) labels[i] = toolLabels[static_cast<size_t>(i)].c_str();
   gfx::DecorFrame f;
@@ -2091,33 +2096,38 @@ bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
   f.reducedMotion = c.reducedMotion;
   f.theme = &CurTheme();
   f.night = c.night;
-  f.dpiScale = ov.scale;
-  IDWriteTextFormat* lf = Format(fmtLabel, L"Segoe UI", 11.f, ov.scale, true);
+  f.dpiScale = pal.scale;
+  IDWriteTextFormat* lf = Format(fmtLabel, L"Segoe UI", 11.f, pal.scale, true);
   decorR.DrawPalette(f, pal, c.activeTool, labels, lf);
-  IDWriteTextFormat* hf = Format(fmtHint, L"Segoe UI", 13.f, ov.scale, false);
-  if (hf) {
-    const RectI hint = HintRect(ov.work, pal.bar, ov.scale);
-    const float padX = 12.f * ov.scale, padY = 5.f * ov.scale;
-    const float maxW = static_cast<float>(hint.width()) - 2.f * padX;
-    ComPtr<IDWriteTextLayout> layout;
-    DWRITE_TEXT_METRICS tm{};
-    float boxH = static_cast<float>(hint.height());
-    if (dwrite && SUCCEEDED(dwrite->CreateTextLayout(hintText.c_str(), static_cast<UINT32>(hintText.size()), hf,
-                                                     maxW, 1024.f * ov.scale, layout.GetAddressOf())) &&
-        layout && SUCCEEDED(layout->GetMetrics(&tm)))
-      boxH = std::max(boxH, tm.height + 2.f * padY);  // the plate grows with the wrapped text
-    float top = static_cast<float>(hint.top);
-    if (top + boxH > static_cast<float>(ov.work.bottom))
-      top = std::max(static_cast<float>(ov.work.top), static_cast<float>(ov.work.bottom) - boxH);
-    const D2D1_RECT_F box = D2D1::RectF(static_cast<float>(hint.left), top, static_cast<float>(hint.right), top + boxH);
-    dc->FillRoundedRectangle(D2D1::RoundedRect(box, 8 * ov.scale, 8 * ov.scale), brush(D2D1::ColorF(0, 0, 0, 0.6f)));
-    if (layout)
-      dc->DrawTextLayout(D2D1::Point2F(box.left + padX, top + padY), layout.Get(),
-                         brush(D2D1::ColorF(1, 1, 1, 0.95f)));
-    else
-      dc->DrawText(hintText.c_str(), static_cast<UINT32>(hintText.size()), hf,
-                   D2D1::RectF(box.left + padX, top + padY, box.right - padX, box.bottom), brush(D2D1::ColorF(1, 1, 1, 0.95f)));
+  const RectI hint=HintRect(ov.work,pal.bar,ov.scale);
+  const float hs=std::min(ov.scale,float(hint.width())/720.f);
+  IDWriteTextFormat* hf=Format(fmtHint,L"Segoe UI",13.f,hs,false);
+  if(hf && !hint.empty()) {
+    POINT p{}; Tool hovered=Tool::Count;
+    const bool onDesktop=GetCursorPos(&p) && ov.work.contains(p.x,p.y) &&
+      !InsideDesktopBody(sceneMask,p.x,p.y) &&
+      std::none_of(menuRects.begin(),menuRects.end(),[&](const RectI& r){return r.contains(p.x,p.y);});
+    const bool erasing=c.activeTool==Tool::Erase || (onDesktop && PaletteHit(pal,p.x,p.y,hovered) && hovered==Tool::Erase);
+    const auto& text=erasing?eraseTipText:hintText;
+    const float padX=12.f*hs,padY=5.f*hs;
+    const auto box=D2D1::RectF(float(hint.left),float(hint.top),float(hint.right),float(hint.bottom));
+    dc->FillRoundedRectangle(D2D1::RoundedRect(box,8.f*hs,8.f*hs),brush(D2D1::ColorF(0,0,0,.6f)));
+    hf->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    hf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    hf->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    dc->DrawText(text.c_str(),static_cast<UINT32>(text.size()),hf,
+      D2D1::RectF(box.left+padX,box.top+padY,box.right-padX,box.bottom-padY),
+      brush(D2D1::ColorF(1,1,1,.95f)),D2D1_DRAW_TEXT_OPTIONS_CLIP);
   }
+  dc->PopAxisAlignedClip();
+  return true;
+}
+
+bool Engine::Impl::DrawDecorateUi(const Overlay& ov) {
+  // Selection controls and the colour picker remain independent foreground
+  // controls; only the main palette/help was moved to the desktop layer.
+  gfx::DecorFrame f=DecorFrame(ov.scale,Now()); f.night=c.night;
+  IDWriteTextFormat* lf=Format(fmtLabel,L"Segoe UI",11.f,ov.scale,true);
   if (c.selection.id) {
     for (const auto& item : layoutLocal) {
       if (item.id != c.selection.id || !item.visible ||
@@ -3148,6 +3158,9 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     // belong below app bodies. No draw following the mask may paint world objects.
     drawDebris(ballDebris, ov.rect);
     dc->SetTransform(base);
+    // The main editor toolbar/help is desktop content, never foreground UI.
+    // Clear the same live window pixels that the native catcher leaves open.
+    if(c.decorateMode && DrawDesktopPalette(ov))content=true;
     gfx::ClearWindowBodies(dc.Get(), brush(D2D1::ColorF(0.f,0.f,0.f,0.f)), ov.rect, sceneMask);
     for (const auto& r : menuRects)
       if (r.intersects(ov.rect)) ClearWindowRect(r, 0.f);

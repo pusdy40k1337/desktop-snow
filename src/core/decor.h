@@ -365,7 +365,7 @@ std::string NormalizeTitle(const std::string& title);
 // Decorate-mode palette (drawn by the overlay, hit-tested by the input catcher).
 enum class Tool : int { Tree = 0, Bauble, Lights, CandyCane, Star, Snowman, Hat, Scarf, Erase, Done, Gift, Wreath, Stocking, Bell, Count };
 struct PaletteButton { Tool tool; RectI rect; };
-struct PaletteLayout { RectI bar; std::vector<PaletteButton> buttons; };
+struct PaletteLayout { RectI bar; std::vector<PaletteButton> buttons; float scale=1.f; };
 // left/top: absolute position of the bar; -1 (or anything off-screen) keeps the
 // default centred-at-the-top spot. The bar is always kept fully inside `work`.
 PaletteLayout LayoutPalette(const RectI& monitorWork, float dpiScale, int left = -1, int top = -1);
@@ -375,7 +375,7 @@ bool PaletteHit(const PaletteLayout& layout, int x, int y, Tool& out);
 bool PaletteUiHit(const PaletteLayout& layout, int x, int y, int margin = 6);
 // Drag: where the bar should end up when its top-left is pulled to (left, top).
 RectI ClampPaletteRect(RectI bar, const RectI& monitorWork);
-// The hint plate under (bar in the upper half of the screen) or above the bar.
+// The desktop-only hint plate under (bar in the upper half) or above the bar.
 RectI HintRect(const RectI& monitorWork, const RectI& bar, float dpiScale);
 
 // Colour picker popup for hats/scarves (anchored at the click point).

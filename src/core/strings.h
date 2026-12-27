@@ -72,6 +72,7 @@ enum class Str : int {
   ToolBell,
   Paused,
   MenuPauseFullscreen,
+  TipDecorErase,
   Count
 };
 

@@ -16,7 +16,13 @@ struct SceneBody {
 
 bool MeasureSceneBody(HWND hwnd, DWORD ownPid, HWND settings, SceneBody& result);
 void AppendLiveSceneBody(const SceneBody& body, std::vector<MaskPart>& out);
+// Synchronous input-side mask, used only at editor entry/foreground changes
+// where a paused frame or newly shown window can make the last snapshot stale.
+void SampleDesktopMask(HWND settings,std::vector<MaskPart>& out);
 // A native regional hole routes input to other processes (HTTRANSPARENT alone
 // only searches the same thread). The caller owns the returned HRGN.
-HRGN DesktopInputRegion(RectI monitor, RectI work, std::span<const MaskPart> bodies, std::span<const RectI> ui);
+// Only explicitly foreground controls (the object inspector and colour picker)
+// may reclaim a hole. The main palette and its hints are desktop content.
+HRGN DesktopInputRegion(RectI monitor, RectI work, std::span<const MaskPart> bodies,
+                        std::span<const RectI> foregroundUi={});
 }  // namespace snow::win

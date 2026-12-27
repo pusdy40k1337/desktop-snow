@@ -163,13 +163,9 @@ void App::PushConfig() {
     cfg.hiddenMonitors.clear();
   }
   engine_.SetConfig(cfg);
-  // Keep the decorate layer above everything (the snow overlay may be shown or
-  // re-stacked by the engine thread at any moment).
-  if (decorate_) {
-    UpdateCatcherRegions();
-    for (HWND h : catchers_)
-      SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-  }
+  // Update the editor's native desktop holes; never raise it again in
+  // response to a foreground or configuration change.
+  if(decorate_)UpdateCatcherRegions();
 }
 
 void App::PushDecor() { engine_.SetDecor(state_.decor); }
@@ -929,9 +925,9 @@ void App::UpdateCatcherRegions(bool fresh) {
   if (catchers_.empty()) return;
   std::vector<MaskPart> bodies;
   if (fresh) {
-    // A maximized app may have paused the render loop before entering edit mode.
-    if (const auto snap = tracker_.Snapshot())
-      for (const auto& item : snap->desktopBodies) AppendLiveSceneBody(item, bodies);
+    // A maximized app can pause the renderer, or a new foreground window
+    // can exist before the tracker has published the next frame.
+    SampleDesktopMask(settingsWnd_.Hwnd(),bodies);
   } else engine_.GetDesktopMask(bodies);
   for (HWND h : catchers_) {
     const HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
@@ -942,9 +938,10 @@ void App::UpdateCatcherRegions(bool fresh) {
     const RectI monitor(raw.left, raw.top, raw.right, raw.bottom);
     const RectI work(mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
     const float dpi = MonitorScale(mon);
-    const auto pal = LayoutPalette(work, dpi, state_.settings.paletteLeft, state_.settings.paletteTop);
     const auto pad = [](RectI r) { return RectI(r.left-8, r.top-8, r.right+8, r.bottom+8); };
-    std::vector<RectI> ui{pad(pal.bar), pad(HintRect(work, pal.bar, dpi))};
+    // The palette/help uses the desktop region already present in 'work'.
+    // Re-unioning its bounds here would steal native app input through a hole.
+    std::vector<RectI> ui;
     const auto sel = SelectionControls(mon, work, dpi);
     if (!sel.toolbar.empty() && !dragging_) ui.push_back(sel.toolbar);
     if (colorPopup_.open && work.contains(colorPopup_.at.x, colorPopup_.at.y))
@@ -960,6 +957,7 @@ void App::UpdateCatcherRegions(bool fresh) {
 
 void App::EnterDecorate() {
   if (decorate_ || opts_.harness) return;
+  CancelCatcherGesture();
   decorate_ = true;
   tool_ = Tool::Tree;
   colorPopup_ = ColorPopup();
@@ -978,9 +976,21 @@ void App::EnterDecorate() {
     HWND above = (i < overlays.size() && IsWindowVisible(overlays[i])) ? overlays[i] : HWND_TOPMOST;
     catchers_.push_back(h);
     UpdateCatcherRegions(true);
-    SetWindowPos(h, above, r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW);
+    SetWindowPos(h, above, r.left, r.top, r.width(), r.height(), SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
   }
-  if (!catchers_.empty()) SetForegroundWindow(catchers_.front());
+  // Opening edit mode while another app has focus (e.g. by hotkey) must
+  // leave that app alone. Esc is handled once the desktop editor has focus.
+  const HWND fg=GetForegroundWindow();
+  const auto clsName=fg?WindowClass(fg):std::string{};
+  DWORD pid=0;if(fg)GetWindowThreadProcessId(fg,&pid);
+  if(!catchers_.empty() && (!fg || pid==GetCurrentProcessId() || clsName=="Progman" || clsName=="WorkerW")) {
+    for(HWND h:catchers_) {
+      HRGN r=CreateRectRgn(0,0,0,0);
+      if(!r)continue;
+      const int kind=GetWindowRgn(h,r);DeleteObject(r);
+      if(kind==SIMPLEREGION || kind==COMPLEXREGION) {SetForegroundWindow(h);break;}
+    }
+  }
   PushConfig();
 }
 
@@ -989,9 +999,8 @@ void App::ExitDecorate() {
   RestoreHoverPreview();
   colorPopup_ = ColorPopup();
   decorate_ = false;
-  dragging_ = pressed_ = false;
-  dragKind_ = DragKind::None;
-  if (GetCapture()) ReleaseCapture();
+  CancelCatcherGesture();
+  if(std::find(catchers_.begin(),catchers_.end(),GetCapture())!=catchers_.end())ReleaseCapture();
   for (HWND h : catchers_) DestroyWindow(h);
   catchers_.clear();
   catcherClips_.clear();
@@ -1408,6 +1417,13 @@ void App::DecorClick(POINT pt) {
   }
 }
 
+void App::CancelCatcherGesture() {
+  const bool moved=dragging_ || paletteDrag_;
+  pressed_=dragging_=paletteDrag_=swallowUp_=false;
+  dragKind_=DragKind::None;dragId_=0;dragSelection_={};
+  if(moved)ScheduleSave();
+}
+
 LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
   switch (m) {
     case WM_ERASEBKGND: {
@@ -1419,6 +1435,13 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_SETCURSOR:
       SetCursor(LoadCursorW(nullptr, hoverId_ ? IDC_HAND : IDC_CROSS));
       return TRUE;
+    case WM_CAPTURECHANGED:
+      if(!releasingCatcherCapture_)CancelCatcherGesture();
+      return 0;
+    case WM_CANCELMODE:
+      CancelCatcherGesture();
+      if(GetCapture()==h)ReleaseCapture();
+      return 0;
     case WM_KEYDOWN:
       if (w == VK_ESCAPE) {
         if (colorPopup_.open) {
@@ -1451,8 +1474,10 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
       const auto controls = dragging_ ? DecorSelectionLayout{} : SelectionControls(mon, work, dpi);
       auto overUi = [&](const PaletteLayout& pl, const RectI& hint) {
         if (controls.toolbar.contains(pt.x, pt.y)) return true;
-        if (PaletteUiHit(pl, pt.x, pt.y, 8)) return true;
-        if (pt.x >= hint.left - 8 && pt.x < hint.right + 8 && pt.y >= hint.top - 8 && pt.y < hint.bottom + 8) return true;
+        if(!engine_.DesktopPointCovered(pt)) {
+          if(PaletteUiHit(pl,pt.x,pt.y,8))return true;
+          if(pt.x>=hint.left-8 && pt.x<hint.right+8 && pt.y>=hint.top-8 && pt.y<hint.bottom+8)return true;
+        }
         if (colorPopup_.open) {
           ColorPickerLayout cp = LayoutColorPicker(colorPopup_.at.x, colorPopup_.at.y, work, dpi);
           if (ColorPickerUiHit(cp, pt.x, pt.y, 8)) return true;
@@ -1473,6 +1498,9 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       if (m == WM_LBUTTONDOWN) {
+        // A tool's release can legitimately go to a newly foreground app.
+        // Never apply that old swallowed release to the next desktop press.
+        swallowUp_=false;
         // Colour picker first: it floats above everything.
         if (colorPopup_.open) {
           ColorPickerLayout cp = LayoutColorPicker(colorPopup_.at.x, colorPopup_.at.y, work, dpi);
@@ -1516,6 +1544,7 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
           swallowUp_ = true;
           return 0;
         }
+        if(engine_.DesktopPointCovered(pt))return 0; // a moving app may have just covered the toolbar
         if (PaletteUiHit(pl, pt.x, pt.y, 6)) {
           Tool t;
           if (PaletteHit(pl, pt.x, pt.y, t)) {
@@ -1671,7 +1700,9 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
       }
       // WM_LBUTTONUP
-      ReleaseCapture();
+      releasingCatcherCapture_=true;
+      if(GetCapture()==h)ReleaseCapture();
+      releasingCatcherCapture_=false;
       if (paletteDrag_) {
         paletteDrag_ = false;
         pressed_ = dragging_ = false;
@@ -1685,10 +1716,12 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
         dragKind_ = DragKind::None;
         return 0;
       }
+      if(!pressed_)return 0; // a click routed away or cancelled cannot spawn an object on release
       bool wasDrag = dragging_;
       pressed_ = dragging_ = false;
       dragKind_ = DragKind::None;
       if (wasDrag) ScheduleSave();
+      else if(engine_.DesktopPointCovered(pt)) {dragSelection_={};return 0;}
       else if (tool_ == Tool::Erase && dragSelection_.attachment != kWholeDecor) {
         if (ErasePlacedDecor(state_.decor, dragSelection_)) {
           decorSelection_ = {};
@@ -1705,6 +1738,16 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     case WM_MOUSEWHEEL: {
       const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};  // screen coordinates for the wheel
+      const HWND under=WindowFromPoint(pt);
+      const bool foreign=under && std::find(catchers_.begin(),catchers_.end(),GetAncestor(under,GA_ROOT))==catchers_.end();
+      if((engine_.DesktopPointCovered(pt) || foreign) && !dragging_ && !paletteDrag_) {
+        // Windows may send wheel to the focused desktop editor even when the
+        // cursor is over another app (inactive-window scrolling off).
+        // The region hole names the actual recipient; do not resize decor.
+        if(foreign)
+          PostMessageW(under,WM_MOUSEWHEEL,w,l);
+        return 0;
+      }
       if (colorPopup_.open || paletteDrag_) return 0;
       DecorSelection target = dragging_ ? dragSelection_ : DecorSelection{};
       if (!target.id) {
@@ -1768,10 +1811,14 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       if (decorate_) UpdateCatcherRegions();
       return 0;
     case WM_APP_FOREGROUND:
+      if(decorate_)UpdateCatcherRegions(true);
       CheckFullscreen();
       SetTimer(hwnd_, T_TOPMOST, 150, nullptr);
       return 0;
     case WM_APP_FS_CHECK:
+      // Refresh geometry immediately when a foreground app moves/maximizes.
+      // This doesn't change or raise the snowfall overlay.
+      if(decorate_)UpdateCatcherRegions(true);
       CheckFullscreen();
       return 0;
     case WM_APP_DECOR_UPDATE: {
@@ -1851,6 +1898,8 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
           break;
         }
         case T_TOPMOST:
+          // Snowfall/actors retain their existing overlay z-order. The
+          // desktop palette's masked composition is unaffected by this.
           KillTimer(hwnd_, T_TOPMOST);
           engine_.Command(EngineCommand::ReassertTopmost);
           break;
