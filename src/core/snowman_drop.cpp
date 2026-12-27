@@ -5,6 +5,10 @@
 #include <limits>
 
 namespace snow {
+float SnowmanEdgeHalfWidth(const SnowmanDecor& sm,float height,float width) {
+  const auto p=SnowmanProportions(sm);
+  return std::min(.5f*width,height*(sm.sculpted()?std::max({p.rb,p.rm,p.rh}):.3f));
+}
 bool IsFrostSnowman(const FreeDecor& f) {
   return IsFrostSlot(f.frostSlot) && kFrostLayout[f.frostSlot].art==FrostArt::Snowman;
 }

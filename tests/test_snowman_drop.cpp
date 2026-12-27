@@ -14,6 +14,12 @@ std::optional<SnowmanContact> drop(Vec2 at,Vec2 impulse,float fps,float dpi,
   return {};
 }
 }
+TEST(hand_drop_and_saved_position_share_the_actual_sculpture_edge_margin) {
+  auto sm=MakeSnowmanFromBalls(7,1,.003f,.20f,.15f,.10f,3,2,1);
+  CHECK_NEAR(SnowmanEdgeHalfWidth(sm,25,1920),5,.0001);
+  CHECK_NEAR(SnowmanEdgeHalfWidth(sm,200,9),4.5,.0001);
+  CHECK_NEAR(SnowmanEdgeHalfWidth(SnowmanDecor{},100,1920),30,.0001);
+}
 TEST(hand_drop_height_flick_and_soft_placement_are_dpi_and_fps_independent) {
   for(float fps:{30.f,60.f,144.f}) for(float dpi:{1.f,1.25f,1.5f}) {
     for(float distance:{5.f,180.f,250.f}) {

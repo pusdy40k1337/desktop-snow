@@ -1603,11 +1603,7 @@ void Engine::Impl::UpdateDecor(double now) {
       rel = lerpf(rt.hopFrom, rt.hopTo, easeInOut(u));
       lift = std::sin(u * kPi) * 0.45f * h;
     }
-    float half = 0.3f * h;
-    if(sm.sculpted()) {
-      const auto p=SnowmanProportions(sm);
-      half=std::min(.5f*edge.width(),h*std::max({p.rb,p.rm,p.rh}));
-    }
+    const float half=SnowmanEdgeHalfWidth(sm,h,float(edge.width()));
     const float x = clampf(rel * edge.width(), half, std::max(half, edge.width() - half));
     // The base sits on the window/taskbar edge with a fixed 2.5 px bite into the
     // snow, independent of how deep the drift has grown: a growing pile must not
@@ -2467,7 +2463,7 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
 void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& edge, const SnowmanDecor& sm,
                                float height, float impactSpeed) {
   const float width = static_cast<float>(edge.rect.width());
-  const float half = 0.3f * height;
+  const float half=SnowmanEdgeHalfWidth(sm,height,width);
   const float x = clampf(rt.carry.pos.x, static_cast<float>(edge.rect.left) + half,
                          std::max(static_cast<float>(edge.rect.left) + half,
                                   static_cast<float>(edge.rect.right) - half));
@@ -2476,7 +2472,7 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
   // snowman never flashes back to its old place for a frame.
   rt.settleHold = true;
   rt.settleAt = world.now();
-  rt.settleRel = width > 1.f ? clampf((x - static_cast<float>(edge.rect.left)) / width, 0.05f, 0.95f) : 0.5f;
+  rt.settleRel = width > 1.f ? clampf((x - static_cast<float>(edge.rect.left)) / width, 0.f, 1.f) : 0.5f;
   rt.bound=edge.isTaskbar?nullptr:reinterpret_cast<HWND>(static_cast<uintptr_t>(edge.id));
   rt.anchorHwnd=edge.isTaskbar?0:edge.id;
   rt.anchorTaskbar = edge.isTaskbar;

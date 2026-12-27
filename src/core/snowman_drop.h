@@ -19,6 +19,7 @@ SnowmanDecor FrostCarryModel(const FreeDecor& item);
 
 void DragSnowmanOnDesktop(SnowmanCarry& carry, Vec2 pointer,std::span<const MonitorInfo> monitors);
 
+float SnowmanEdgeHalfWidth(const SnowmanDecor& sm,float height,float supportWidth);
 struct SnowmanContact {
   WindowInput edge;
   Vec2 point;
