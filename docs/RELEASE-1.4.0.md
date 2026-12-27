@@ -9,6 +9,7 @@
 - The gift train has a railway crew and rides along the upper taskbar margin without covering the program icons.
 - The decoration toolbar and its hint stay on the desktop, behind open application windows. Remove is next to Done.
 - Improvements to native window occlusion, decoration editing, persistence and DPI scaling.
+- Silent updates preserve the current Start with Windows preference, even if an earlier installer remembered a different selection.
 
 ## Upgrade
 

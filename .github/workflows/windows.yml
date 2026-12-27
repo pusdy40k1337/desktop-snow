@@ -203,6 +203,9 @@ jobs:
               if (-not (Test-Path -LiteralPath (Join-Path $dir $name))) { throw "$name missing after install" }
             }
             if (@(RunningDesktopSnow).Count -ne 0) { throw 'Silent first install unexpectedly launched the app' }
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath 'dist\DesktopSnow.exe' -Algorithm SHA256).Hash) {
+              throw 'Setup payload does not match the official release executable'
+            }
             if ((Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName) -ne $startupValue) {
               throw 'The manual installer startup task did not create the expected Run value'
             }
