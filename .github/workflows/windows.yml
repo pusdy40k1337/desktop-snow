@@ -190,14 +190,25 @@ jobs:
           $systemLaunchLog = Join-Path $env:RUNNER_TEMP 'setup-system32-launch.log'
           $runLog = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\main.log'
           $systemDir = Join-Path $env:WINDIR 'System32'
+          $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $startupName = 'DesktopSnow'
+          $previousStartup = Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
+          $startupValue = "`"$exe`""
           $ev = $null
           try {
-            $first = Start-Process $setup -ArgumentList ($quiet + "/LOG=`"$firstLog`"") -PassThru
+            # Simulate an old installation where the startup task was selected.
+            $first = Start-Process $setup -ArgumentList ($quiet + @('/MERGETASKS=startwithwindows',"/LOG=`"$firstLog`"")) -PassThru
             WaitForSetup $first $firstLog
             foreach ($name in 'DesktopSnow.exe','unins000.exe') {
               if (-not (Test-Path -LiteralPath (Join-Path $dir $name))) { throw "$name missing after install" }
             }
             if (@(RunningDesktopSnow).Count -ne 0) { throw 'Silent first install unexpectedly launched the app' }
+            if ((Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName) -ne $startupValue) {
+              throw 'The manual installer startup task did not create the expected Run value'
+            }
+            # The user subsequently disabled startup inside the old app.
+            # Its remembered Setup task remains checked, but the Run value is gone.
+            Remove-ItemProperty -LiteralPath $startupKey -Name $startupName
 
             $old = Start-Process $exe -WorkingDirectory $systemDir -ArgumentList '--no-persist','/RestartByRestartManager:ci-smoke','--log', "`"$systemLaunchLog`"" -PassThru
             Start-Sleep -Seconds 8
@@ -206,6 +217,10 @@ jobs:
             $ev.Set() | Out-Null
             $over = Start-Process $setup -ArgumentList ($quiet + @('/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS','/DSNOWRELAUNCH=1',"/LOG=`"$updateLog`"")) -PassThru
             WaitForSetup $over $updateLog
+            # The legacy updater did not pass /MERGETASKS when startup was off.
+            if ($null -ne (Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue)) {
+              throw 'Legacy silent handoff re-enabled startup against the user preference'
+            }
             if (-not $old.HasExited) { throw 'The original process survived Setup' }
             if (-not (Select-String -LiteralPath $systemLaunchLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=0')) {
               throw 'Launch from System32 did not recognize the installed copy or stay offline in CI'
@@ -221,9 +236,14 @@ jobs:
             $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
             [IO.File]::AppendAllText($exe, 'ci-old-image')
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -eq $expected) { throw 'Old fixture did not change' }
+            # Also exercise the enabled preference via the current updater.
+            New-ItemProperty -LiteralPath $startupKey -Name $startupName -PropertyType String -Value $startupValue -Force | Out-Null
             $app = Start-Process $exe -ArgumentList '--apply-setup', "`"$setup`"",'--no-persist' -PassThru
             if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'The in-app Setup handoff failed' }
             $after = WaitForRelaunch $app.Id $appLog
+            if ((Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName) -ne $startupValue) {
+              throw 'The updater did not preserve the enabled startup preference'
+            }
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Setup did not replace the old image' }
             if (-not (Test-Path -LiteralPath (Join-Path $dir 'unins000.exe'))) { throw 'Uninstaller missing after the update' }
             # The app opens its log exclusively. Read it only after the new PID exits.
@@ -232,10 +252,15 @@ jobs:
             if (-not (Select-String -LiteralPath $runLog -SimpleMatch -Quiet 'launch: mode=installed interactive=0 updateRelaunch=1')) {
               throw 'Setup did not relaunch the installed copy with its handoff flag, offline in CI'
             }
-            "OK: quiet first install, restart over a running app, and in-app update to PID $($after.Id)."
+            "OK: quiet first install, old and current startup preference retention, restart over a running app, and in-app update to PID $($after.Id)."
           } finally {
             if ($ev) { $ev.Dispose() }
             RunningDesktopSnow | Stop-Process -Force -ErrorAction SilentlyContinue
+            if ($null -eq $previousStartup) {
+              Remove-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
+            } else {
+              New-ItemProperty -LiteralPath $startupKey -Name $startupName -PropertyType String -Value $previousStartup -Force | Out-Null
+            }
           }
 
       - name: Standalone exe runs from an empty folder (nothing beside it)

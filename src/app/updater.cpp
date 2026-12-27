@@ -469,7 +469,9 @@ void LaunchSetupUpdate(const std::filesystem::path& setup) {
   std::wstring args = L"/VERYSILENT /SUPPRESSMSGBOXES /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS /NORESTART /DSNOWRELAUNCH=1";
   const fs::path dir = fs::path(ExePath()).parent_path();
   if (LaunchMode() == AppMode::Installed) args += L" /DIR=\"" + dir.wstring() + L"\"";
-  if (AutostartEnabled()) args += L" /MERGETASKS=startwithwindows";
+  // Inno remembers the task from the previous installation; explicitly
+  // carry both states selected later in the actual app.
+  args += AutostartEnabled() ? L" /MERGETASKS=startwithwindows" : L" /MERGETASKS=!startwithwindows";
   args += L" /LOG=\"" + (setup.parent_path() / L"setup.log").wstring() + L"\"";
   SignalUpdateTakeover();
   RunDetached(setup, args, UpdateStage::Install);

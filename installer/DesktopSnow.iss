@@ -48,7 +48,7 @@ Name: "{autodesktop}\Desktop Snow"; Filename: "{app}\DesktopSnow.exe"; Tasks: de
 ; The same value the app itself writes for its "launch at startup" setting, so
 ; the two never disagree; uninstalling clears it either way.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DesktopSnow"; \
-    ValueData: """{app}\DesktopSnow.exe"""; Tasks: startwithwindows
+    ValueData: """{app}\DesktopSnow.exe"""; Tasks: startwithwindows; Check: KeepStartupOnUpdate
 ; Also clear startup if it was enabled later from the app settings.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "DesktopSnow"; Flags: uninsdeletevalue
 
@@ -60,4 +60,16 @@ Filename: "{app}\DesktopSnow.exe"; Parameters: "--update-relaunch"; WorkingDir: 
 function RelaunchAfterUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:DSNOWRELAUNCH|0}') = '1';
+end;
+
+function KeepStartupOnUpdate: Boolean;
+begin
+  Result := True;
+  { Use the actual Run value for a silent in-app update, not a remembered
+    installer task. The old v1.3.4 updater only explicitly merged this task
+    when it was enabled. If the user disabled startup in the app after the
+    original install, Setup must not recreate it. Manual Setup still honors
+    the task selected by the person. }
+  if WizardSilent and RelaunchAfterUpdate then
+    Result := RegValueExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'DesktopSnow');
 end;
