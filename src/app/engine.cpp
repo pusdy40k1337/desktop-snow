@@ -167,6 +167,8 @@ struct SnowmanRt {
   bool settleHold = false;            // keep drawing at the landed spot until decor syncs
   double settleAt = 0;                // when the settle hold started
   float settleRel = 0.5f;             // relX we asked the app to save
+  uint64_t sculptSurface=0;            // transient visual origin during dressing
+  Vec2 sculptLocalBase;
 };
 
 struct SnowmanDraw {
@@ -215,6 +217,7 @@ struct Engine::Impl {
   std::vector<DecorLayoutItem> layout;
   std::vector<MaskPart> publishedMask;
   std::vector<SnowmanUpdate> updates;
+  std::vector<SculptResolution> sculptResolutions;
   std::vector<HWND> overlayHwnds;
   HANDLE wake = nullptr;
   std::thread worker;
@@ -330,6 +333,8 @@ struct Engine::Impl {
   SnowballTower tower;  // links of the resting stacks (parent/tier per ball id)
   uint32_t nextBallId = 1;
   std::vector<SnowballSnowmanSpawn> spawns;
+  SculptHandoffQueue pendingSculpts;
+  uint32_t nextSculptToken=1;
   Ball* FindBall(uint32_t id);
   const Ball* FindBall(uint32_t id) const;
   uint64_t BallCanvasHost(const Ball& b) const;
@@ -544,6 +549,7 @@ void Engine::Stop() {
   m.stop = true;
   SetEvent(m.wake);
   m.worker.join();
+  m.pendingSculpts.clear();
   CloseHandle(m.wake);
   m.wake = nullptr;
 }
@@ -558,11 +564,12 @@ void Engine::SetConfig(const EngineConfig& cfg) {
   if (m.wake) SetEvent(m.wake);
 }
 
-void Engine::SetDecor(const DecorState& decor) {
+void Engine::SetDecor(const DecorState& decor,std::span<const SculptResolution> sculpted) {
   Impl& m = *impl_;
   {
     std::lock_guard<std::mutex> lock(m.mu);
     m.decor = decor;
+    m.sculptResolutions.insert(m.sculptResolutions.end(),sculpted.begin(),sculpted.end());
     ++m.decorVer;
   }
   if (m.wake) SetEvent(m.wake);
@@ -1032,6 +1039,7 @@ void Engine::Impl::ConfigureWorld() {
 
 void Engine::Impl::PullShared() {
   std::deque<EngineCommand> local;
+  std::vector<SculptResolution> resolved;
   bool cfgChanged = false, decorChanged = false;
   {
     std::lock_guard<std::mutex> lock(mu);
@@ -1042,6 +1050,7 @@ void Engine::Impl::PullShared() {
     }
     if (decorVer != seenDecor) {
       d = decor;
+      resolved.swap(sculptResolutions);
       seenDecor = decorVer;
       decorChanged = true;
     }
@@ -1072,6 +1081,15 @@ void Engine::Impl::PullShared() {
       rt.anchorTaskbar = s.anchor.taskbar;
       rt.lastSnapSeq = 0;  // re-resolve the anchor
     }
+    for(const auto& resolution:resolved) {
+      auto pose=pendingSculpts.take(resolution.token);
+      const auto it=smRt.find(resolution.id);
+      if(!pose || it==smRt.end())continue;
+      auto& rt=it->second;
+      rt.buildStart=now;
+      rt.sculptSurface=pose->surface;
+      rt.sculptLocalBase=pose->localBase;
+    }
     decorLoaded = true;
   }
   for (EngineCommand cmd : local) {
@@ -1085,6 +1103,7 @@ void Engine::Impl::PullShared() {
         // Rolled snowballs (and any pending "three balls -> snowman" spawn).
         balls.clear();
         tower.clear();
+        pendingSculpts.clear();
         ballDebris.clear();
         propDebris.clear();
         {
@@ -1349,6 +1368,7 @@ void Engine::Impl::BuildInputs(const FrameTiming& ft) {
 }
 
 void Engine::Impl::UpdateDecor(double now) {
+  pendingSculpts.expire(now);
   snowmenDraw.clear();
   layoutLocal.clear();
   // A shattered snowman stays dead only until the app confirms it left the
@@ -1614,6 +1634,14 @@ void Engine::Impl::UpdateDecor(double now) {
     dr.height = h;
     dr.build = rt.buildStart > 0 ? clampf(static_cast<float>((now - rt.buildStart) / 2.0), 0.f, 1.f) : 1.f;
     dr.dress = rt.buildStart > 0 ? static_cast<float>(now - rt.buildStart) : 99.f;
+    if(rt.sculptSurface) {
+      if(dr.dress>=.45f || dr.surfaceId!=rt.sculptSurface)rt.sculptSurface=0;
+      else if(const auto* support=world.surface(rt.sculptSurface)) {
+        const Vec2 source=rt.sculptLocalBase+Vec2(float(support->rect.left),float(support->rect.top));
+        dr.base=SculptFinishBase(source,dr.base,dr.dress);
+        dr.local=dr.base-Vec2(float(edge.left),float(edge.top));
+      }
+    }
     // After a throw the snowman keeps its landed spot until the app saves the
     // new relX; otherwise it would flash back to the old place for a frame.
     if (rt.settleHold) {
@@ -2587,7 +2615,12 @@ bool Engine::Impl::DrawBall(const Ball& b, const RectI& viewport, const gfx::Dec
   const float extent = b.radius * 1.5f;
   if (b.radius <= 0.5f || !CanvasObjectBounds(p.x, p.y, extent, extent, extent).intersects(viewport)) return false;
   const auto center = D2D1::Point2F(p.x, p.y);
-  decorR.DrawSnowball(f, center, b.radius, b.spin);
+  const auto kind=SculptSnowArtForStack(tower.parent(b.id)!=0,tower.children(b.id)>0);
+  // Do not spin the lighting with the ball. Actual rolling/throw physics and
+  // velocity tracking remain unchanged. The existing vehicle tumble alone
+  // rotates the whole art with its existing KnockPose.
+  const float angle=b.hitT0>=0?KnockAt(f.time-b.hitT0,b.hitDir,b.id).rot:0.f;
+  decorR.DrawSnowball(f,center,b.radius,kind,angle);
   return true;
 }
 
@@ -2622,9 +2655,14 @@ void Engine::Impl::CollectCanvasObjects(const WindowInput& window, double now, C
       }
       const float extent = std::ceil(b.radius * 1.5f);
       paint.bounds = UnionCanvasBounds(paint.bounds, CanvasObjectBounds(p.x, p.y, extent, extent, extent));
-      paint.objects.push_back({CanvasObject::Kind::Ball, i, b.id, p, b.radius, b.spin, 0.f, -1.0});
+      const auto kind=SculptSnowArtForStack(tower.parent(b.id)!=0,tower.children(b.id)>0);
+      // Include the role/tier in the paint key, so a stationary ball changing
+      // from loose to stacked invalidates the cached canvas.
+      paint.objects.push_back({CanvasObject::Kind::Ball, i, b.id, p, b.radius,
+                               float(kind),float(tower.tier(b.id)),b.hitT0<0?-1.0:now-b.hitT0});
     }
   }
+  std::stable_sort(paint.objects.begin(),paint.objects.end(),[](const auto& a,const auto& b){return a.b<b.b;});
   // A glint belongs to its drift and never creates an empty canvas by itself.
   if (paint.bounds.empty()) return;
   for (size_t i = 0; i < world.sparkles().size(); ++i) {
@@ -2994,11 +3032,32 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     // Paint them here too: a native pile canvas sits above its own HWND and
     // would put the snowman over apps below that host in the z-order.
     for (const auto& dr : snowmenDraw) if(!FrostSource(dr.sm->id)) content = DrawSnowman(dr, ov.rect, f) || content;
+    // The async UI handoff must never produce an empty frame between the
+    // stack and its newly persisted snowman. Pending models are paint-only.
+    for(const auto& pending:pendingSculpts.poses()) {
+      const auto* support=world.surface(pending.surface);
+      if(!support||!support->active)continue;
+      const Vec2 base=pending.localBase+Vec2(float(support->rect.left),float(support->rect.top));
+      const float h=SnowmanHeightPx(pending.figure.scale,support->scale);
+      SnowmanDraw dr;dr.sm=&pending.figure;dr.base=base;dr.height=h;
+      if(!SnowmanFootprint(dr,base,false).intersects(ov.rect))continue;
+      decorR.DrawSnowman(f,pending.figure,D2D1::Point2F(base.x,base.y),h,0,0,false,0);
+      content=true;
+    }
+    // Stack from bottom to top on every paint route. Vector order reflects
+    // creation order, not necessarily which sphere supports its neighbour.
+    struct BallPaintRef { const Ball* ball; uint64_t host; int tier; };
+    std::vector<BallPaintRef> ordered;
+    ordered.reserve(balls.size());
+    for(const auto& b:balls)ordered.push_back({&b,BallCanvasHost(b),tower.tier(b.id)});
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& a,const auto& b){return a.tier<b.tier;});
+    auto drawBalls=[&](uint64_t host) {
+      for(const auto& ball:ordered)if(ball.host==host)content=DrawBall(*ball.ball,ov.rect,f)||content;
+    };
     for (const auto& w : inputs) {
       if (!w.isTaskbar) continue;
       const auto drawTaskbarDecor = [&]() {
-        for (const auto& ball : balls)
-          if (BallCanvasHost(ball) == w.id) content = DrawBall(ball, ov.rect, f) || content;
+        drawBalls(w.id);
       };
       if (menuRects.empty()) drawTaskbarDecor();
       else for (const auto& band : SubtractCanvasOcclusion(ov.rect, menuRects)) {
@@ -3048,8 +3107,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
       decorR.DrawSanta(f, s);
       content = true;
     }
-    for (const auto& b : balls)
-      if (!BallCanvasHost(b)) content = DrawBall(b, ov.rect, f) || content;
+    drawBalls(0);
     auto drawDebris = [&](std::span<const BallDebris> particles, RectI clip) {
 #ifdef SNOW_HAS_SPRITE_BATCH
       sprRects.clear();
@@ -3603,7 +3661,6 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
 }
 
 void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
-  (void)now;
   const Surface* s = world.surface(base.surface);
   if (!s) return;
   float midR = 0.f, topR = 0.f;
@@ -3624,6 +3681,10 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   const int layers = topId != 0 ? 3 : 2;
   const float H = std::max(8.f, 5.f * base.radius);  // classic bottom = 0.2 * height
   SnowballSnowmanSpawn sp;
+  sp.token=nextSculptToken++;
+  const auto contact=BallPos(base)+Vec2{0,base.radius}; // true final contact incl. dent/corner
+  const int mon=World::MonitorIndexAt(monitors,contact.x,contact.y-1.f);
+  if(mon>=0)sp.monitor=monitors[static_cast<size_t>(mon)].id;
   sp.surface = base.surface;
   sp.relX = s->pile.width() > 1.f ? std::clamp(base.localX / s->pile.width(), 0.f, 1.f) : 0.5f;
   sp.scale = H / (92.f * std::max(0.1f, s->scale));
@@ -3636,6 +3697,9 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   sp.fBottom = base.radius / H;
   sp.fMiddle = layers == 3 ? midR / H : 0.f;
   sp.fTop = (layers == 3 ? topR : midR) / H;
+  const Vec2 local=contact-Vec2(float(s->rect.left),float(s->rect.top));
+  pendingSculpts.add({sp.token,sp.surface,local,
+                       MakeSnowmanFromBalls(0,sp.scale,sp.relX,sp.fBottom,sp.fMiddle,sp.fTop,sp.layers,0,0),now});
   {
     std::lock_guard<std::mutex> lock(mu);
     spawns.push_back(sp);

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../core/snowman_drop.h"
+#include "../core/sculpt_art.h"
 #include "../core/settings.h"
 #include "../core/strings.h"
 
@@ -82,6 +83,8 @@ inline RectI DecorItemBounds(const DecorLayoutItem& it) {
 // A tower of snowballs rolled into a snowman: the app turns it into a real
 // SnowmanDecor standing on that surface edge.
 struct SnowballSnowmanSpawn {
+  uint32_t token = 0;     // render-only handoff identity, not saved
+  std::string monitor;
   uint64_t surface = 0;   // HWND (0 = taskbar/ground)
   float relX = 0.5f;      // 0..1 along the edge
   float scale = 1.f;      // DPI scale of the surface
@@ -102,7 +105,7 @@ class Engine {
   bool Start(const LaunchOptions& opts, WindowTracker* tracker, HWND notify);
   void Stop();
   void SetConfig(const EngineConfig& cfg);
-  void SetDecor(const DecorState& decor);
+  void SetDecor(const DecorState& decor,std::span<const SculptResolution> sculpted={});
   void Command(EngineCommand c);
   void TriggerSnowplow();
   void GetDesktopMask(std::vector<MaskPart>& out);

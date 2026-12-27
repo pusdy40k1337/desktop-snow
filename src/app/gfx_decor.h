@@ -66,9 +66,10 @@ class DecorRenderer {
 
   // Free-standing decoration placed anywhere on the desktop.
   void DrawFreeDecor(const DecorFrame& f, const FreeDecor& d, D2D1_POINT_2F centre, float size, bool highlight);
-  // The snowball being rolled: a shaded ball with snow crust details spinning
-  // with the ball (radius in px, spin in radians).
-  void DrawSnowball(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float spin);
+  // A loose/stacked ball uses the corresponding supplied Frost art. Radius
+  // is in physical pixels, the lighting remains in place even while rolling.
+  void DrawSnowball(const DecorFrame& f, D2D1_POINT_2F centre, float radius,
+                    SculptSnowArt kind=SculptSnowArt::Loose,float angle=0);
   // Shatter debris: irregular chunks, cold grains and a powder-mist puff.
   void DrawSnowChunk(const DecorFrame& f, D2D1_POINT_2F centre, float radius, float rot, uint32_t rgb,
                      float alpha = 1.f);

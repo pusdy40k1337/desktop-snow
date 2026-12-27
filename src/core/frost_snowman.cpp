@@ -86,7 +86,7 @@ FrostSnowmanPose FrostSnowmanPoseAt(const SnowmanDecor& sm,Vec2 base,float heigh
   const auto g=FrostSnowmanGrowthAt(sm,build,dress,recovery);
   const float t=static_cast<float>(FrostFrame(time,reduced))/50.f;
   const float turn=std::sin(kPi*t/4), refTurn=std::sin(kPi*float(kSnowmanRestPhase)/4);
-  const float headAngle=.055f*(turn-refTurn);
+  const float headAngle=.055f*(turn-refTurn)*(sm.sculpted()?g.face:1.f);
   const float armAngle=-.13f*(std::sin(kPi*t/2)-std::sin(kPi*float(kSnowmanRestPhase)/2));
   const float scarfAngle=.06f*(turn-refTurn);
   const auto body=FrostSnowmanBodyAt(sm,g);

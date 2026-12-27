@@ -1781,8 +1781,11 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
       // Balls stacked three high turn into a real snowman on that edge.
       std::vector<SnowballSnowmanSpawn> ballSpawns;
       engine_.TakeSnowballSpawns(ballSpawns);
+      std::vector<SculptResolution> sculpted;
       for (const auto& sp : ballSpawns) {
-        if (static_cast<int>(state_.decor.snowmen.size()) >= kMaxSnowmen) break;
+        if (static_cast<int>(state_.decor.snowmen.size()) >= kMaxSnowmen) {
+          sculpted.push_back({sp.token,0});continue; // explicitly retire rejected visual
+        }
         const int color = state_.settings.decorColor >= 0 ? state_.settings.decorColor % kDecorColorCount : 0;
         SnowmanDecor s = MakeSnowmanFromBalls(state_.decor.nextId++, sp.scale, clampf(sp.relX, 0.f, 1.f),
                                               sp.fBottom, sp.fMiddle, sp.fTop, sp.layers, color, color);
@@ -1791,14 +1794,16 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         s.sweptSnow = sp.sweptSnow;
         s.anchor.taskbar = sp.taskbar;
         s.anchor.hwnd = sp.surface;
+        s.monitor=sp.monitor;
+        sculpted.push_back({sp.token,s.id});
         state_.decor.snowmen.push_back(s);
         changed = true;
       }
       for (const auto& up:ups) changed=ApplySnowmanUpdate(state_.decor,up) || changed;
-      if (changed) {
-        PushDecor();
-        ScheduleSave();
-      }
+      // Publish the accepted IDs with this exact roster, so the render thread
+      // can retire each pending tower in the same frame its snowman appears.
+      if(changed || !sculpted.empty())engine_.SetDecor(state_.decor,sculpted);
+      if(changed)ScheduleSave();
       return 0;
     }
     case WM_HOTKEY:
