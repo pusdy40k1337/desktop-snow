@@ -466,26 +466,25 @@ void DecorRenderer::DrawSnowmanMound(const SnowmanRegrowth& growth, float px) {
   lobe(-0.07f * w, 0.68f * w, h);
 }
 
-bool DecorRenderer::DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle,int palette,float alpha) {
-  return snowmanArt_.draw(part,pivot,scale,angle,palette,alpha);
+bool DecorRenderer::DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle,int palette,float alpha,bool sculpted) {
+  return snowmanArt_.draw(part,pivot,scale,angle,palette,alpha,sculpted);
 }
 
 void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D1_POINT_2F base,float height,
                                 float build,float wobble,bool highlight,float dressSeconds,const SnowmanRegrowth* regrowth) {
-  if(!dc_||height<4.f||build<=.001f)return;
+  if(!dc_||height<4.f||(!sm.sculpted()&&build<=.001f))return;
   ensureGeometry();
   TransformScope world(dc_);
   world.set(Xf(1,1,f.reducedMotion?0.f:wobble,base.x,base.y));
   const float k=SnowmanFrostScale(height);
   const auto g=FrostSnowmanGrowthAt(sm,build,dressSeconds,regrowth);
-  const bool mature=g.bottom>=.999f&&g.head>=.999f&&g.face>=.999f&&g.nose>=.999f&&g.arms>=.999f&&g.scarf>=.999f&&g.hat>=.999f;
   const Painter p(dc_,brush_,roundCap_.Get());
   if(highlight){
-    // Highlight only the two painted Frost tiers, never phantom legacy balls.
-    p.ringE(0.f,k*(-4.f-36*g.bottom),k*42*g.bottom,k*39*g.bottom,Hex(0x8CD9FF,.85f),1.5f);
-    p.ringE(2*k,k*(-97.f+29*(1-g.head)),31*k*g.head,29*k*g.head,Hex(0x8CD9FF,.85f),1.5f);
+    const auto body=FrostSnowmanBodyAt(sm,g);
+    for(const auto& tier:{body.bottom,body.middle,body.head})
+      if(tier.scale>.001f)p.ringE(k*tier.center.x,k*tier.center.y,k*tier.rx,k*tier.ry,Hex(0x8CD9FF,.85f),1.5f);
   }
-  if(!regrowth&&mature&&sm.hat==1&&sm.hatColor==0&&sm.scarf==0) {
+  if(UsePackedFrostSnowman(sm,g,regrowth!=nullptr)) {
     if(frost.draw(FrostArt::Snowman,f.time,f.reducedMotion,0,-4*k,k))return;
   }
   if(regrowth) {
@@ -495,8 +494,12 @@ void DecorRenderer::DrawSnowman(const DecorFrame& f, const SnowmanDecor& sm, D2D
   const auto pose=FrostSnowmanPoseAt(sm,{0.f,0.f},height,build,dressSeconds,0.f,f.time,f.reducedMotion,regrowth);
   for(size_t i=0;i<pose.count;++i) {
     const auto& part=pose.parts[i];
-    const bool ok=DrawFrostSnowmanPart(part.part,part.pos,part.scale,part.angle,part.palette,part.alpha);
-    if(part.part==FrostSnowmanPart::BottomBall&&!ok) {
+    const bool ok=DrawFrostSnowmanPart(part.part,part.pos,part.scale,part.angle,part.palette,part.alpha,sm.sculpted());
+    if(!ok && sm.sculpted() && (part.part==FrostSnowmanPart::BottomBall ||
+       part.part==FrostSnowmanPart::MiddleBall || part.part==FrostSnowmanPart::HeadBall)) {
+      DrawSnowball(f,D2D1::Point2F(part.pos.x,part.pos.y),
+                   part.scale*(part.part==FrostSnowmanPart::HeadBall?32.f:43.f),part.angle);
+    } else if(!sm.sculpted()&&part.part==FrostSnowmanPart::BottomBall&&!ok) {
       frost.draw(FrostArt::Snowman,f.time,f.reducedMotion,0,-4*k,k*clampf(build,0,1));
       return;
     }

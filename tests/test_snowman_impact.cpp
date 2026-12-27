@@ -327,3 +327,34 @@ TEST(vehicle_terminal_settle_pause_and_no_early_handoff) {
   CHECK(!s.advance(.01f,true));CHECK(s.sample().completePose);
   CHECK(s.advance(.05f,true));CHECK(s.merged);
 }
+
+TEST(sculpted_tiers_keep_their_shapes_at_vehicle_detachment_and_return) {
+  using P=FrostSnowmanPart;
+  for(auto vehicle:{SnowmanVehicle::Train,SnowmanVehicle::Plow})
+  for(int layers:{2,3}) for(float dress:{.21f,99.f}) {
+    auto impact=run(vehicle);impact.sm=MakeSnowmanFromBalls(15,1,.4f,.20f,.10f,.04f,layers,0,0);
+    impact.dress=dress;impact.detachPoseTime=3.82;impact.initialLean=.1f;
+    impact.age=impact.leanTime()-.000001f;
+    const auto lean=impact.sample();
+    const auto last=FrostSnowmanPoseAt(impact.sm,lean.standingBase,impact.height,1,dress,
+                                       lean.lean,impact.detachPoseTime,false);
+    impact.age=impact.leanTime();
+    const auto split=impact.sample();
+    for(size_t i=0;i<last.count;++i) {
+      const auto& p=last.parts[i];
+      const auto* q=find(split,p.part);CHECK(q!=nullptr);
+      if(!q)continue;
+      CHECK_NEAR(q->scale,p.scale,1e-4f);CHECK_NEAR(q->pos.x,p.pos.x,.005f);
+      CHECK_NEAR(q->pos.y,p.pos.y,.005f);CHECK_NEAR(q->angle,p.angle,.001f);
+      CHECK_NEAR(q->alpha,p.alpha,.002f);
+    }
+    CHECK((find(split,P::MiddleBall)!=nullptr)==(layers==3));
+    impact.age=impact.destructionTime()+impact.restBeat();
+    impact.rebuildProgress=1;const auto assembled=impact.sample();
+    const auto original=impact.restPose();CHECK(assembled.completePose);
+    for(size_t i=0;i<original.count;++i) {
+      const auto& p=original.parts[i];const auto* q=find(assembled,p.part);CHECK(q!=nullptr);
+      if(q){CHECK(q->scale==p.scale);CHECK(q->pos.x==p.pos.x);CHECK(q->pos.y==p.pos.y);}
+    }
+  }
+}

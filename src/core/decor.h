@@ -83,6 +83,7 @@ struct SnowmanDecor {
   float rMiddle = 0.f;
   float rTop = 0.f;
   int layers = 3;
+  bool sculpted() const { return rBottom > .01f; }
 };
 
 // Unit-space placement of the balls (1 = full height, y = 0 at the base).
@@ -126,7 +127,6 @@ struct SnowmanRegrowth {
 SnowmanRegrowth SnowmanRegrowthAt(const SnowmanDecor& sm, float progress, float heightPx, float dpiScale,
                                  bool reducedMotion);
 std::array<float, 4> SnowmanClassicBuildScales(float build);
-std::array<float, 3> SnowmanRolledBallScales(float settle);
 
 // Turns a tower of rolled balls into a complete snowman: the real radii and
 // tier count are kept, and it is dressed immediately (hat, scarf, face,
@@ -302,6 +302,7 @@ struct DecorSelection {
   int attachment = kWholeDecor;  // index of a tree ornament, or one of the named sentinels
 };
 float ClampDecorScale(float scale);
+float ClampSnowmanScale(float scale,bool sculpted);
 float PlacedDecorScale(const DecorState& state, DecorSelection selection);
 bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps);
 bool ErasePlacedDecor(DecorState& state, DecorSelection selection);
@@ -335,13 +336,14 @@ inline constexpr SnowmanBox kSnowmanTopHatRect{-0.063f, -0.995f, 0.063f, -0.866f
 struct SnowmanHitShape {
   Vec2 base;
   float height = 0.f, angle = 0.f;
-  float bottomScale=0.f,headScale=0.f,bottomY=-40.f,headY=-97.f;
+  struct Ellipse { Vec2 center; float rx=0,ry=0; };
+  std::array<Ellipse,3> tiers{};
   SnowmanBox hatRect{};  // canonical Frost DIP coordinates
   bool contains(Vec2 screen) const;
 };
 SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float height,
                                     float angle, float build, float dressSeconds);
-SnowmanBox SnowmanBounds(Vec2 base, float height);
+SnowmanBox SnowmanBounds(Vec2 base, float height,const SnowmanDecor& sm={});
 float SnowmanHeightPx(float scale, float dpiScale);  // default ~92 DIP
 float TreeHeightPx(float scale, float dpiScale);     // default ~230 DIP
 

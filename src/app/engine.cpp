@@ -1455,7 +1455,7 @@ void Engine::Impl::UpdateDecor(double now) {
       dr.dress = rt.buildStart > 0 ? static_cast<float>(now - rt.buildStart) : 99.f;
       dr.carried = true;
       snowmenDraw.push_back(dr);
-      SnowmanBox b = SnowmanBounds(dr.base, h);
+      SnowmanBox b = SnowmanBounds(dr.base, h, sm);
       DecorLayoutItem it;
       it.id = sm.id;
       it.cls = 1;
@@ -1486,7 +1486,7 @@ void Engine::Impl::UpdateDecor(double now) {
       dr.build = 1.f;
       dr.surfaceId = 0;
       snowmenDraw.push_back(dr);
-      SnowmanBox b = SnowmanBounds(dr.base, h);
+      SnowmanBox b = SnowmanBounds(dr.base, h, sm);
       DecorLayoutItem it;
       it.id = sm.id;
       it.cls = 1;
@@ -1595,7 +1595,7 @@ void Engine::Impl::UpdateDecor(double now) {
     float h = SnowmanHeightPx(sm.scale, scale);
     // A snowman wider than a shrunken window shrinks to fit instead of being
     // squashed into the corner by the clamp below.
-    if (edge.width() < 0.6f * h) h = std::max(24.f, static_cast<float>(edge.width()) / 0.6f);
+    if (!sm.sculpted() && edge.width() < 0.6f * h) h = std::max(24.f, static_cast<float>(edge.width()) / 0.6f);
     float rel = sm.relX;
     float lift = 0;
     if (now - rt.hopStart < 0.6) {
@@ -1604,6 +1604,10 @@ void Engine::Impl::UpdateDecor(double now) {
       lift = std::sin(u * kPi) * 0.45f * h;
     }
     float half = 0.3f * h;
+    if(sm.sculpted()) {
+      const auto p=SnowmanProportions(sm);
+      half=std::min(.5f*edge.width(),h*std::max({p.rb,p.rm,p.rh}));
+    }
     const float x = clampf(rel * edge.width(), half, std::max(half, edge.width() - half));
     // The base sits on the window/taskbar edge with a fixed 2.5 px bite into the
     // snow, independent of how deep the drift has grown: a growing pile must not
@@ -1634,7 +1638,7 @@ void Engine::Impl::UpdateDecor(double now) {
     }
     snowmenDraw.push_back(dr);
     if (dr.recovering) continue;  // no decorate-mode selection or overlay hit
-    SnowmanBox b = SnowmanBounds(dr.base, h);
+    SnowmanBox b = SnowmanBounds(dr.base, h, sm);
     DecorLayoutItem it;
     it.id = sm.id;
     it.cls = 1;
@@ -2309,13 +2313,13 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     for(const auto* sf:world.drawOrder()) {
       if(!sf->isTaskbar || !sf->active || !onMonitor(*sf,monitor) ||
          target.base.x<sf->rect.left || target.base.x>=sf->rect.right)continue;
-      hit=PlowSnowmanImpact(sf->snowplow,target.base,target.height,sf->id);
+      hit=PlowSnowmanImpact(sf->snowplow,target.base,target.height,sf->id,target.sm);
       if(hit)break;
       if(!supportId && monitor==train.monitor &&
          std::abs(static_cast<float>(sf->rect.top)-train.supportY.value_or(train.groundY))<2.f)supportId=sf->id;
     }
     if(!hit && c.settings.extras.train && c.settings.extras.trainKnocksSnowmen && train.monitor==monitor)
-      hit=TrainSnowmanImpact(train,&previousImpactTrain,target.base,target.height,supportId);
+      hit=TrainSnowmanImpact(train,&previousImpactTrain,target.base,target.height,supportId,target.sm);
     if(!hit)continue;
     SnowmanImpact run;
     run.sm=target.sm;run.hit=*hit;run.base=target.base;run.height=target.height;
@@ -2324,11 +2328,12 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
     run.frostPreset=target.frost;run.presetTint=target.presetTint;
     const auto epoch=snowmanIdleEpoch.find(id);
     run.sourceIdleEpoch=epoch!=snowmanIdleEpoch.end()?epoch->second:(target.frost?frostEpoch:0.);
+    run.detachPoseTime=std::max(0.,now-run.sourceIdleEpoch)+run.leanTime();
     vehicleImpacts.push_back(std::move(run));
     if(opts.diagnostics)
       Log("snowman impact: id=%u vehicle=%s kind=%s dir=%d speed=%.1f",id,
           hit->kind==SnowmanVehicle::Train?"train":"plow",
-          target.frost?"frost":target.carried?"carried":target.sm.rBottom>0.01f?"rolled":target.sm.free?"free":"anchored",
+          target.frost?"frost":target.carried?"carried":target.sm.sculpted()?"rolled":target.sm.free?"free":"anchored",
           hit->direction,hit->speed);
     if(!target.frost || target.carried) {
       // Finish the original build after reconstruction; do not reset its
@@ -2361,6 +2366,12 @@ bool Engine::Impl::DrawVehicleSnowmanImpacts(const Overlay& ov,const gfx::DecorF
 
 RectI Engine::Impl::SnowmanFootprint(const SnowmanDraw& dr, Vec2 base, bool flying) const {
   const float throwMargin = flying ? 240.f : 0.f;
+  if(dr.sm && dr.sm->sculpted()) {
+    const auto box=SnowmanBounds(base,dr.height,*dr.sm);
+    const float above=base.y-box.top, half=box.right-base.x, slant=std::abs(std::sin(dr.wobble));
+    return CanvasObjectBounds(base.x,base.y,half+above*slant+8.f+throwMargin,
+                              above+half*slant+8.f+throwMargin,half*slant+8.f);
+  }
   const float halfWidth = dr.height * (0.65f + std::abs(std::sin(dr.wobble))) + 8.f;
   return CanvasObjectBounds(base.x, base.y, halfWidth + throwMargin,
                             dr.height * 1.25f + 8.f + throwMargin, dr.height * 0.5f + 8.f);
@@ -3402,7 +3413,7 @@ Vec2 Engine::Impl::RestingBallOffset(const Ball& b, const Surface& surface) cons
   if (const uint32_t parentId = tower.parent(b.id)) {
     if (const Ball* parent = FindBall(parentId)) {
       const Vec2 p = RestingBallOffset(*parent, surface);
-      return Vec2(p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f);
+      return Vec2(p.x, p.y - StackedSnowballDistance(parent->radius,b.radius));
     }
   }
   const float y = -b.radius + b.sinkOffset;
@@ -3414,7 +3425,7 @@ Vec2 Engine::Impl::BallPos(const Ball& b) const {
   if (const uint32_t parentId = tower.parent(b.id)) {
     if (const Ball* parent = FindBall(parentId)) {
       const Vec2 p = BallPos(*parent);
-      return {p.x, p.y - parent->radius * 0.92f - b.radius * 0.92f};
+      return {p.x, p.y - StackedSnowballDistance(parent->radius,b.radius)};
     }
   }
   if (b.falling || (b.held && b.lifted)) return {b.flightX, b.y};

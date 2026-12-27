@@ -262,6 +262,11 @@ inline bool BallCanStack(float dropX, float dropY, float dropR, float hostX, flo
   return BallCanStackOnRoll(dropX, dropR, hostX, hostR) && dropY <= hostY - hostR * 0.40f;
 }
 
+// The contact spacing used by both the loose tower and its dressed sculpture.
+inline constexpr float StackedSnowballDistance(float lowerRadius,float upperRadius) {
+  return .92f*(lowerRadius+upperRadius);
+}
+
 // ---- towers of stacked balls ------------------------------------------------
 // A tower is a base ball plus at most two balls resting on it; stacking the
 // third ball turns the tower into a snowman. The engine keeps the physics;

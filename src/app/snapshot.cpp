@@ -322,7 +322,7 @@ int RenderDecorSnapshots(const std::wstring& dir, const char* buildId, float fro
     SnowmanDecor tool;auto rolled=MakeSnowmanFromBalls(17,1,.5f,.25f,.15f,.112f,3,0,0);
     AppState before,after;before.decor.snowmen.push_back(rolled);FromJson(ToJson(before),after);
     auto rolled2=MakeSnowmanFromBalls(18,1,.5f,.25f,0,.112f,2,0,0);
-    title(18,L"Frost V9 | one native appearance for every snowman creation and reload");
+    title(18,L"Frost V9 | one art style, hand-rolled sizes and tiers preserved");
     cell(0,0,tool,1,99,L"Tool / finished");cell(1,0,rolled,1,99,L"Three rolled balls / finished");
     cell(2,0,rolled2,1,99,L"Two rolled balls / finished");
     cell(3,0,after.decor.snowmen.front(),1,99,L"Saved and restored");

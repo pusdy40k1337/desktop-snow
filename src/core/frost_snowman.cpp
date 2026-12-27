@@ -1,5 +1,6 @@
 #include "frost_snowman.h"
 #include "frost.h"
+#include "snowball.h"
 #include <algorithm>
 #include <cmath>
 namespace snow {
@@ -26,15 +27,17 @@ FrostSnowmanPart FrostSnowmanHat(int variant) {
 FrostSnowmanGrowth FrostSnowmanGrowthAt(const SnowmanDecor& sm,float build,float dressSeconds,const SnowmanRegrowth* recovery) {
   FrostSnowmanGrowth g;
   if(recovery) {
-    // Three stored physical balls replenish the same two painted V9 tiers.
+    g.middle=clampf(recovery->ballScales[1],0,1.12f);
     g.bottom=clampf(recovery->ballScales[0],0,1.12f);
     g.head=clampf(recovery->ballScales[2],0,1.12f);
     g.face=g.nose=g.buttons=g.arms=clampf(recovery->accessories,0,1);
     // Clothes already lie on the mound and slide onto the reformed snowman.
     g.hat=g.scarf=1;
-  } else if(sm.rBottom>0.01f) {
-    const auto d=SnowmanDressAt(dressSeconds); const auto scale=SnowmanRolledBallScales(d.settle);
-    g.bottom=scale[0];g.head=scale[2];g.face=d.face;g.nose=d.nose;g.buttons=d.face;
+  } else if(sm.sculpted()) {
+    // No shrink/pop of the paid-for snow on conversion. Only dress the
+    // existing tower; its body is present even on the first build tick.
+    const auto d=SnowmanDressAt(dressSeconds);
+    g.face=d.face;g.nose=d.nose;g.buttons=d.face;
     g.arms=d.arms;g.scarf=d.scarf;g.hat=d.hat;
   } else {
     auto stage=[build](float a,float b){float v=clampf((build-a)/(b-a),0,1);return v*v*(3-2*v);};
@@ -45,11 +48,40 @@ FrostSnowmanGrowth FrostSnowmanGrowthAt(const SnowmanDecor& sm,float build,float
   return g;
 }
 
+// These are the half extents of the actual 2x cropped atlas: 172x160
+// for the body and 128x120 for the head. Only rolled tiers are rounded;
+// a tool/preset snowman always keeps the original painted ovals.
+float FrostSnowmanStretchY(FrostSnowmanPart part,bool sculpted) {
+  if(!sculpted)return 1.f;
+  if(part==FrostSnowmanPart::BottomBall||part==FrostSnowmanPart::MiddleBall)return 43.f/40.f;
+  return part==FrostSnowmanPart::HeadBall?32.f/30.f:1.f;
+}
+bool UsePackedFrostSnowman(const SnowmanDecor& sm,const FrostSnowmanGrowth& g,bool recovering) {
+  return !sm.sculpted() && !recovering && sm.hat==1 && sm.hatColor==0 && sm.scarf==0 &&
+    g.bottom>=.999f && g.head>=.999f && g.face>=.999f && g.nose>=.999f && g.arms>=.999f && g.scarf>=.999f && g.hat>=.999f;
+}
+FrostSnowmanBody FrostSnowmanBodyAt(const SnowmanDecor& sm,const FrostSnowmanGrowth& g) {
+  FrostSnowmanBody b;
+  if(!sm.sculpted()) {
+    b.bottom={{0,-40+39*(1-g.bottom)},g.bottom,42*g.bottom,39*g.bottom};
+    b.head={{2,-97+78*(1-g.bottom)+29*(1-g.head)},g.head,31*g.head,29*g.head};
+    return b;
+  }
+  const auto p=SnowmanProportions(sm);
+  const float rb=165*p.rb*g.bottom,rm=165*p.rm*g.middle,rh=165*p.rh*g.head;
+  auto round=[](float y,float r,float atlasRadius) {return FrostSnowmanTier{{0,y},r/atlasRadius,r,r};};
+  b.bottom=round(-rb,rb,43);
+  const bool three=p.layers==3;
+  if(three)b.middle=round(-rb-StackedSnowballDistance(rb,rm),rm,43);
+  const auto& torso=three?b.middle:b.bottom;
+  b.head=round(torso.center.y-StackedSnowballDistance(torso.ry,rh),rh,32);
+  return b;
+}
 FrostSnowmanPose FrostSnowmanPoseAt(const SnowmanDecor& sm,Vec2 base,float height,float build,
                                    float dress,float lean,double time,bool reduced,const SnowmanRegrowth* recovery) {
   FrostSnowmanPose pose;
   using Part=FrostSnowmanPart;
-  if(height<=0.f || build<=.001f)return pose;
+  if(height<=0.f || (!sm.sculpted() && build<=.001f))return pose;
   const float k=SnowmanFrostScale(height);
   const auto g=FrostSnowmanGrowthAt(sm,build,dress,recovery);
   const float t=static_cast<float>(FrostFrame(time,reduced))/50.f;
@@ -57,53 +89,60 @@ FrostSnowmanPose FrostSnowmanPoseAt(const SnowmanDecor& sm,Vec2 base,float heigh
   const float headAngle=.055f*(turn-refTurn);
   const float armAngle=-.13f*(std::sin(kPi*t/2)-std::sin(kPi*float(kSnowmanRestPhase)/2));
   const float scarfAngle=.06f*(turn-refTurn);
-  const float bodyDrop=39*(1-g.bottom),headDrop=78*(1-g.bottom)+29*(1-g.head);
+  const auto body=FrostSnowmanBodyAt(sm,g);
+  const auto& torso=sm.sculpted()&&sm.layers==3?body.middle:body.bottom;
+  const auto& head=body.head;
   const float leanAngle=reduced?0.f:lean;
   auto rot=[](Vec2 p,float a){return Vec2{p.x*std::cos(a)-p.y*std::sin(a),p.x*std::sin(a)+p.y*std::cos(a)};};
   auto draw=[&](Part art,Vec2 slot,float scale=1,float angle=0,int tint=-1,float alpha=1) {
     if(scale<=.0001f||alpha<=.001f)return;
-    pose.parts[pose.count++]={art,base+rot({slot.x*k,(slot.y-4.f)*k},leanAngle),scale*k,angle+leanAngle,alpha,tint};
+    pose.parts[pose.count++]={art,base+rot(slot*k,leanAngle),scale*k,angle+leanAngle,alpha,tint};
   };
-  auto canonical=[](Part art){return FrostSnowmanPartPivot(art);};
-  auto bodyPivot=[&](Part part){
-    const Vec2 b=canonical(Part::BottomBall);
-    return b+(canonical(part)-b)*g.bottom+Vec2{0,bodyDrop};
+  auto anchor=[&](Part art,Part ref,const FrostSnowmanTier& tier,float angle=0.f) {
+    return tier.center+rot((FrostSnowmanPartPivot(art)-FrostSnowmanPartPivot(ref))*tier.scale,angle);
   };
-  auto headPivot=[&](Part part){
-    const Vec2 h=canonical(Part::HeadBall);
-    return h+rot((canonical(part)-h)*g.head,headAngle)+Vec2{0,headDrop};
-  };
-  draw(Part::ArmRight,bodyPivot(Part::ArmRight),g.bottom*g.arms,armAngle);
-  draw(Part::ArmLeft,bodyPivot(Part::ArmLeft),g.bottom*g.arms);
-  draw(Part::BottomBall,bodyPivot(Part::BottomBall),g.bottom);
-  // Original button bitmap split into its three exact non-overlapping crops.
-  for(Part b:{Part::ButtonTop,Part::ButtonMiddle,Part::ButtonBottom})
-    draw(b,bodyPivot(b),g.bottom,0,-1,g.buttons);
-  draw(Part::HeadBall,headPivot(Part::HeadBall),g.head,headAngle);
+  auto bodyPivot=[&](Part art,const FrostSnowmanTier& tier) {return anchor(art,Part::BottomBall,tier);};
+  auto headPivot=[&](Part art) {return anchor(art,Part::HeadBall,head,headAngle);};
+  draw(Part::ArmRight,bodyPivot(Part::ArmRight,torso),torso.scale*g.arms,armAngle);
+  draw(Part::ArmLeft,bodyPivot(Part::ArmLeft,torso),torso.scale*g.arms);
+  draw(Part::BottomBall,body.bottom.center,body.bottom.scale);
+  draw(Part::MiddleBall,body.middle.center,body.middle.scale);
+  for(Part b:{Part::ButtonTop,Part::ButtonMiddle,Part::ButtonBottom}) {
+    const auto& tier=b==Part::ButtonBottom?body.bottom:torso;
+    draw(b,bodyPivot(b,tier),tier.scale,0,-1,g.buttons);
+  }
+  draw(Part::HeadBall,head.center,head.scale,headAngle);
   if(sm.hat!=0&&g.hat>.005f){
     const auto hat=FrostSnowmanHat(sm.hat);
-    Vec2 at=headPivot(hat);at.y-=30*(1-g.hat);float angle=headAngle,scale=g.head,alpha=g.hat;
+    Vec2 at=headPivot(hat);at.y-=30*(1-g.hat)*(sm.sculpted()?head.scale:1.f);
+    float angle=headAngle,scale=head.scale,alpha=g.hat;
     if(recovery){
-      at={recovery->hat.pivot.x*165,recovery->hat.pivot.y*165+4};
+      at=recovery->hat.pivot*165;
       const float u=clampf(recovery->accessories,0,1);const Vec2 to=headPivot(hat);
-      at=at+(to-at)*u;angle=recovery->hat.angle*(1-u)+headAngle;scale=recovery->hat.scale;alpha=1;
+      const float fullScale=sm.sculpted()?165*SnowmanProportions(sm).rh/32.f:1.f;
+      at=at+(to-at)*u;angle=recovery->hat.angle*(1-u)+headAngle;scale=fullScale*recovery->hat.scale;alpha=1;
     }
     draw(hat,at,scale,angle,sm.hatColor,alpha);
   }
   const bool blink=!reduced&&(std::abs(t-3.83)<.09||std::abs(t-6.1)<.075);
   const auto face=blink?Part::FaceBlink:Part::Face;
-  draw(face,headPivot(face),g.head,headAngle,-1,g.face);
-  draw(Part::Carrot,headPivot(Part::Carrot),g.head*(.25f+.75f*g.nose),headAngle,-1,g.nose);
+  draw(face,head.center,head.scale,headAngle,-1,g.face);
+  draw(Part::Carrot,headPivot(Part::Carrot),head.scale*(.25f+.75f*g.nose),headAngle,-1,g.nose);
   if(g.scarf>.005f) {
+    // The scarf wraps the lower rim of the sculpted head; its paint and split
+    // tails move with that rim, never the unused preset neckline.
+    const float size=sm.sculpted()?head.scale:1.f;
+    const Vec2 neck=sm.sculpted()?anchor(Part::Scarf,Part::HeadBall,head):
+                                Vec2{0,head.center.y+26.f};
     if(recovery){
       const float u=clampf(recovery->accessories,0,1);
-      const Vec2 at{recovery->scarf.pivot.x*165,recovery->scarf.pivot.y*165+4},to=canonical(Part::Scarf);
-      draw(Part::Scarf,at+(to-at)*u,recovery->scarf.scale,recovery->scarf.angle*(1-u),sm.scarf);
+      const Vec2 at=recovery->scarf.pivot*165;
+      const float fullSize=sm.sculpted()?165*SnowmanProportions(sm).rh/32.f:1.f;
+      draw(Part::Scarf,at+(neck-at)*u,fullSize*recovery->scarf.scale,recovery->scarf.angle*(1-u),sm.scarf);
     }else {
-      auto neck=[&](Part a){Vec2 q=canonical(a);q.y+=headDrop;return q;};
-      draw(Part::ScarfBack,neck(Part::ScarfBack),g.scarf,scarfAngle,sm.scarf,g.scarf);
-      draw(Part::ScarfBand,neck(Part::ScarfBand),g.scarf,0,sm.scarf,g.scarf);
-      draw(Part::ScarfTail,neck(Part::ScarfTail),g.scarf,scarfAngle,sm.scarf,g.scarf);
+      for(Part part:{Part::ScarfBack,Part::ScarfBand,Part::ScarfTail})
+        draw(part,neck+(FrostSnowmanPartPivot(part)-FrostSnowmanPartPivot(Part::Scarf))*size,
+             size*g.scarf,part==Part::ScarfBand?0.f:scarfAngle,sm.scarf,g.scarf);
     }
   }
   return pose;

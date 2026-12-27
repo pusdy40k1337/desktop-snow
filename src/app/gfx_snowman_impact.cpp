@@ -35,7 +35,7 @@ bool DrawSnowmanImpact(DecorRenderer& r,const DecorFrame& frame,const SnowmanImp
       if(p.clump<3.5f*impact.hit.scale) r.DrawSnowMist(frame,pos,p.clump*1.7f,p.alpha*.65f);
       else r.DrawSnowChunk(frame,pos,p.clump,p.angle,0xe6f3ffu,p.alpha);
     }
-    else r.DrawFrostSnowmanPart(p.part,p.pos,p.scale,p.angle,p.palette,p.alpha);
+    else r.DrawFrostSnowmanPart(p.part,p.pos,p.scale,p.angle,p.palette,p.alpha,impact.sm.sculpted());
   }
   return pose.count>0;
 }

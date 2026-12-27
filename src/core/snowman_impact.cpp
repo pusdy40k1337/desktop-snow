@@ -35,7 +35,14 @@ Flight fly(Vec2 p, float vx,float vy,float spin,float a,float gravity,float radi
 }
 } // namespace
 
-float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale) {
+float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale,bool sculpted) {
+  // The rolled-ball draw transform stretches in sprite-local Y *before*
+  // rotation. Project the same affine transform onto the support normal.
+  const float sy=FrostSnowmanStretchY(part,sculpted);
+  if(sy!=1.f) {
+    const float x=std::sin(angle),y=sy*std::cos(angle);
+    angle=std::atan2(x,y);scale*=std::hypot(x,y);
+  }
   const int p=static_cast<int>(part);
   if (p<0 || p>=static_cast<int>(FrostSnowmanPart::Count)) return 0;
   const float u=std::fmod(std::fmod(angle,2.f*kPi)+2.f*kPi,2.f*kPi)*(32.f/(2.f*kPi));
@@ -47,7 +54,7 @@ float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale) {
 }
 
 std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const TrainState* prev,
-                                                    Vec2 base,float height,uint64_t surface) {
+                                                    Vec2 base,float height,uint64_t surface,const SnowmanDecor& sm) {
   if (!tr.active || height<=0 || tr.scale<=0) return {};
   const float scale=SnowmanFrostScale(height);
   const Vec2 c=bottom(base,height);
@@ -57,7 +64,7 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const T
   // its lower oval does. Its fallen pieces still land on the actual support.
   const float bodyTop=tr.groundY-34.f*tr.length/316.f, bodyBottom=tr.groundY+3.f*tr.scale;
   const float headTop=base.y+(FrostSnowmanPartPivot(Part::HeadBall).y-4.f-29.f)*scale;
-  if (c.y+ry<bodyTop || std::min(c.y-ry,headTop)>bodyBottom) return {};
+  if (!sm.sculpted() && (c.y+ry<bodyTop || std::min(c.y-ry,headTop)>bodyBottom)) return {};
   // Include the full train footprint (a snowman placed during a crossing can
   // be struck by a carriage), and the swept nose even when a frame is skipped.
   float back=tr.x-tr.dir*tr.length;
@@ -69,14 +76,31 @@ std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& tr,const T
     back=tr.dir>0?std::min(back,oldBack):std::max(back,oldBack);
   }
   const float front=tr.x+5.f*tr.length/316.f*tr.dir;
-  if (c.x+rx<std::min(back,front) || c.x-rx>std::max(back,front)) return {};
+  if(sm.sculpted()) {
+    const auto body=FrostSnowmanBodyAt(sm,{});
+    bool overlap=false;
+    for(const auto& tier:{body.bottom,body.middle,body.head}) {
+      if(tier.scale<=0)continue;
+      const Vec2 mid=base+tier.center*scale;
+      const float dx=mid.x-clampf(mid.x,std::min(back,front),std::max(back,front));
+      const float dy=mid.y-clampf(mid.y,bodyTop,bodyBottom),r=tier.rx*scale;
+      overlap|=dx*dx+dy*dy<=r*r;
+    }
+    if(!overlap)return {};
+  } else if (c.x+rx<std::min(back,front) || c.x-rx>std::max(back,front)) return {};
   return SnowmanVehicleHit{SnowmanVehicle::Train,tr.dir,speed,tr.scale,tr.supportY.value_or(tr.groundY),surface};
 }
 
-std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 base,float height,uint64_t surface) {
+std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow,Vec2 base,float height,uint64_t surface,const SnowmanDecor& sm) {
   if (height<=0.f || !plow.swept) return {};
   const float scale=SnowmanFrostScale(height);
-  if (!plow.bladeHits(bottom(base,height),39.f*scale)) return {};
+  if(sm.sculpted()) {
+    const auto b=FrostSnowmanBodyAt(sm,{});
+    bool touches=false;
+    for(const auto& tier:{b.bottom,b.middle,b.head})
+      if(tier.scale>0)touches|=plow.bladeHits(base+tier.center*scale,tier.rx*scale);
+    if(!touches)return {};
+  } else if (!plow.bladeHits(bottom(base,height),39.f*scale)) return {};
   return SnowmanVehicleHit{SnowmanVehicle::Plow,plow.direction,plow.speed,plow.scale,plow.y,surface};
 }
 namespace {
@@ -190,6 +214,9 @@ const SnowmanFragment* findPart(const SnowmanImpactFrame& f,Part kind) {
 }
 bool sourcePart(const SnowmanImpactFrame& f,Part kind,SnowmanFragment& out) {
   if(auto* p=findPart(f,kind)){out=*p;return true;}
+  if(kind==Part::Face)if(const auto* blink=findPart(f,Part::FaceBlink)) {
+    out=*blink;out.part=kind;return true;
+  }
   // The three original scarf layers fly rigidly as one composite up to the
   // join. Split at their EXACT existing world transform, not their targets.
   if(kind==Part::ScarfBack||kind==Part::ScarfBand||kind==Part::ScarfTail) {
@@ -204,6 +231,7 @@ bool sourcePart(const SnowmanImpactFrame& f,Part kind,SnowmanFragment& out) {
 float partFinish(Part p) {
   switch(p) {
     case Part::BottomBall:return .78f;
+    case Part::MiddleBall:return .84f;
     case Part::ButtonTop:case Part::ButtonMiddle:case Part::ButtonBottom:return .83f;
     case Part::HeadBall:case Part::Face:case Part::FaceBlink:return .88f;
     case Part::ArmLeft:case Part::ArmRight:return .94f;
@@ -252,10 +280,10 @@ SnowmanImpactFrame SnowmanImpact::settleAt(float seconds) const {
       out.scale=std::max(0.f,hermite(startPart.scale,end.scale,scaleV,d,p));
       // Never sink beneath the surface. Honor both the physical landing and
       // the original standing anchor's tiny, intentional drift embedding.
-      const float sourceGround=std::max(hit.floor,startPart.pos.y+SnowmanPartGroundReach(startPart.part,startPart.angle,startPart.scale));
-      const float ground=lerpf(sourceGround,std::max(returnBase().y,end.pos.y+SnowmanPartGroundReach(end.part,end.angle,end.scale)),smooth(p));
+      const float sourceGround=std::max(hit.floor,startPart.pos.y+SnowmanPartGroundReach(startPart.part,startPart.angle,startPart.scale,sm.sculpted()));
+      const float ground=lerpf(sourceGround,std::max(returnBase().y,end.pos.y+SnowmanPartGroundReach(end.part,end.angle,end.scale,sm.sculpted())),smooth(p));
       if(end.part==Part::BottomBall)
-        out.pos.y=std::min(out.pos.y,ground-SnowmanPartGroundReach(out.part,out.angle,out.scale));
+        out.pos.y=std::min(out.pos.y,ground-SnowmanPartGroundReach(out.part,out.angle,out.scale,sm.sculpted()));
     }
     f.pieces[f.count++]=out;
   }
@@ -323,49 +351,81 @@ SnowmanImpactFrame SnowmanImpact::damageAt(float damageAge,float visualBuild,flo
   f.phase=t<1.15f?ImpactPhase::Scatter:ImpactPhase::Settling;
   Vec2 start={base.x+shift,base.y};
   const auto growth=FrostSnowmanGrowthAt(sm,visualBuild,visualDress);
+  const bool sculpted=sm.sculpted();
+  // Freeze the exact same visible tier, garment, button and face transforms
+  // that ended the lean. Ordinary V9 presets keep their authored trajectory.
+  const auto source=sculpted?FrostSnowmanPoseAt(sm,start,height,visualBuild,visualDress,tilt,
+                                                reduced?kSnowmanRestPhase:detachPoseTime,false):FrostSnowmanPose{};
+  auto poseFor=[&](Part part)->const FrostSnowmanPartPose* {
+    for(size_t i=0;i<source.count;++i)if(source.parts[i].part==part)return &source.parts[i];
+    return nullptr;
+  };
   auto anchor=[&](Part part,bool head) {
+    if(const auto* p=poseFor(part))return p->pos;
     const Vec2 b=FrostSnowmanPartPivot(head?Part::HeadBall:Part::BottomBall);
     const float drop=head?78.f*(1.f-growth.bottom)+29.f*(1.f-growth.head):39.f*(1.f-growth.bottom);
     return start+rotate((b+(FrostSnowmanPartPivot(part)-b)*(head?growth.head:growth.bottom)+Vec2(0.f,drop-4.f))*sc,tilt);
   };
-  auto add=[&](const SnowmanFragment& p){if(p.alpha>0.f && f.count<f.pieces.size()) f.pieces[f.count++]=p;};
+  auto add=[&](SnowmanFragment p){
+    if(p.alpha<=0.f || f.count>=f.pieces.size())return;
+    // A leaning figure can start a little embedded in the drift. Release
+    // that overlap continuously, not a teleport to the ground-clamped arc.
+    if(sculpted && p.clump==0 && t<.065f)if(const auto* origin=poseFor(p.part)) {
+      const float u=smooth(t/.065f);
+      p.pos=origin->pos+(p.pos-origin->pos)*u;
+      p.angle=origin->angle+shortestDelta(origin->angle,p.angle)*u;
+    }
+    f.pieces[f.count++]=p;
+  };
   auto launch=[&](Part part,int k,float scale,int palette,float radius,float vx,float vy,float spin) {
-    if (scale<=.02f) return Flight{{},0,0};
+    float angle=tilt,alpha=1.f;
+    if(sculpted) {
+      const auto* p=poseFor(part);if(!p)return Flight{{},0,0};
+      scale=p->scale/sc;angle=p->angle;alpha=p->alpha;
+    }
+    if (scale<=.0001f) return Flight{{},0,0};
     const bool head=part!=Part::ArmLeft && part!=Part::ArmRight;
     const Vec2 pivot=anchor(part,head);
     auto v=fly(pivot,hit.direction*vx*dpi*power*rnd(seed,k,.84f,1.18f),
                      vy*dpi*power*rnd(seed,k+81,.88f,1.12f),
-                     spin*hit.direction*(reduced?.28f:1.f),tilt,g,radius*sc*scale,hit.floor,t);
+                     spin*hit.direction*(reduced?.28f:1.f),angle,g,radius*sc*scale,hit.floor,t);
     const float contactY=hit.floor-SnowmanPartGroundReach(part,v.a,sc*scale);
     v.p.y=std::min(v.p.y,contactY);
     v.p.y=lerpf(v.p.y,contactY,ramp(t,v.landedAt,v.landedAt+.16f));
     // Clothes remain available on the snow until called back by the reverse
     // animation; they never disappear and respawn at another location.
-    add({part,v.p,sc*scale,v.a,1.f,palette,0});
+    add({part,v.p,sc*scale,v.a,alpha,palette,0});
     return v;
   };
   // The lower ball disintegrates into chunks on its first bounce. Head flies
   // farther, then rotates along the drift and sheds smaller snow granules.
   auto body=[&](Part part,int k,float growthScale,float radius,bool head) {
-    if (growthScale<=.02f) return;
+    float initialAngle=tilt;
+    if(sculpted) {
+      const auto* p=poseFor(part);if(!p)return;
+      growthScale=p->scale/sc;initialAngle=p->angle;radius=head?32.f:43.f;
+    }
+    if (growthScale<=.0001f) return;
     const Vec2 pivot=anchor(part,head);
     const float vx= (train ? (head?245.f:170.f) : (head?138.f:96.f))*rnd(seed,k,.84f,1.19f)*dpi*power*hit.direction;
     const float vy=-(train ? (head?270.f:155.f) : (head?130.f:70.f))*rnd(seed,k+1,.84f,1.19f)*dpi*power;
     const float spin=(head?6.6f:3.5f)*hit.direction*(reduced?.28f:1.f);
     const float r=radius*sc*growthScale;
-    auto flight=fly(pivot,vx,vy,spin,tilt,g,r,hit.floor,t);
+    auto flight=fly(pivot,vx,vy,spin,initialAngle,g,r,hit.floor,t);
     const float crack=std::clamp(flight.landedAt+(head?.24f:.04f),.26f,1.35f);
     const float dissolve=ramp(t,crack,crack+.33f);
     const float size=sc*growthScale*(1.f-.12f*dissolve);
-    const float contactY=hit.floor-SnowmanPartGroundReach(part,flight.a,size);
+    const float contactY=hit.floor-SnowmanPartGroundReach(part,flight.a,size,sculpted);
     flight.p.y=std::min(flight.p.y,contactY);
     flight.p.y=lerpf(flight.p.y,contactY,ramp(t,flight.landedAt,flight.landedAt+.12f));
     add({part,flight.p,size,flight.a,1.f-dissolve,-1,0});
-    if (head && growth.face>.02f) {
-      add({Part::Face,flight.p,sc*growth.face*growthScale,flight.a,(1.f-dissolve)*(1.f-ramp(t,.30f,.85f)),-1,0});
+    if (head && growth.face>(sculpted?.001f:.02f)) {
+      const auto face=sculpted && poseFor(Part::FaceBlink)?Part::FaceBlink:Part::Face;
+      add({face,flight.p,sc*growthScale*(sculpted?1.f:growth.face),flight.a,
+           (1.f-dissolve)*(1.f-ramp(t,.30f,.85f))*(sculpted?growth.face:1.f),-1,0});
     }
     if (t<crack) return;
-    auto at=fly(pivot,vx,vy,spin,tilt,g,r,hit.floor,crack);
+    auto at=fly(pivot,vx,vy,spin,initialAngle,g,r,hit.floor,crack);
     const int n=reduced?3:head?6:10;
     for(int i=0;i<n;++i) {
       const int a=k*31+i*5;
@@ -378,18 +438,26 @@ SnowmanImpactFrame SnowmanImpact::damageAt(float damageAge,float visualBuild,flo
     }
   };
   body(Part::BottomBall,2,growth.bottom,42.f,false);
+  if(sculpted && sm.layers==3)body(Part::MiddleBall,31,growth.middle,43.f,false);
   body(Part::HeadBall,7,growth.head,31.f,true);
   const auto hat=sm.hat==2?Part::HatBeanie:sm.hat==3?Part::HatBucket:Part::Hat;
   if(sm.hat) launch(hat,11,growth.hat,sm.hatColor,25.f,train?235.f:135.f,-(train?350.f:215.f),11.f);
-  launch(Part::Scarf,12,growth.scarf,sm.scarf,19.f,train?192.f:105.f,-120.f,-5.f);
+  if(sculpted) {
+    for(Part scarf:{Part::ScarfBack,Part::ScarfBand,Part::ScarfTail})
+      launch(scarf,12,growth.scarf,sm.scarf,19.f,train?192.f:105.f,-120.f,-5.f);
+  } else launch(Part::Scarf,12,growth.scarf,sm.scarf,19.f,train?192.f:105.f,-120.f,-5.f);
   launch(Part::Carrot,13,growth.nose,-1,10.f,train?310.f:172.f,-190.f,13.f);
   launch(Part::ArmLeft,14,growth.arms,-1,25.f,train?125.f:63.f,-170.f,-8.f);
   launch(Part::ArmRight,15,growth.arms,-1,25.f,train?280.f:146.f,-140.f,9.f);
-  if(growth.buttons>.02f) {
+  if(growth.buttons>(sculpted?.001f:.02f)) {
     for(int i=0;i<3;++i) {
+      const Part button=static_cast<Part>(static_cast<int>(Part::ButtonTop)+i);
+      if(sculpted) {
+        launch(button,61+i,growth.buttons,-1,4.5f,rnd(seed,61+i,110.f,255.f),-85.f,8.f);
+        continue;
+      }
       const Vec2 pivot=anchor(Part::Buttons,false)+rotate(Vec2(0.f,static_cast<float>(i-1)*10.f)*sc*growth.bottom,tilt);
       auto v=fly(pivot,hit.direction*dpi*rnd(seed,61+i,110.f,255.f)*power,-85.f*dpi,8.f*hit.direction,0,g,4.5f*sc,hit.floor,t);
-      const Part button=static_cast<Part>(static_cast<int>(Part::ButtonTop)+i);
       v.p.y=std::min(v.p.y,hit.floor-SnowmanPartGroundReach(button,v.a,sc*growth.buttons));
       add({button,v.p,sc*growth.buttons,v.a,1.f,-1,0});
     }

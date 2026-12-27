@@ -52,13 +52,14 @@ bool FrostSnowmanArt::prepare(FrostSnowmanPart part,int palette,Bitmap& image){
  auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
  return SUCCEEDED(dc_->CreateBitmap({UINT(s.w),UINT(s.h)},bgra.data(),UINT32(s.w*4),&props,&image));
 }
-bool FrostSnowmanArt::draw(FrostSnowmanPart part,Vec2 pivot,float scale,float angle,int palette,float alpha){
+bool FrostSnowmanArt::draw(FrostSnowmanPart part,Vec2 pivot,float scale,float angle,int palette,float alpha,bool sculpted){
  int i=int(part);if(i<0||i>=int(FrostSnowmanPart::Count)||!dc_||scale<.0001f||alpha<=.001f)return false;
  if(!canTint(part)||palette<=0)palette=-1;else palette%=kDecorColorCount;
  auto& image=images_[i][palette+1];if(!image&&!prepare(part,palette,image))return false;
  const auto& s=kSnowmanAtlas[i];
  TransformScope tr(dc_); float c=cosf(angle)*scale,z=sinf(angle)*scale;
- tr.set(D2D1::Matrix3x2F(c,z,-z,c,pivot.x,pivot.y));
+ const float sy=FrostSnowmanStretchY(part,sculpted);
+ tr.set(D2D1::Matrix3x2F(c,z,-z*sy,c*sy,pivot.x,pivot.y));
  dc_->DrawBitmap(image.Get(),D2D1::RectF(-s.ax*.5f,-s.ay*.5f,(s.w-s.ax)*.5f,(s.h-s.ay)*.5f),clampf(alpha,0,1),D2D1_INTERPOLATION_MODE_LINEAR);
  return true;
 }

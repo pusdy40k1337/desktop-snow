@@ -15,13 +15,13 @@ struct SnowmanVehicleHit {
   uint64_t surface = 0;  // snow support for the final settling clumps
 };
 std::optional<SnowmanVehicleHit> TrainSnowmanImpact(const TrainState& train, const TrainState* previous,
-                                                    Vec2 base, float height, uint64_t surface);
-std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow, Vec2 base, float height, uint64_t surface);
+                                                    Vec2 base, float height, uint64_t surface,const SnowmanDecor& sm={});
+std::optional<SnowmanVehicleHit> PlowSnowmanImpact(const Snowplow& plow, Vec2 base, float height, uint64_t surface,const SnowmanDecor& sm={});
 
 bool TrainBlocksSnowmanRebuild(const TrainState& train,Vec2 base,float height);
 bool PlowBlocksSnowmanRebuild(const Snowplow& plow,Vec2 base,float height);
 enum class ImpactPhase { Lean, Scatter, Settling, AwaitClearance, Reassemble, Finished, FinalSettle };
-float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale);
+float SnowmanPartGroundReach(FrostSnowmanPart part,float angle,float scale,bool sculpted=false);
 struct SnowmanFragment {
   FrostSnowmanPart part = FrostSnowmanPart::BottomBall;
   Vec2 pos;
@@ -36,7 +36,7 @@ struct SnowmanImpactFrame {
   float lean = 0, height=0, build=1, dress=99;
   bool assembled = false; // only the original forward lean
   bool completePose = false; // every final part is aligned, exact normal render is now safe
-  std::array<SnowmanFragment, 48> pieces{};
+  std::array<SnowmanFragment, 64> pieces{};
   size_t count = 0;
 };
 struct SnowmanImpact {
@@ -51,6 +51,7 @@ struct SnowmanImpact {
   float rebuildProgress = 0;
   float terminalHold = 0; // ensure the completed pose is actually shown before release
   double sourceIdleEpoch = 0;
+  double detachPoseTime = kSnowmanRestPhase;
   bool frostPreset = false;
   int presetTint = -1;
   Vec2 home;                 // current resolved logical anchor, if it moved during the scene

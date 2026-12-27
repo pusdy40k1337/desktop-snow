@@ -114,8 +114,8 @@ TEST(snowman_from_balls_keeps_its_radii) {
   CHECK_NEAR(p.rm, 0.15, 1e-4);
   CHECK_NEAR(p.rh, 0.09, 1e-4);
   // Stacked without gaps: each centre is one ball below the previous one.
-  CHECK_NEAR(p.cmY, p.cbY - p.rb - p.rm + 0.22f * std::min(p.rb, p.rm), 1e-4);
-  CHECK_NEAR(p.chY, p.cmY - p.rm - p.rh + 0.22f * std::min(p.rm, p.rh), 1e-4);
+  CHECK_NEAR(p.cmY, p.cbY - .92f*(p.rb+p.rm), 1e-4);
+  CHECK_NEAR(p.chY, p.cmY - .92f*(p.rm+p.rh), 1e-4);
   CHECK(p.cmY < p.cbY);
   CHECK(p.chY < p.cmY);
   // Two tiers: body + head only, no middle ball.
@@ -153,26 +153,30 @@ TEST(tower_becomes_a_dressed_snowman_with_the_same_radii) {
   CHECK_NEAR(two.rTop, 0.11, 1e-6);
 }
 
-TEST(snowman_hit_uses_frost_tiers_not_physical_roll_radii) {
+TEST(snowman_hit_uses_rolled_contours_and_preserves_tool_contour) {
   const auto rolled=MakeSnowmanFromBalls(12,1.f,.5f,.25f,.15f,.10f,3,0,0);
-  SnowmanDecor tool; const Vec2 base(-160,300); const float h=128;
-  const auto a=MakeSnowmanHitShape(rolled,base,h,0,1,99),b=MakeSnowmanHitShape(tool,base,h,0,1,99);
-  const float k=h/165;
-  auto hit=[&](float x,float y){return a.contains(base+Vec2{x,y}*k);};
+  const Vec2 base(-160,300);const float h=128, k=h/165;
+  const auto p=SnowmanProportions(rolled);
+  const auto shape=MakeSnowmanHitShape(rolled,base,h,0,1,99);
+  for(auto [y,r]:{std::pair{p.cbY,p.rb},std::pair{p.cmY,p.rm},std::pair{p.chY,p.rh}}){
+    CHECK(shape.contains(base+Vec2{r*.999f,y}*h));CHECK(!shape.contains(base+Vec2{r+.002f,y}*h));
+  }
+  const auto classic=MakeSnowmanHitShape({},base,h,0,1,99);
+  auto hit=[&](float x,float y){return classic.contains(base+Vec2{x,y}*k);};
   CHECK(hit(0,-40));CHECK(hit(2,-97));CHECK(hit(42,-40));CHECK(!hit(42.1f,-40));
   CHECK(hit(-6,-145));CHECK(!hit(30,-145));CHECK(!hit(61,-59));
   CHECK(!hit(-75,-170));CHECK(!hit(75,5));CHECK(!hit(0,3));
-  for(int y=-170;y<=0;y+=3)for(int x=-75;x<=75;x+=3)
-    CHECK(a.contains(base+Vec2{float(x),float(y)}*k)==b.contains(base+Vec2{float(x),float(y)}*k));
 }
-TEST(snowman_hit_follows_a_leaning_frost_snowman_and_hides_the_unpainted_hat) {
+TEST(snowman_hit_follows_a_leaning_sculpture_and_hides_the_unpainted_hat) {
   auto sm=MakeSnowmanFromBalls(12,1.f,.5f,.25f,0,.1f,2,0,0);
-  Vec2 base(160,300);const float h=96,a=.20f,k=h/165;
-  auto screen=[&](float x,float y){return base+Vec2{x*std::cos(a)-y*std::sin(a),x*std::sin(a)+y*std::cos(a)}*k;};
+  Vec2 base(160,300);const float h=96,a=.20f;
+  auto screen=[&](float x,float y){return base+Vec2{x*std::cos(a)-y*std::sin(a),x*std::sin(a)+y*std::cos(a)};};
   const auto finished=MakeSnowmanHitShape(sm,base,h,a,1,99);
-  CHECK(finished.contains(screen(2,-97)));CHECK(finished.contains(screen(-6,-145)));
-  CHECK(!finished.contains(screen(35,-97)));CHECK(!MakeSnowmanHitShape(sm,base,h,a,1,.4f).contains(screen(-6,-145)));
-  sm.hat=0;CHECK(!MakeSnowmanHitShape(sm,base,h,a,1,99).contains(screen(-6,-145)));
+  const float cy=SnowmanProportions(sm).chY*h, rh=sm.rTop*h;
+  const auto crown=screen(-8*rh/32,cy-49*rh/32);
+  CHECK(finished.contains(screen(.99f*rh,cy)));CHECK(!finished.contains(screen(rh+1,cy)));
+  CHECK(finished.contains(crown));CHECK(!MakeSnowmanHitShape(sm,base,h,a,1,.4f).contains(crown));
+  sm.hat=0;CHECK(!MakeSnowmanHitShape(sm,base,h,a,1,99).contains(crown));
 }
 
 TEST(placed_decor_resize_clamps_and_keeps_selection_geometry_proportional) {

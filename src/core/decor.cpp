@@ -1,5 +1,6 @@
 #include "frost_snowman.h"
 #include "decor.h"
+#include "snowball.h"
 
 #include <algorithm>
 #include <cctype>
@@ -34,22 +35,14 @@ bool TreeScreenToLocal(Vec2 base, float height, Vec2 p, float& u, float& v) {
 
 SnowmanParts SnowmanProportions(const SnowmanDecor& sm) {
   SnowmanParts p;
-  const bool custom = sm.rBottom > 0.01f;
-  if (!custom) return p;  // classic constants, byte-identical to the old look
+  if (!sm.sculpted()) return p;  // classic constants, byte-identical to the old look
   p.layers = sm.layers == 2 ? 2 : 3;
-  p.rb = clampf(sm.rBottom, 0.06f, 0.48f);
-  p.rm = p.layers == 3 ? clampf(sm.rMiddle, 0.04f, 0.40f) : 0.f;
-  p.rh = clampf(sm.rTop > 0.01f ? sm.rTop : 0.112f, 0.04f, 0.34f);
-  const float ovMid = 0.22f * std::min(p.rb, p.rm);
-  const float ovTop = 0.22f * std::min(p.layers == 3 ? p.rm : p.rb, p.rh);
+  p.rb = clampf(sm.rBottom, 0.01f, 0.48f);
+  p.rm = p.layers == 3 ? clampf(sm.rMiddle, 0.001f, 0.40f) : 0.f;
+  p.rh = clampf(sm.rTop > 0.f ? sm.rTop : 0.112f, 0.001f, 0.34f);
   p.cbY = -p.rb;
-  if (p.layers == 3) {
-    p.cmY = p.cbY - p.rb - p.rm + ovMid;
-    p.chY = p.cmY - p.rm - p.rh + ovTop;
-  } else {
-    p.cmY = p.cbY;
-    p.chY = p.cbY - p.rb - p.rh + ovTop;
-  }
+  p.cmY = p.layers==3 ? p.cbY-StackedSnowballDistance(p.rb,p.rm) : p.cbY;
+  p.chY = p.cmY-StackedSnowballDistance(p.layers==3?p.rm:p.rb,p.rh);
   return p;
 }
 
@@ -94,7 +87,7 @@ SnowmanRegrowth SnowmanRegrowthAt(const SnowmanDecor& sm, float progress, float 
     return u * u * (3.f - 2.f * u);
   };
   const auto parts = SnowmanProportions(sm);
-  const bool classic = sm.rBottom <= 0.01f;
+  const bool classic = !sm.sculpted();
   const bool middle = parts.layers == 3;
   const float bottom = stage(0.f, bottomEnd);
   const float fractionLeft = 1.f - bottom;
@@ -129,28 +122,21 @@ std::array<float, 4> SnowmanClassicBuildScales(float build) {
           SnowmanBuildSpring((build - 0.55f) / 0.25f), SnowmanBuildSpring((build - 0.8f) / 0.2f)};
 }
 
-std::array<float, 3> SnowmanRolledBallScales(float settle) {
-  auto scale = [settle](float delay) {
-    return 0.86f + 0.14f * clampf((settle - delay) / (1.f - delay), 0.f, 1.f);
-  };
-  return {scale(0.f), scale(0.14f), scale(0.28f)};
-}
-
 SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm,Vec2 base,float height,float angle,float build,float dressSeconds){
   SnowmanHitShape shape;
-  if(height<4||build<=.001f)return shape;
+  if(height<4||(!sm.sculpted() && build<=.001f))return shape;
   shape.base=base;shape.height=height;shape.angle=angle;
   const auto growth=FrostSnowmanGrowthAt(sm,build,dressSeconds);
-  shape.bottomScale=growth.bottom;shape.headScale=growth.head;
-  shape.bottomY=-40+39*(1-growth.bottom);
-  shape.headY=-97+78*(1-growth.bottom)+29*(1-growth.head);
-  if(sm.hat!=0 && growth.hat>.005f && growth.head>.005f){
-    // Compact crown only (the broad brim/twigs are intentionally not hover
-    // targets). At all animation phases it follows the head and overall lean.
-    float ky=shape.headY-24*growth.head-30*(1-growth.hat);
-    float width=sm.hat==2?20:sm.hat==3?22:19;
-    shape.hatRect={-6-width*growth.head,ky-(sm.hat==3?23.f:43.f)*growth.head,
-                  -6+width*growth.head,ky-3*growth.head};
+  const auto body=FrostSnowmanBodyAt(sm,growth);
+  size_t i=0;
+  for(const auto& tier:{body.bottom,body.middle,body.head})
+    shape.tiers[i++]={tier.center,tier.rx,tier.ry};
+  if(sm.hat!=0 && growth.hat>.005f && body.head.scale>.005f) {
+    const auto& h=body.head;
+    const float cx=h.center.x-8*h.scale, cy=h.center.y-24*h.scale-30*(1-growth.hat)*(sm.sculpted()?h.scale:1.f);
+    const float width=(sm.hat==2?20.f:sm.hat==3?22.f:19.f)*h.scale;
+    shape.hatRect={cx-width,cy-(sm.hat==3?23.f:sm.hat==2?31.f:43.f)*h.scale,
+                   cx+width,cy-3*h.scale};
   }
   return shape;
 }
@@ -158,17 +144,25 @@ SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm,Vec2 base,float heigh
 bool SnowmanHitShape::contains(Vec2 screen) const {
   if(height<=0)return false;
   Vec2 p=UnrotateSnowmanPoint((screen-base)*(1.f/SnowmanFrostScale(height)),angle);
-  auto ellipse=[&](Vec2 center,float rx,float ry,float scale){
-    if(scale<=.002f)return false;
-    float x=(p.x-center.x)/(rx*scale),y=(p.y-center.y)/(ry*scale);
-    return x*x+y*y<=1.00001f;
-  };
-  if(ellipse({0,bottomY},42,39,bottomScale)||ellipse({2,headY},31,29,headScale))return true;
+  for(const auto& e:tiers) {
+    if(e.rx<=.001f || e.ry<=.001f)continue;
+    const float x=(p.x-e.center.x)/e.rx,y=(p.y-e.center.y)/e.ry;
+    if(x*x+y*y<=1.00001f)return true;
+  }
   return hatRect.right>hatRect.left && p.x>=hatRect.left && p.x<=hatRect.right && p.y>=hatRect.top && p.y<=hatRect.bottom;
 }
 
-SnowmanBox SnowmanBounds(Vec2 base,float height){
+SnowmanBox SnowmanBounds(Vec2 base,float height,const SnowmanDecor& sm){
   float s=SnowmanFrostScale(height);
+  if(sm.sculpted()) {
+    const auto b=FrostSnowmanBodyAt(sm,{});
+    const auto& torso=b.middle.scale>0?b.middle:b.bottom;
+    // Twigs belong to the torso, the crown & nose to the head. Include scarf and idle movement.
+    const float half=s*std::max({b.bottom.rx,80.f*torso.scale,72.f*b.head.scale});
+    const float top=s*std::min({-2*b.bottom.ry,torso.center.y-62.f*torso.scale,
+                                b.head.center.y-(sm.hat?80.f:32.f)*b.head.scale});
+    return {base.x-half,base.y+top,base.x+half,base.y};
+  }
   return {base.x-75*s,base.y-170*s,base.x+76*s,base.y};
 }
 
@@ -370,16 +364,27 @@ auto FindPlacedDecorScale(State& state, DecorSelection selection) -> decltype(&s
   return nullptr;
 }
 
+float ClampSnowmanScale(float scale,bool sculpted) {
+  if(!sculpted)return ClampDecorScale(scale);
+  return std::isfinite(scale)?clampf(scale,.05f,8.f):1.f;
+}
+static bool IsSculptedSelection(const DecorState& state,DecorSelection selection) {
+  return std::any_of(state.snowmen.begin(),state.snowmen.end(),[&](const auto& sm){
+    return sm.id==selection.id && selection.attachment==kWholeDecor && sm.sculpted();
+  });
+}
+
 float PlacedDecorScale(const DecorState& state, DecorSelection selection) {
   const auto* scale = FindPlacedDecorScale(state, selection);
-  return scale ? ClampDecorScale(*scale) : 1.f;
+  return scale ? ClampSnowmanScale(*scale,IsSculptedSelection(state,selection)) : 1.f;
 }
 
 bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps) {
   if (!std::isfinite(steps) || steps == 0.f) return false;
   auto* scale = FindPlacedDecorScale(state, selection);
   if (!scale) return false;
-  const float next = ClampDecorScale(ClampDecorScale(*scale) + steps * 0.1f);
+  const bool sculpted=IsSculptedSelection(state,selection);
+  const float next = ClampSnowmanScale(ClampSnowmanScale(*scale,sculpted) + steps * 0.1f,sculpted);
   if (next == *scale) return false;
   *scale = next;
   return true;
@@ -762,25 +767,32 @@ std::vector<SnowmanProp> SpawnSnowmanProps(const SnowmanDecor& sm, Vec2 base, fl
     return x;
   };
   auto range = [&](float lo, float hi) { return lo + (hi - lo) * (static_cast<float>(rnd() % 1000) / 999.f); };
-  auto make = [&](SnowmanPropKind kind,Vec2 pivot,int palette,float vx,float vy,float vr) {
+  using P=FrostSnowmanPart;
+  const auto pose=sm.sculpted()?FrostSnowmanPoseAt(sm,base,height,1,99,0,kSnowmanRestPhase,false):FrostSnowmanPose{};
+  auto make = [&](SnowmanPropKind kind,P art,Vec2 offset,int palette,float vx,float vy,float vr) {
     SnowmanProp p;
-    p.kind=kind;p.pos=base+Vec2{pivot.x,pivot.y-4}*scale;p.size=scale;
+    const auto pivot=FrostSnowmanPartPivot(art);
+    p.kind=kind;p.pos=base+Vec2{pivot.x+offset.x,pivot.y+offset.y-4}*scale;p.size=scale;
+    for(size_t i=0;i<pose.count;++i) {
+      const auto& part=pose.parts[i];if(part.part!=art)continue;
+      p.pos=part.pos+offset*part.scale;p.size=part.scale;break;
+    }
     p.palette=palette;p.hatVariant=sm.hat;
     p.vx=vx;p.vy=vy;p.vr=vr;p.rot=range(-.3f,.3f);p.maxLife=range(5,8);
     return p;
   };
   std::vector<SnowmanProp> out;out.reserve(10);
-  using P=FrostSnowmanPart;
-  if(sm.hat!=0)out.push_back(make(SnowmanPropKind::Hat,FrostSnowmanPartPivot(FrostSnowmanHat(sm.hat)),sm.hatColor,
+  if(sm.hat!=0)out.push_back(make(SnowmanPropKind::Hat,FrostSnowmanHat(sm.hat),{},sm.hatColor,
                      range(-140.f,140.f),range(-380.f,-260.f),range(-10.f,10.f)));
-  out.push_back(make(SnowmanPropKind::Carrot,FrostSnowmanPartPivot(P::Carrot),0,
+  out.push_back(make(SnowmanPropKind::Carrot,P::Carrot,{},0,
                      range(-220.f,220.f),range(-180.f,-80.f),range(-14.f,14.f)));
-  out.push_back(make(SnowmanPropKind::Scarf,FrostSnowmanPartPivot(P::Scarf),sm.scarf,
+  out.push_back(make(SnowmanPropKind::Scarf,P::ScarfBand,{},sm.scarf,
                      range(-170.f,170.f),range(-120.f,-40.f),range(-7.f,7.f)));
-  out.push_back(make(SnowmanPropKind::ArmLeft,FrostSnowmanPartPivot(P::ArmLeft),0,range(-220.f,-120.f),range(-140.f,-60.f),range(-9.f,-5.f)));
-  out.push_back(make(SnowmanPropKind::ArmRight,FrostSnowmanPartPivot(P::ArmRight),0,range(120.f,220.f),range(-140.f,-60.f),range(5.f,9.f)));
-  for(Vec2 v:{Vec2{2,-99},Vec2{23,-100},Vec2{14,-50},Vec2{17,-32},Vec2{14,-14}})
-    out.push_back(make(SnowmanPropKind::Coal,v,0,range(-160.f,160.f),range(-140.f,-30.f),range(-14.f,14.f)));
+  out.push_back(make(SnowmanPropKind::ArmLeft,P::ArmLeft,{},0,range(-220.f,-120.f),range(-140.f,-60.f),range(-9.f,-5.f)));
+  out.push_back(make(SnowmanPropKind::ArmRight,P::ArmRight,{},0,range(120.f,220.f),range(-140.f,-60.f),range(5.f,9.f)));
+  for(const auto& [art,offset]:std::array<std::pair<P,Vec2>,5>{{
+      {P::Face,{0,-6}},{P::Face,{21,-7}},{P::ButtonTop,{}},{P::ButtonMiddle,{}},{P::ButtonBottom,{}}}})
+    out.push_back(make(SnowmanPropKind::Coal,art,offset,0,range(-160.f,160.f),range(-140.f,-30.f),range(-14.f,14.f)));
   return out;
 }
 

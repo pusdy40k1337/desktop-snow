@@ -29,7 +29,7 @@ class DecorRenderer {
   // Must be called whenever the device context is (re)created; drops caches.
   void Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory);
 
-  bool DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle=0, int palette=-1, float alpha=1);
+  bool DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle=0, int palette=-1, float alpha=1, bool sculpted=false);
   FrostRenderer frost;
 
   // base = bottom centre of the trunk, height = full tree height in px

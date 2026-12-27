@@ -118,9 +118,10 @@ void Sanitize(DecorState& d) {
   }
   for (auto& s : d.snowmen) {
     s.relX = clampNum(s.relX, 0, 1, 0.5f);
-    s.scale = ClampDecorScale(s.scale);
-    s.collectedSnow = clampNum(s.collectedSnow, 0.f, 1e7f, 0.f);
-    s.sweptSnow = clampNum(s.sweptSnow, 0.f, 1e8f, 0.f);
+    // Rolled seeds can be smaller than the toolbar minimum.
+    s.scale = ClampSnowmanScale(s.scale,s.sculpted());
+    s.collectedSnow = clampNum(s.collectedSnow,0.f,1e7f,0.f);
+    s.sweptSnow = clampNum(s.sweptSnow,0.f,1e8f,0.f);
     s.hat = std::clamp(s.hat, 0, 3);
     s.scarf = std::clamp(s.scarf, 0, 63);
     s.hatColor = std::clamp(s.hatColor, 0, 63);
