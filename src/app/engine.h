@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "../core/decor.h"
+#include "../core/snowman_drop.h"
 #include "../core/settings.h"
 #include "../core/strings.h"
 
@@ -79,14 +79,6 @@ inline RectI DecorItemBounds(const DecorLayoutItem& it) {
           static_cast<int>(std::ceil(it.right)), static_cast<int>(std::ceil(it.bottom))};
 }
 
-struct SnowmanUpdate {
-  uint32_t id = 0;
-  float relX = 0.5f;
-  bool anchorChanged = false;
-  WindowAnchor anchor;
-  bool removed = false;  // the snowman shattered or fell off: drop it from decor
-};
-
 // A tower of snowballs rolled into a snowman: the app turns it into a real
 // SnowmanDecor standing on that surface edge.
 struct SnowballSnowmanSpawn {
@@ -96,6 +88,7 @@ struct SnowballSnowmanSpawn {
   bool taskbar = false;   // the tower stands on the taskbar
   // Radii of the balls the user actually rolled, as fractions of the height,
   // plus how many tiers the tower has (2 = body + head, 3 = with the middle).
+  float collectedSnow = 0, sweptSnow = 0;
   float fBottom = 0.20f;
   float fMiddle = 0.15f;
   float fTop = 0.112f;

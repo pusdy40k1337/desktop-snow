@@ -119,6 +119,8 @@ void Sanitize(DecorState& d) {
   for (auto& s : d.snowmen) {
     s.relX = clampNum(s.relX, 0, 1, 0.5f);
     s.scale = ClampDecorScale(s.scale);
+    s.collectedSnow = clampNum(s.collectedSnow, 0.f, 1e7f, 0.f);
+    s.sweptSnow = clampNum(s.sweptSnow, 0.f, 1e8f, 0.f);
     s.hat = std::clamp(s.hat, 0, 3);
     s.scarf = std::clamp(s.scarf, 0, 63);
     s.hatColor = std::clamp(s.hatColor, 0, 63);
@@ -144,6 +146,8 @@ void Sanitize(DecorState& d) {
     f.ny = clampNum(f.ny, 0, 1, 0.5f);
     f.scale = ClampDecorScale(f.scale);
     f.color = std::clamp(f.color, IsFrostSlot(f.frostSlot)?-1:0, 63);
+    f.snowmanRelX = clampNum(f.snowmanRelX, 0.f, 1.f, .5f);
+    if (!IsFrostSlot(f.frostSlot) || kFrostLayout[f.frostSlot].art != FrostArt::Snowman) f.snowmanAttached=false;
     f.variant = std::clamp(f.variant, 1, 3);
     if (static_cast<int>(f.kind) < 0 || static_cast<int>(f.kind) > static_cast<int>(FreeKind::Bell))
       f.kind = FreeKind::Bauble;
@@ -303,6 +307,9 @@ Value ToJson(const AppState& st) {
     mv.set("monitor", m.monitor);
     mv.set("x", m.nx);
     mv.set("y", m.ny);
+    if (m.collectedSnow > 0 && m.sweptSnow > 0) {
+      mv.set("collectedSnow",m.collectedSnow); mv.set("sweptSnow",m.sweptSnow);
+    }
     if (m.rBottom > .01f) {
       mv.set("rBottom",m.rBottom);
       mv.set("rMiddle",m.rMiddle);
@@ -335,6 +342,9 @@ Value ToJson(const AppState& st) {
     fv.set("scale", f.scale);
     fv.set("color", f.color);
     if (IsFrostSlot(f.frostSlot)) { fv.set("frostSlot", f.frostSlot); fv.set("frostMoved", f.frostMoved); }
+    if (f.snowmanAttached) {
+      fv.set("snowmanAnchor",anchorToJson(f.snowmanAnchor)); fv.set("snowmanRelX",f.snowmanRelX);
+    }
     fv.set("variant", f.variant);
     free.push(fv);
   }
@@ -481,6 +491,7 @@ void FromJson(const Value& root, AppState& st) {
       rd(mv, "monitor", m.monitor);
       rd(mv, "x", m.nx);
       rd(mv, "y", m.ny);
+      rd(mv,"collectedSnow",m.collectedSnow); rd(mv,"sweptSnow",m.sweptSnow);
       rd(mv,"rBottom",m.rBottom);
       rd(mv,"rMiddle",m.rMiddle);
       rd(mv,"rTop",m.rTop);
@@ -507,6 +518,13 @@ void FromJson(const Value& root, AppState& st) {
       rd(fv, "scale", f.scale);
       rd(fv, "color", f.color);
       rd(fv, "frostSlot", f.frostSlot); rd(fv, "frostMoved", f.frostMoved);
+      const auto& a=fv["snowmanAnchor"];
+      if(a.isObject()) {
+        f.snowmanAttached=true; rd(a,"taskbar",f.snowmanAnchor.taskbar);
+        if(a["hwnd"].isNumber()) f.snowmanAnchor.hwnd=static_cast<uint64_t>(std::max(0.0,a["hwnd"].asNumber()));
+        rd(a,"process",f.snowmanAnchor.process); rd(a,"class",f.snowmanAnchor.className);
+        rd(a,"title",f.snowmanAnchor.title); rd(fv,"snowmanRelX",f.snowmanRelX);
+      }
       rd(fv, "variant", f.variant);
       d.free.push_back(std::move(f));
     }

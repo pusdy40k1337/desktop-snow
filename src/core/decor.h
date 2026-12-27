@@ -15,6 +15,15 @@ enum class OrnamentKind : int { Bauble = 0, CandyCane = 1 };
 // snowman when dropped onto it.
 enum class FreeKind : int { Bauble = 0, CandyCane, Star, Hat, Scarf, Gift, Wreath, Stocking, Bell };
 
+// Identifies "the same window" across moves and restarts.
+struct WindowAnchor {
+  bool taskbar = false;
+  uint64_t hwnd = 0;         // last known handle (only trusted together with process+class)
+  std::string process;       // exe file name, lower-case
+  std::string className;
+  std::string title;
+};
+
 struct FreeDecor {
   int frostSlot = -1;           // supplied preset slot, -1 for a regular decoration
   bool frostMoved = false;      // moved by user: use persisted work-area coordinates
@@ -24,6 +33,10 @@ struct FreeDecor {
   float nx = 0.5f, ny = 0.5f;  // centre, normalized to the monitor work area
   float scale = 1.0f;
   int color = 0;               // index into the decor colour palette
+  // A hand-placed Frost snowman stays the same preset item (including its tint).
+  bool snowmanAttached = false;
+  WindowAnchor snowmanAnchor;
+  float snowmanRelX = 0.5f;
   int variant = 1;             // Hat: 1 top hat, 2 beanie, 3 bucket
 };
 
@@ -49,15 +62,6 @@ struct TreeDecor {
   std::vector<Ornament> ornaments;
 };
 
-// Identifies "the same window" across moves and restarts.
-struct WindowAnchor {
-  bool taskbar = false;
-  uint64_t hwnd = 0;         // last known handle (only trusted together with process+class)
-  std::string process;       // exe file name, lower-case
-  std::string className;
-  std::string title;
-};
-
 struct SnowmanDecor {
   uint32_t id = 0;
   WindowAnchor anchor;
@@ -72,6 +76,9 @@ struct SnowmanDecor {
   // A snowman rolled from real snowballs keeps the radii the user built it
   // with (fractions of its height, 0 = the classic proportions), and how many
   // ball tiers it has (2 = body + head, 3 = body + middle + head).
+  // Snow actually removed from piles, not inferred from visual radii. Old
+  // saves and decorative figures carry no deposit budget.
+  float collectedSnow = 0, sweptSnow = 0;
   float rBottom = 0.f;
   float rMiddle = 0.f;
   float rTop = 0.f;
@@ -170,7 +177,7 @@ struct SnowmanCarry {
   void grab(Vec2 base, Vec2 pointer);
   void drag(Vec2 pointer);
   void release(Vec2 impulse);
-  void step(float dt);                              // gravity while flying
+  void step(float dt,float dpi=1.f);                // gravity while flying
   void land(Vec2 base) { pos = base; vx = vy = 0.f; flying = held = false; }
 };
 

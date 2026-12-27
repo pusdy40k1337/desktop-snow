@@ -294,6 +294,13 @@ struct Engine::Impl {
   // tracker drops them from its snapshot, so the drift collapses immediately.
   std::unordered_map<HWND, bool> knownWindowState;
   std::vector<SnowmanDraw> snowmenDraw;
+  // Render-only adapters. The persisted preset remains a FreeDecor with its
+  // original ID, packed sprite, tint, scale and place in the draw order.
+  std::unordered_map<uint32_t,size_t> frostMen;
+  const FreeDecor* FrostSource(uint32_t id) const {
+    const auto f=frostMen.find(id);
+    return f==frostMen.end()?nullptr:&d.free[f->second];
+  }
   std::vector<DecorLayoutItem> layoutLocal;
   // Vehicle hits own their detached art until the last snow clump settles.
   std::vector<SnowmanImpact> vehicleImpacts;
@@ -363,7 +370,8 @@ struct Engine::Impl {
     };
     std::vector<SnowmanHit> snowmen;  // finished snowmen: grab any part of the body
     std::vector<Local> local;
-    std::vector<RectI> visibleMonitors;
+    std::vector<RectI> visibleMonitors, menus;
+    std::vector<MaskPart> bodies;
   };
   std::atomic<std::shared_ptr<const SnowballHitSnapshot>> snowballHits;
   struct SnowballClick {
@@ -479,7 +487,7 @@ struct Engine::Impl {
   bool DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, const gfx::DecorFrame& f);
   // A finished snowman can be picked up, carried and thrown like a snowball.
   bool GrabSnowman(uint32_t id, POINT pt);
-  bool ReleaseSnowman(Vec2 impulse);
+  bool ReleaseSnowman(Vec2 impulse, std::optional<POINT> releasePoint);
   void UpdateSnowmanCarry(float dt, std::optional<POINT> cursor);
   void LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& edge, const SnowmanDecor& sm, float height,
                    float impactSpeed);
@@ -1042,13 +1050,22 @@ void Engine::Impl::PullShared() {
   if (cfgChanged) ConfigureWorld();
   if (decorChanged) {
     double now = Now();
+    snowmenDraw.clear(); // pointers into the previous decor snapshot are invalid
+    frostMen.clear();
+    for(size_t i=0;i<d.free.size();++i) if(IsFrostSnowman(d.free[i])) {
+      frostMen.emplace(d.free[i].id,i);
+      d.snowmen.push_back(FrostCarryModel(d.free[i]));
+    }
+    std::erase_if(smRt,[&](const auto& entry) {
+      return std::none_of(d.snowmen.begin(),d.snowmen.end(),[&](const SnowmanDecor& s){return s.id==entry.first;});
+    });
     // Items present in the first decor state were loaded from disk: no build animation.
     for (const auto& t : d.trees)
       if (!treeGrow.count(t.id)) treeGrow[t.id] = decorLoaded ? now : -100.0;
     for (const auto& s : d.snowmen) {
       bool known = smRt.count(s.id) != 0;
       auto& rt = smRt[s.id];
-      if (!known && decorLoaded) rt.buildStart = now;  // newly built snowman
+      if (!known && decorLoaded && !FrostSource(s.id)) rt.buildStart = now;  // newly built snowman
       if (rt.anchorHwnd != ~0ull && (rt.anchorHwnd != s.anchor.hwnd || rt.anchorTaskbar != s.anchor.taskbar))
         rt.bound = nullptr;  // moved to another window in decorate mode
       rt.anchorHwnd = s.anchor.hwnd;
@@ -1069,6 +1086,7 @@ void Engine::Impl::PullShared() {
         balls.clear();
         tower.clear();
         ballDebris.clear();
+        propDebris.clear();
         {
           std::lock_guard<std::mutex> lock(mu);
           spawns.clear();
@@ -1382,7 +1400,7 @@ void Engine::Impl::UpdateDecor(double now) {
   for (const auto& fd : d.free) {
     const MonitorInfo* m = monitorFor(fd.monitor);
     if (!m) continue;
-    if (deadSnowmen.count(fd.id)) continue;
+    if (deadSnowmen.count(fd.id) || FrostSource(fd.id)) continue;
     if (IsFrostSlot(fd.frostSlot)) {
       auto pose=PlaceFrost(fd,m->work,m->scale,std::max(0.,now-frostEpoch),c.reducedMotion);
       auto b=FrostBounds(fd.frostSlot,pose);
@@ -1452,7 +1470,7 @@ void Engine::Impl::UpdateDecor(double now) {
       layoutLocal.push_back(it);
       continue;
     }
-    if (sm.free) {
+    if (sm.free && !rt.settleHold) {
       const MonitorInfo* m = monitorFor(sm.monitor);
       if (!m) continue;
       float h = SnowmanHeightPx(sm.scale, m->scale);
@@ -1460,6 +1478,10 @@ void Engine::Impl::UpdateDecor(double now) {
       dr.sm = &sm;
       dr.base = Vec2(static_cast<float>(m->work.left) + sm.nx * m->work.width(),
                      static_cast<float>(m->work.top) + sm.ny * m->work.height());
+      if(const auto* fd=FrostSource(sm.id)) {
+        const auto pose=PlaceFrost(*fd,m->work,m->scale,std::max(0.,now-frostEpoch),c.reducedMotion);
+        dr.base=pose.anchor+Vec2{0,4.f*pose.scale};
+      }
       dr.height = h;
       dr.build = 1.f;
       dr.surfaceId = 0;
@@ -1550,6 +1572,15 @@ void Engine::Impl::UpdateDecor(double now) {
       edge = target->rect;
       scale = target->scale;
       dr.surfaceId = target->id;
+    } else if (const auto* home=monitorFor(sm.monitor); home && (sm.anchor.taskbar || rt.settleHold || taskbar==nullptr)) {
+      // A landed figure belongs to its actual display, even without a
+      // taskbar pile, or with a top/side/autohidden taskbar.
+      edge={home->work.left,home->work.bottom,home->work.right,home->work.bottom+1};
+      scale=home->scale;
+      for(const auto& w:inputs) if(w.isTaskbar && w.rect.width()>w.rect.height() &&
+          w.rect.intersects(home->rect) && w.rect.top>=home->rect.top+home->rect.height()/2) {
+        edge=w.rect;scale=w.scale;dr.surfaceId=w.id;break;
+      }
     } else if (taskbar) {
       edge = taskbar->rect;
       scale = taskbar->scale;
@@ -1586,7 +1617,8 @@ void Engine::Impl::UpdateDecor(double now) {
     // After a throw the snowman keeps its landed spot until the app saves the
     // new relX; otherwise it would flash back to the old place for a frame.
     if (rt.settleHold) {
-      if (std::fabs(sm.relX - rt.settleRel) < 0.004f || now - rt.settleAt > 0.6) {
+      if ((!sm.free && sm.anchor.taskbar==rt.anchorTaskbar && sm.anchor.hwnd==rt.anchorHwnd &&
+           std::fabs(sm.relX - rt.settleRel) < .004f) || now-rt.settleAt>1.) {
         rt.settleHold = false;
       } else {
         dr.base = rt.carry.pos;
@@ -1618,10 +1650,21 @@ void Engine::Impl::UpdateDecor(double now) {
     layoutLocal.push_back(it);
   }
 
+  // Translate only the preset's editing box back into its native sprite
+  // coordinates. It stays a regular Frost slot in decoration/edit mode.
+  for(auto& item:layoutLocal) if(const auto* fd=FrostSource(item.id);fd && item.visible) {
+    FrostPose pose;pose.scale=SnowmanFrostScale(item.height);
+    pose.anchor={item.baseX,item.baseY-4.f*pose.scale};
+    const auto box=FrostBounds(fd->frostSlot,pose);
+    item.cls=2;item.frostSlot=fd->frostSlot;item.freeKind=fd->kind;
+    item.baseX=pose.anchor.x;item.baseY=pose.anchor.y;
+    item.left=float(box.left);item.right=float(box.right);item.top=float(box.top);item.bottom=float(box.bottom);
+    item.height=float(box.height());
+  }
   // Visitors.
   std::vector<SnowmanSpot> spots;
   for (const auto& dr : snowmenDraw)
-    if (!dr.recovering && !VehicleSnowmanSuppressed(dr.sm->id))
+    if (!dr.recovering && !FrostSource(dr.sm->id) && !VehicleSnowmanSuppressed(dr.sm->id))
       spots.push_back({dr.sm->id, dr.base, World::MonitorIndexAt(monitors, dr.base.x, dr.base.y - 1)});
   actors.update(now, static_cast<float>(std::min(0.1, now - prevSimTime)), monitors, spots);
   railCrew.observe(actors.train(), monitors, decorDt, c.settings.extras.train);
@@ -2193,27 +2236,10 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
   targets.reserve(snowmenDraw.size()+1);
   for(const auto& dr:snowmenDraw) {
     if(!dr.sm || dr.recovering || deadSnowmen.count(dr.sm->id))continue;
+    const auto* fd=FrostSource(dr.sm->id);
     targets.push_back({*dr.sm,dr.base,dr.height,dr.build,dr.dress,dr.wobble,dr.surfaceId,
-                       World::MonitorIndexAt(monitors,dr.base.x,dr.base.y-1.f),false,dr.carried});
+                       World::MonitorIndexAt(monitors,dr.base.x,dr.base.y-1.f),fd!=nullptr,dr.carried,fd?fd->color:-1});
   }
-  // The special V9 preset remains the exact FreeDecor slot and original ID.
-  // Synthesise a transient physical silhouette only; never remove/reinsert it.
-  for(const auto& item:d.free) {
-    if(!IsFrostSlot(item.frostSlot) || kFrostLayout[item.frostSlot].art!=FrostArt::Snowman ||
-       deadSnowmen.count(item.id))continue;
-    const auto layoutIt=std::find_if(layoutLocal.begin(),layoutLocal.end(),
-                                    [&](const DecorLayoutItem& it){return it.id==item.id && it.cls==2;});
-    if(layoutIt==layoutLocal.end())continue;
-    const int monitor=World::MonitorIndexAt(monitors,layoutIt->baseX,layoutIt->baseY-1.f);
-    if(monitor<0)continue;
-    const auto& mon=monitors[static_cast<size_t>(monitor)];
-    const auto pose=PlaceFrost(item,mon.work,mon.scale,std::max(0.,now-frostEpoch),c.reducedMotion);
-    SnowmanDecor art;
-    art.id=item.id;art.free=true;art.hat=1;art.scarf=art.hatColor=std::max(0,item.color);
-    targets.push_back({std::move(art),{pose.anchor.x,pose.anchor.y+4.f*pose.scale},165.f*pose.scale,
-                       1.f,99.f,0.f,0,monitor,true,false,item.color});
-  }
-
   auto onMonitor=[&](const Surface& surface,int monitor) {
     return World::MonitorIndexAt(monitors,static_cast<float>(surface.rect.left)+surface.rect.width()*.5f,
                                  static_cast<float>(surface.rect.top)+surface.rect.height()*.5f)==monitor;
@@ -2304,7 +2330,7 @@ void Engine::Impl::UpdateKnocks(double now, float dt) {
           hit->kind==SnowmanVehicle::Train?"train":"plow",
           target.frost?"frost":target.carried?"carried":target.sm.rBottom>0.01f?"rolled":target.sm.free?"free":"anchored",
           hit->direction,hit->speed);
-    if(!target.frost) {
+    if(!target.frost || target.carried) {
       // Finish the original build after reconstruction; do not reset its
       // persistent dimensions, anchor, decoration variant or identifier.
       auto& rt=smRt[id];
@@ -2361,9 +2387,10 @@ bool Engine::Impl::DrawSnowman(const SnowmanDraw& dr, const RectI& viewport, con
 bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   SnowmanRt& rt = smRt[id];
   for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->id != id || dr.recovering || deadSnowmen.count(id) || VehicleSnowmanSuppressed(id)) continue;
+    if (!dr.sm || dr.sm->id != id || dr.recovering || dr.build<.999f || deadSnowmen.count(id) || VehicleSnowmanSuppressed(id)) continue;
     rt.carry.grab(dr.base, Vec2(static_cast<float>(pt.x), static_cast<float>(pt.y)));
-    rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
+    if(opts.diagnostics)Log("snowman hand grab: id=%u source=%s",id,FrostSource(id)?"frost":dr.sm->free?"free":"anchored");
+    if(!FrostSource(id))rt.lean.kick(2.6f);  // the click itself rocks this snowman, and only it
     rt.hopStart = -100;
     rt.settleHold = false;
     sculpting = true;
@@ -2372,10 +2399,13 @@ bool Engine::Impl::GrabSnowman(uint32_t id, POINT pt) {
   return false;
 }
 
-bool Engine::Impl::ReleaseSnowman(Vec2 impulse) {
+bool Engine::Impl::ReleaseSnowman(Vec2 impulse,std::optional<POINT> releasePoint) {
   bool released = false;
   for (auto& entry : smRt) {
     if (!entry.second.carry.held) continue;
+    // DOWN and UP may be delivered in one frame; use the actual release
+    // sample, not a stale rendered position (or a cursor already moved on).
+    if(releasePoint)DragSnowmanOnDesktop(entry.second.carry,{float(releasePoint->x),float(releasePoint->y)},monitors);
     entry.second.carry.release(impulse);
     released = true;
   }
@@ -2391,40 +2421,19 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
     Vec2 pos;  // exact world point of the hit, read before anything is erased
   };
   std::vector<Landed> landings;
-  std::vector<uint32_t> fallen;
-  float monitorBottom = -1e9f;
-  for (const auto& m : monitors) monitorBottom = std::max(monitorBottom, static_cast<float>(m.rect.bottom));
-  for (auto& entry : smRt) {
-    const uint32_t id = entry.first;
-    SnowmanRt& rt = entry.second;
-    if (rt.carry.held) {
-      if (cursor) rt.carry.drag(Vec2(static_cast<float>(cursor->x), static_cast<float>(cursor->y)));
+  for (auto& [id,rt] : smRt) {
+    if(rt.carry.held) {
+      if(cursor)DragSnowmanOnDesktop(rt.carry,{float(cursor->x),float(cursor->y)},monitors);
+      int monitor=World::MonitorIndexAt(monitors,rt.carry.pos.x,rt.carry.pos.y-1.f);
+      if(monitor>=0 && world.monitorPaused(static_cast<size_t>(monitor))) {rt.carry={};sculpting=false;}
       continue;
     }
-    if (!rt.carry.flying) continue;
-    for (int step = 0; step < 4 && rt.carry.flying; ++step) {
-      const Vec2 prev = rt.carry.pos;
-      rt.carry.step(dt / 4.f);
-      // The base crossing an edge top lands the snowman on that surface; among
-      // several crossed edges the topmost window wins.
-      const WindowInput* edge = nullptr;
-      for (const auto& w : inputs) {
-        if (!w.isTaskbar && !w.holdsSnow) continue;
-        if (rt.carry.pos.x < static_cast<float>(w.rect.left) ||
-            rt.carry.pos.x > static_cast<float>(w.rect.right)) continue;
-        const float topY = static_cast<float>(w.rect.top);
-        if (prev.y <= topY + 12.f && rt.carry.pos.y >= topY && (!edge || w.z < edge->z)) edge = &w;
-      }
-      if (edge) {
-        landings.push_back({id, *edge, std::fabs(rt.carry.vy), rt.carry.pos});
-        rt.carry.flying = false;
-        break;
-      }
-      if (!monitors.empty() && rt.carry.pos.y > monitorBottom + 200.f) {
-        fallen.push_back(id);
-        rt.carry.flying = false;
-        break;
-      }
+    if(!rt.carry.flying)continue;
+    const int monitor=World::MonitorIndexAt(monitors,rt.carry.pos.x,rt.carry.pos.y-1.f);
+    if(monitor>=0 && world.monitorPaused(static_cast<size_t>(monitor)))continue;
+    for(int step=0;step<4 && rt.carry.flying;++step) {
+      if(const auto hit=AdvanceSnowmanDrop(rt.carry,dt*.25f,inputs,monitors))
+        landings.push_back({id,hit->edge,hit->speed,hit->point});
     }
   }
   for (const auto& landing : landings) {
@@ -2441,17 +2450,7 @@ void Engine::Impl::UpdateSnowmanCarry(float dt, std::optional<POINT> cursor) {
     if (outcome.scattered) ShatterSnowman(landing.id, *it, landing.edge, h, landing.impact, landing.pos);
     else LandSnowman(landing.id, rtIt->second, landing.edge, *it, h, landing.impact);
   }
-  for (uint32_t id : fallen) {
-    SnowmanUpdate up;
-    up.id = id;
-    up.removed = true;
-    {
-      std::lock_guard<std::mutex> lock(mu);
-      updates.push_back(up);
-    }
-    smRt.erase(id);
-  }
-  if ((!landings.empty() || !fallen.empty()) && notify) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
+  if (!landings.empty() && notify) PostMessageW(notify, WM_APP_DECOR_UPDATE, 0, 0);
 }
 
 void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& edge, const SnowmanDecor& sm,
@@ -2467,7 +2466,8 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
   rt.settleHold = true;
   rt.settleAt = world.now();
   rt.settleRel = width > 1.f ? clampf((x - static_cast<float>(edge.rect.left)) / width, 0.05f, 0.95f) : 0.5f;
-  rt.bound = reinterpret_cast<HWND>(static_cast<uintptr_t>(edge.id));
+  rt.bound=edge.isTaskbar?nullptr:reinterpret_cast<HWND>(static_cast<uintptr_t>(edge.id));
+  rt.anchorHwnd=edge.isTaskbar?0:edge.id;
   rt.anchorTaskbar = edge.isTaskbar;
   {
     std::lock_guard<std::mutex> lock(mu);
@@ -2477,11 +2477,19 @@ void Engine::Impl::LandSnowman(uint32_t id, SnowmanRt& rt, const WindowInput& ed
     up.anchorChanged = true;
     up.anchor.taskbar = edge.isTaskbar;
     up.anchor.hwnd = edge.isTaskbar ? 0 : edge.id;
-    up.anchor.process = sm.anchor.process;
-    up.anchor.className = sm.anchor.className;
-    up.anchor.title = sm.anchor.title;
+    up.landed=true;
+    const int monitor=World::MonitorIndexAt(monitors,x,float(edge.rect.top)-1.f);
+    if(monitor>=0) up.monitor=monitors[static_cast<size_t>(monitor)].id;
+    if(!edge.isTaskbar) for(size_t i=0;i<inputs.size();++i) if(inputs[i].id==edge.id) {
+      up.anchor.process=inputSrc[i]->process;up.anchor.className=inputSrc[i]->className;up.anchor.title=inputSrc[i]->title;
+      break;
+    }
+    // Advance our private render model in the very same frame; the UI
+    // applies this exact change to the persisted roster asynchronously.
+    ApplySnowmanUpdate(d,up);
     updates.push_back(up);
   }
+  if(opts.diagnostics)Log("snowman hand land: id=%u speed=%.0f dip/s",id,impactSpeed);
   // The snowman presses the drift under its weight and rocks the pile.
   const SnowmanBalls sizes = SnowmanBallSizes(sm, height);
   if (const Surface* s = world.surface(edge.id))
@@ -2498,31 +2506,16 @@ void Engine::Impl::ShatterSnowman(uint32_t id, const SnowmanDecor& sm, const Win
   // The crater and the splat use the same speed-driven dent as thrown balls.
   SnowballRollState stamp;
   stamp.surface = edge.id;
+  stamp.collectedVolume=sm.collectedSnow;
+  stamp.sweptVolume=sm.sweptSnow;
   stamp.radius = std::max(4.f, sizes.radius[0]);
   stamp.localX = base.x - static_cast<float>(edge.rect.left);
-  world.breakSnowball(stamp, base, {0.f, impactSpeed}, id * 2654435761u, ballDebris);
-  // The rolled balls come back with their real radii around the hit point.
-  ScatteredBall scatter[3];
-  const int n = SnowmanScatterBalls(sm, height, base, static_cast<float>(edge.rect.left),
-                                    static_cast<float>(edge.rect.width()), scatter);
-  for (int i = 0; i < n; ++i) {
-    Ball b;
-    b.id = nextBallId++;
-    b.surface = edge.id;
-    b.area = kPi * scatter[i].radius * scatter[i].radius;
-    b.radius0 = b.radius = scatter[i].radius;
-    b.localX = scatter[i].localX;
-    b.flightX = scatter[i].flightX;
-    b.y = scatter[i].y;
-    b.falling = true;
-    b.vx = scatter[i].vx;
-    b.vy = scatter[i].vy;
-    b.sinkOffset = 0.f;
-    balls.push_back(b);
-    tower.ensure(b.id, b.localX, b.radius);
-  }
+  world.breakSnowball(stamp, base, {0.f, impactSpeed*edge.scale}, id * 2654435761u, ballDebris);
+  // Dust and clothes are one-way debris: never enter 'balls' or the tower
+  // graph. Physics cannot build a replacement snowman from this impact.
   world.puff(base, 26, ScaleAtPoint(static_cast<int>(base.x), static_cast<int>(base.y) - 1));
   // The clothes and parts become physical pieces at the spots they occupied.
+  if(opts.diagnostics)Log("snowman hand shatter: id=%u speed=%.0f dip/s",id,impactSpeed);
   auto props = SpawnSnowmanProps(sm, base, height, id * 2654435761u);
   propDebris.insert(propDebris.end(), props.begin(), props.end());
   if (propDebris.size() > 120) propDebris.erase(propDebris.begin(), propDebris.end() - 120);
@@ -2553,7 +2546,9 @@ void Engine::Impl::UpdatePropDebris(float dt) {
       const float top = World::SurfaceY(*s, p.pos.x);
       if (top >= p.pos.y - 2.f) floorY = std::min(floorY, top);
     }
-    if (floorY > 1e8f) floorY = p.pos.y + 4000.f;  // nothing below: it falls away
+    for(const auto& m:monitors) if(m.rect.containsF(p.pos.x,std::min(p.pos.y,float(m.rect.bottom-1))))
+      floorY=std::min(floorY,float(m.work.bottom));
+    if (floorY > 1e8f) floorY = p.pos.y + 4000.f;  // outside every display
     AdvanceSnowmanProp(p, dt, floorY);
   }
   std::erase_if(propDebris, [](const SnowmanProp& p) { return p.life >= p.maxLife; });
@@ -2965,7 +2960,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     // drawn after the tree loop so they overlap trees when placed on top.
     for (const auto& fd : d.free) {
       for (const auto& it : layoutLocal) {
-        if (it.cls != 2 || it.id != fd.id) continue;
+        if (it.cls != 2 || !it.visible || it.id != fd.id) continue;
         if (!ov.rect.containsF(it.baseX, it.baseY)) continue;
         if (IsFrostSlot(fd.frostSlot)) {
           dc->PushAxisAlignedClip(D2D1::RectF(float(ov.work.left),float(ov.work.top),float(ov.work.right),float(ov.work.bottom)),D2D1_ANTIALIAS_MODE_ALIASED);
@@ -2973,7 +2968,14 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
           if(kFrostLayout[fd.frostSlot].art==FrostArt::Snowman) {
             if(const auto e=snowmanIdleEpoch.find(fd.id);e!=snowmanIdleEpoch.end())epoch=e->second;
           }
-          decorR.frost.piece(fd,ov.work,ov.scale,std::max(0.,now-epoch),f.reducedMotion,c.decorateMode && c.hoverId==fd.id);
+          if(IsFrostSnowman(fd)) {
+            const auto itDraw=std::find_if(snowmenDraw.begin(),snowmenDraw.end(),[&](const auto& dr){return dr.sm->id==fd.id;});
+            if(itDraw!=snowmenDraw.end())
+              decorR.frost.draw(FrostArt::Snowman,std::max(0.,now-epoch),f.reducedMotion,it.baseX,it.baseY,
+                                 SnowmanFrostScale(itDraw->height),0,false,false,fd.color);
+            if(c.decorateMode && c.hoverId==fd.id)
+              dc->DrawRectangle(D2D1::RectF(it.left,it.top,it.right,it.bottom),brush(D2D1::ColorF(0x8cd9ff,.8f)),ov.scale);
+          } else decorR.frost.piece(fd,ov.work,ov.scale,std::max(0.,now-epoch),f.reducedMotion,c.decorateMode && c.hoverId==fd.id);
           dc->PopAxisAlignedClip();content=true;continue;
         }
         decorR.DrawFreeDecor(f, fd, D2D1::Point2F(it.baseX, it.baseY), it.height,
@@ -2984,7 +2986,7 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
     // Window-anchored snowmen still use the host edge for physics and placement.
     // Paint them here too: a native pile canvas sits above its own HWND and
     // would put the snowman over apps below that host in the z-order.
-    for (const auto& dr : snowmenDraw) content = DrawSnowman(dr, ov.rect, f) || content;
+    for (const auto& dr : snowmenDraw) if(!FrostSource(dr.sm->id)) content = DrawSnowman(dr, ov.rect, f) || content;
     for (const auto& w : inputs) {
       if (!w.isTaskbar) continue;
       const auto drawTaskbarDecor = [&]() {
@@ -3243,32 +3245,37 @@ bool IsAbove(HWND candidate, HWND lower) {
 }  // namespace
 
 void Engine::Impl::PublishSnowballHits() {
-  if (opts.harness || c.decorateMode || c.paused || !c.settings.extras.snowballs) {
+  if (opts.harness || c.decorateMode || c.paused) {
     snowballHits.store(nullptr);
     return;
   }
   auto hits = std::make_shared<SnowballHitSnapshot>();
   hits->visibleMonitors = visibleCanvasMonitors;
+  hits->menus=menuRects;hits->bodies=sceneMask;
+  for(const auto& w:inputs)if(w.isTaskbar)hits->taskbars.push_back(w.rect);
   for (const Surface* s : world.drawOrder()) {
     if (!s->isTaskbar) continue;
-    hits->taskbars.push_back(s->rect);
-    if (s->pile.peak() >= 2.f)
+    if (c.settings.extras.snowballs && s->pile.peak() >= 2.f)
       hits->edges.push_back({s->rect, s->pile.width(), s->pile.step(), s->pile.heights()});
   }
   for (const auto& b : balls) {
+    if(!c.settings.extras.snowballs)break;
     const uint64_t host = BallCanvasHost(b);
     const auto* support = world.surface(host);
     if (!host || (support && support->isTaskbar))
       hits->balls.push_back({b.id, DrawBallPosition(b, world.now()), b.radius, host});
   }
-  for (const auto& dr : snowmenDraw) {
-    if (!dr.sm || dr.sm->free || dr.recovering) continue;  // recovering snow is click-through
+  // The packed preset is painted in the free-decoration pass, below the
+  // ordinary snowmen; hit order must mirror the two draw passes.
+  for(bool preset:{true,false}) for (const auto& dr : snowmenDraw) {
+    if (!dr.sm || (FrostSource(dr.sm->id)!=nullptr)!=preset || dr.recovering || dr.build<.999f) continue;
     if (deadSnowmen.count(dr.sm->id) || VehicleSnowmanSuppressed(dr.sm->id)) continue; // no clickable ghost
-    const float angle = c.reducedMotion ? 0.f : dr.wobble;
+    const float angle = c.reducedMotion || preset ? 0.f : dr.wobble;
     hits->snowmen.push_back({dr.sm->id,
                             MakeSnowmanHitShape(*dr.sm, dr.base, dr.height, angle, dr.build, dr.dress)});
   }
   for (const auto& w : inputs) {
+    if(!c.settings.extras.snowballs)break;
     const auto host = reinterpret_cast<HWND>(static_cast<uintptr_t>(w.id));
     const auto canvas = canvases.find(host);
     if (canvas == canvases.end() || !canvas->second.hwnd || canvas->second.paint.bounds.empty()) continue;
@@ -3317,10 +3324,13 @@ bool Engine::Impl::CanCaptureSnowballPress(POINT pt, SnowballClick& click) const
   }
   // The overlay itself is HTTRANSPARENT. The low-level hook claims presses
   // only on the drawn balls and compact hat, leaving gaps for native input.
-  for (const auto& smHit : hits->snowmen) {
-    if (!smHit.shape.contains(point)) continue;
-    if (desktopCovered(0)) break;
-    click.snowman = smHit.id;
+  for (auto it=hits->snowmen.rbegin();it!=hits->snowmen.rend();++it) {
+    if (!it->shape.contains(point)) continue;
+    if (InsideDesktopBody(hits->bodies,pt.x,pt.y) ||
+        std::any_of(hits->menus.begin(),hits->menus.end(),[&](RectI r){return r.contains(pt.x,pt.y);}) ||
+        std::any_of(hits->taskbars.begin(),hits->taskbars.end(),[&](RectI r){return r.contains(pt.x,pt.y);}) ||
+        desktopCovered(0)) break;
+    click.snowman = it->id;
     return true;
   }
 
@@ -3461,7 +3471,9 @@ void Engine::Impl::MoveTowerPress(float pointerX) {
 
 bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
   const auto pt = click.point;
-  if (c.decorateMode || c.paused || !c.settings.extras.snowballs) return false;
+  if (c.decorateMode || c.paused) return false;
+  if (click.msg==WM_LBUTTONUP && ReleaseSnowman(click.impulse,pt)) return true;
+  if (!click.snowman && !c.settings.extras.snowballs) return false;
   if (click.msg == WM_LBUTTONDOWN) {
     if (!pt) return false;
     if (click.snowman) return GrabSnowman(click.snowman, *pt);
@@ -3527,7 +3539,7 @@ bool Engine::Impl::OnSnowballMouse(const SnowballClick& click) {
   sculpting = false;
   // A carried snowman is released with the same flick the balls use: a gentle
   // drop falls straight down, a flick throws it.
-  if (ReleaseSnowman(click.impulse)) return true;
+
   if (towerPressId != 0) {
     Ball* root = TowerRoot(FindBall(std::exchange(towerPressId, 0)));
     if (root && pt) {
@@ -3609,6 +3621,10 @@ void Engine::Impl::SpawnSnowmanFromTower(Ball& base, double now) {
   sp.relX = s->pile.width() > 1.f ? std::clamp(base.localX / s->pile.width(), 0.f, 1.f) : 0.5f;
   sp.scale = H / (92.f * std::max(0.1f, s->scale));
   sp.taskbar = s->isTaskbar;
+  for(const Ball& part:balls) if(part.id==base.id || part.id==midId || part.id==topId) {
+    sp.collectedSnow+=static_cast<float>(part.collectedVolume);
+    sp.sweptSnow+=static_cast<float>(part.sweptVolume);
+  }
   sp.layers = layers;
   sp.fBottom = base.radius / H;
   sp.fMiddle = layers == 3 ? midR / H : 0.f;
@@ -3716,26 +3732,23 @@ void Engine::Impl::UpdateSnowball(double now, float dt, std::optional<POINT> cur
     else if (click.msg == WM_LBUTTONUP) rejectedClickTarget = nullptr;
   }
   frameClicks.clear();
+  if (!c.decorateMode && !c.paused) {
+    UpdateSnowmanCarry(dt,cursor);
+    UpdatePropDebris(dt);
+    for (auto& d : ballDebris) AdvanceDebris(d,dt);
+    std::erase_if(ballDebris,[](const BallDebris& d){return d.life>=d.maxLife;});
+  }
   if (c.decorateMode || c.paused || !c.settings.extras.snowballs) {
     for (auto& b : balls) {
       b.held = false;
       if (!c.paused) b.falling = false;
     }
-    for (auto& entry : smRt) {
-      entry.second.carry.held = false;   // never carry a snowman in a paused frame
-      entry.second.carry.flying = false;
-    }
+    if(c.decorateMode || c.paused) for(auto& entry:smRt)entry.second.carry={};
     towerPressId = 0;
-    sculpting = false;
+    sculpting=std::any_of(smRt.begin(),smRt.end(),[](const auto& entry){return entry.second.carry.held;});
     return;
   }
   if (pointerX) MoveTowerPress(*pointerX);
-  UpdateSnowmanCarry(dt, cursor);
-  UpdatePropDebris(dt);
-
-  // Advance only existing particles. New impacts get a full first frame.
-  for (auto& d : ballDebris) AdvanceDebris(d, dt);
-  std::erase_if(ballDebris, [](const BallDebris& d) { return d.life >= d.maxLife; });
   goneBalls.clear();
   uint32_t towerSpawn = 0;  // deferred: erasing balls inside the loop is unsafe
   for (auto& b : balls) {
@@ -4146,6 +4159,13 @@ void Engine::Impl::Run() {
     LogStats();
     if (!any) {
       snowballHits.store(nullptr);
+      for(auto& entry:smRt)entry.second.carry={};
+      {
+        std::lock_guard<std::mutex> lock(clickMutex);
+        clicks.clear(); // never apply a pre-lock/sleep grab on the next visible frame
+      }
+      towerPressId=0;
+      sculpting=false;
       // Every overlay hidden (snow off, fullscreen app, locked): no simulation,
       // no drawing; wake on a config change or once a second.
       ++stats.hiddenWaits;

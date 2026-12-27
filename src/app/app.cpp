@@ -1650,7 +1650,7 @@ LRESULT App::HandleCatcher(HWND h, UINT m, WPARAM w, LPARAM l) {
                                 static_cast<float>(work.right) - 10.f * dpi);
               float by = clampf(static_cast<float>(pt.y) - dragOffY_, static_cast<float>(work.top) + 10.f * dpi,
                                 static_cast<float>(work.bottom) - 10.f * dpi);
-              if (IsFrostSlot(fr.frostSlot)) fr.frostMoved=true;
+              if (IsFrostSlot(fr.frostSlot)) { fr.frostMoved=true; fr.snowmanAttached=false; }
               fr.monitor = Narrow(mi2.szDevice);
               fr.nx = clampf((bx - static_cast<float>(work.left)) / static_cast<float>(std::max(1, work.width())), 0.01f, 0.99f);
               fr.ny = clampf((by - static_cast<float>(work.top)) / static_cast<float>(std::max(1, work.height())), 0.01f, 0.99f);
@@ -1787,33 +1787,14 @@ LRESULT App::Handle(HWND h, UINT m, WPARAM w, LPARAM l) {
         SnowmanDecor s = MakeSnowmanFromBalls(state_.decor.nextId++, sp.scale, clampf(sp.relX, 0.05f, 0.95f),
                                               sp.fBottom, sp.fMiddle, sp.fTop, sp.layers, color, color);
         s.free = false;
+        s.collectedSnow = sp.collectedSnow;
+        s.sweptSnow = sp.sweptSnow;
         s.anchor.taskbar = sp.taskbar;
         s.anchor.hwnd = sp.surface;
         state_.decor.snowmen.push_back(s);
         changed = true;
       }
-      for (const auto& up : ups) {
-        if (up.removed) {  // shattered on the drift or fell off the screen
-          const auto before = state_.decor.snowmen.size();
-          std::erase_if(state_.decor.snowmen, [&](const SnowmanDecor& s) { return s.id == up.id; });
-          changed = changed || state_.decor.snowmen.size() != before;
-          continue;
-        }
-        for (auto& s : state_.decor.snowmen) {
-          if (s.id != up.id) continue;
-          if (std::fabs(s.relX - up.relX) > 1e-4f) {
-            s.relX = up.relX;
-            changed = true;
-          }
-          if (up.anchorChanged && (s.anchor.taskbar != up.anchor.taskbar ||
-                                   s.anchor.hwnd != up.anchor.hwnd || s.anchor.title != up.anchor.title)) {
-            s.anchor.taskbar = up.anchor.taskbar;
-            s.anchor.hwnd = up.anchor.hwnd;
-            s.anchor.title = up.anchor.title;
-            changed = true;
-          }
-        }
-      }
+      for (const auto& up:ups) changed=ApplySnowmanUpdate(state_.decor,up) || changed;
       if (changed) {
         PushDecor();
         ScheduleSave();

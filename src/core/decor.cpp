@@ -700,11 +700,12 @@ void SnowmanCarry::release(Vec2 impulse) {
   vy = impulse.y;
 }
 
-void SnowmanCarry::step(float dt) {
+void SnowmanCarry::step(float dt,float dpi) {
   if (!flying || dt <= 0.f) return;
-  vy += kSnowmanGravity * dt;
-  pos.x += vx * dt;
-  pos.y += vy * dt;
+  const float g=kSnowmanGravity*dpi;
+  pos.x+=vx*dt;
+  pos.y+=(vy+.5f*g*dt)*dt;
+  vy+=g*dt;
 }
 
 SnowmanBalls SnowmanBallSizes(const SnowmanDecor& sm, float height) {
