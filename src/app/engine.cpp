@@ -283,7 +283,7 @@ struct Engine::Impl {
   std::unordered_map<uint32_t, double> treeGrow;
   // Optional PNG overrides from <exe dir>\assets (see assets/README.md).
   struct Sprites {
-    ComPtr<ID2D1Bitmap1> tree, train;
+    ComPtr<ID2D1Bitmap1> train;
   } sprites;
   void LoadSprites();
   ComPtr<ID2D1Bitmap1> LoadPng(const std::wstring& path);
@@ -770,7 +770,6 @@ void Engine::Impl::LoadSprites() {
   sprites = Sprites();
   if (opts.harness) return;
   std::wstring dir = ExeDir() + L"\\assets\\";
-  sprites.tree = LoadPng(dir + L"tree.png");
   sprites.train = LoadPng(dir + L"train.png");
 }
 
@@ -3001,13 +3000,9 @@ bool Engine::Impl::RenderOverlay(Overlay& ov, const FrameTiming& ft) {
         TreeDecor td = t;
         auto g = treeGrow.find(t.id);
         td.grow = g == treeGrow.end() || g->second < 0 ? 1.f : clampf(static_cast<float>((now - g->second) / 1.5), 0.f, 1.f);
-        gfx::DecorFrame tf = f;
-        if (sprites.tree && td.foliageColor < 0) {
-          float k = easeOutCubic(td.grow);
-          DrawSprite(sprites.tree.Get(), it.baseX, it.baseY, it.height * k, false, 0.f, 1.f);
-          tf.treeBodyFromSprite = true;
-        }
-        decorR.DrawTree(tf, td, D2D1::Point2F(it.baseX, it.baseY), it.height, c.decorateMode && c.hoverId == t.id);
+        // Tree artwork (including custom attachments) is owned by DecorRenderer.
+        // Do not draw an external legacy tree body behind it.
+        decorR.DrawTree(f, td, D2D1::Point2F(it.baseX, it.baseY), it.height, c.decorateMode && c.hoverId == t.id);
         content = true;
       }
     }

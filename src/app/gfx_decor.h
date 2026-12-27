@@ -21,7 +21,6 @@ struct DecorFrame {
   const Theme* theme = nullptr;
   float night = 0;            // 0 day .. 1 night (lights glow stronger)
   float dpiScale = 1;         // monitor DPI / 96
-  bool treeBodyFromSprite = false;  // a PNG tree was drawn: only ornaments, lights, star
 };
 
 class DecorRenderer {
@@ -32,7 +31,7 @@ class DecorRenderer {
   bool DrawFrostSnowmanPart(FrostSnowmanPart part, Vec2 pivot, float scale, float angle=0, int palette=-1, float alpha=1, bool sculpted=false);
   FrostRenderer frost;
 
-  // base = bottom centre of the trunk, height = full tree height in px
+  // base = authored (74,179) DIP anchor, height = full tree frame height in px
   // (star included). Tree width = TreeWidth(height) (core/decor.h);
   // ornaments use TreeLocalToScreen(u, v) for placement.
   void DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_POINT_2F base, float height, bool highlight);
@@ -104,8 +103,6 @@ class DecorRenderer {
   ComPtr<ID2D1StrokeStyle> roundCap_;   // round caps + joins for outlines and limbs
   ComPtr<ID2D1StrokeStyle> candyDash_;  // flat dashes for candy-cane stripes
   // Unit-space geometries (tree: 1 unit = tree height, x centred, y up = negative).
-  ComPtr<ID2D1PathGeometry> treeTier_[3];
-  ComPtr<ID2D1PathGeometry> treeFrost_[3];
   ComPtr<ID2D1PathGeometry> garland_[3];
   ComPtr<ID2D1PathGeometry> star_;
   ComPtr<ID2D1PathGeometry> candy_;

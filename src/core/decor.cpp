@@ -1,5 +1,6 @@
 #include "frost_snowman.h"
 #include "decor.h"
+#include "frost_tree_parts.h"
 #include "snowball.h"
 
 #include <algorithm>
@@ -8,16 +9,59 @@
 
 namespace snow {
 
-float TreeWidth(float height) { return 0.72f * height; }
+namespace {
+const std::array<Vec2,6> kAuthoredBaubleCenters{{{50,147},{80,153},{111,141},{51,104},{87,107},{82,72}}};
+constexpr std::array<int,6> kAuthoredBaubleColors{0,2,8,2,0,2};
+}
+float TreeWidth(float height) { return kTreeArtWidth / kTreeArtHeight * height; }
 
-TreeBox TreeBounds(Vec2 base, float height) {
-  float w = TreeWidth(height);
-  return {base.x - w / 2, base.y - height, base.x + w / 2, base.y};
+Vec2 TreeUnitPoint(float u,float v) {
+  return {(u*kTreeArtWidth-kTreeArtAnchorX)/kTreeArtHeight,
+          v-kTreeArtAnchorY/kTreeArtHeight};
+}
+Vec2 TreeTopperPoint() { return TreeUnitPoint(69.5f/kTreeArtWidth,22.5f/kTreeArtHeight); }
+
+TreeBox TreeBounds(Vec2 base,float height) {
+  const float s=height/kTreeArtHeight;
+  return {base.x-kTreeArtAnchorX*s,base.y-kTreeArtAnchorY*s,
+          base.x+(kTreeArtWidth-kTreeArtAnchorX)*s,base.y+(kTreeArtHeight-kTreeArtAnchorY)*s};
 }
 
-bool TreeFoliageContains(float u, float v) {
-  if (v < 0.10f || v > 0.86f) return false;
-  return std::fabs(u - 0.5f) <= 0.49f * (v - 0.08f) / 0.78f;
+bool TreeBodyContains(float u,float v) {
+  if(!std::isfinite(u)||!std::isfinite(v)||u<0.f||u>=1.f||v<0.f||v>=1.f) return false;
+  const int x=std::min(147,int(u*kTreeArtWidth)),y=std::min(183,int(v*kTreeArtHeight));
+  return ((kTreeBodyMask[y][x/32]>>(x%32))&1u)!=0;
+}
+bool TreeFoliageContains(float u,float v) {
+  // The supplied SVG tips end before the bottommost exposed trunk. Its mask
+  // keeps clicks/ornaments out of the transparent rectangular padding.
+  return v<169.f/kTreeArtHeight && TreeBodyContains(u,v);
+}
+
+void AddAuthoredTreeDefaults(TreeDecor& tree) {
+  if(tree.star || !tree.ornaments.empty()) return;
+  tree.star=true;
+  for(size_t i=0;i<kAuthoredBaubleCenters.size();++i) {
+    Ornament ball;
+    ball.u=kAuthoredBaubleCenters[i].x/kTreeArtWidth;
+    ball.v=kAuthoredBaubleCenters[i].y/kTreeArtHeight;
+    ball.color=kAuthoredBaubleColors[i];
+    ball.authoredTreeBall=int(i);
+    tree.ornaments.push_back(ball);
+  }
+}
+
+bool HasUnmodifiedAuthoredTreeArt(const TreeDecor& t) {
+  if(!t.star || t.lights || t.starColor>=0 || t.foliageColor>=0 ||
+      std::fabs(t.starScale-1.f)>.0001f || t.ornaments.size()!=kAuthoredBaubleCenters.size()) return false;
+  for(size_t i=0;i<t.ornaments.size();++i) {
+    const auto& o=t.ornaments[i];
+    if(o.kind!=OrnamentKind::Bauble || o.authoredTreeBall!=int(i) ||
+       std::fabs(o.u-kAuthoredBaubleCenters[i].x/kTreeArtWidth)>.0001f ||
+       std::fabs(o.v-kAuthoredBaubleCenters[i].y/kTreeArtHeight)>.0001f ||
+       std::fabs(o.scale-1.f)>.0001f || o.paletteColor>=0) return false;
+  }
+  return true;
 }
 
 Vec2 TreeLocalToScreen(Vec2 base, float height, float u, float v) {
@@ -167,7 +211,7 @@ SnowmanBox SnowmanBounds(Vec2 base,float height,const SnowmanDecor& sm){
 }
 
 float SnowmanHeightPx(float scale, float dpiScale) { return 92.f * scale * dpiScale; }
-float TreeHeightPx(float scale, float dpiScale) { return 230.f * scale * dpiScale; }
+float TreeHeightPx(float scale, float dpiScale) { return kTreeArtHeight * scale * dpiScale; }
 
 std::string NormalizeTitle(const std::string& title) {
   std::string s;
@@ -524,18 +568,18 @@ RectI FreeDecorBounds(const FreeDecor& item, Vec2 c, float size) {
 Vec2 TreeGarlandPoint(int row, float along) {
   constexpr float heights[] = {0.25f, 0.47f, 0.71f};
   constexpr float sag[] = {0.045f, 0.058f, 0.070f};
-  const float w = 0.9f * (0.49f * 0.72f / 0.78f) * (heights[row] - 0.08f);
-  return {w * (2.f * along - 1.f), heights[row] + sag[row] * 4.f * along * (1.f - along) - 1.f};
+  const float w = 0.9f * (0.49f * (kTreeArtWidth/kTreeArtHeight) / 0.78f) * (heights[row] - 0.08f);
+  return {w * (2.f * along - 1.f), heights[row] + sag[row] * 4.f * along * (1.f - along) - kTreeArtAnchorY/kTreeArtHeight};
 }
 
 int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point) {
   if (height <= 0.f) return kWholeDecor;
   const Vec2 p = (point - base) * (1.f / height);
-  if (tree.star && DecorStarHit((p - Vec2(0.f, -0.94f)) * (1.f / (0.052f * tree.starScale))))
+  if (tree.star && DecorStarHit((p - TreeTopperPoint()) * (1.f / (0.105f * tree.starScale))))
     return kTreeStar;
   for (size_t i = tree.ornaments.size(); i-- > 0;) {
     const auto& o = tree.ornaments[i];
-    const Vec2 d = (p - Vec2((o.u - 0.5f) * 0.72f, o.v - 1.f)) * (1.f / o.scale);
+    const Vec2 d = (p - TreeUnitPoint(o.u,o.v)) * (1.f / o.scale);
     const float flip = (i & 1) ? -1.f : 1.f;
     if (o.kind == OrnamentKind::CandyCane ? CandyCaneHit({d.x * flip / 0.09f + 0.25f, d.y / 0.09f})
                                         : EllipseHit(d, {}, 0.035f, 0.035f))
@@ -570,11 +614,11 @@ RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, flo
             static_cast<int>(std::ceil(pivot.y + 0.33f * scale))};
   }
   if (attachment == kTreeStar && tree.star) {
-    point = {0.f, -0.94f};
-    r = 0.062f * tree.starScale;
+    point = TreeTopperPoint();
+    r = 0.105f * tree.starScale;
   } else if (attachment >= 0 && static_cast<size_t>(attachment) < tree.ornaments.size()) {
     const auto& o = tree.ornaments[static_cast<size_t>(attachment)];
-    point = {(o.u - 0.5f) * 0.72f, o.v - 1.f};
+    point = TreeUnitPoint(o.u,o.v);
     r = 0.058f * o.scale;
   } else {
     return {};

@@ -46,6 +46,7 @@ struct Ornament {
   int color = 0;             // index into the theme ornament palette
   int paletteColor = -1;     // direct decor swatch; -1 keeps the legacy theme colour
   float scale = 1.f;
+  int authoredTreeBall = -1;  // -1 custom/legacy ornament; 0..5 supplied Snowday bauble layer
 };
 
 struct TreeDecor {
@@ -307,7 +308,7 @@ float PlacedDecorScale(const DecorState& state, DecorSelection selection);
 bool ResizePlacedDecor(DecorState& state, DecorSelection selection, float steps);
 bool ErasePlacedDecor(DecorState& state, DecorSelection selection);
 inline constexpr std::array<int, 3> kTreeGarlandBulbs{5, 7, 9};
-inline constexpr float kTreeGarlandPivotY = -0.52f;
+inline constexpr float kTreeGarlandPivotY = -0.52f + 5.f/184.f;
 Vec2 TreeGarlandPoint(int row, float along);
 int HitTreeAttachment(const TreeDecor& tree, Vec2 base, float height, Vec2 point);
 RectI TreeAttachmentBounds(const TreeDecor& tree, int attachment, Vec2 base, float height);
@@ -317,7 +318,13 @@ struct DecorSelectionLayout {
 };
 DecorSelectionLayout LayoutDecorSelection(RectI object, RectI work, float dpi);
 
-// Tree geometry: base = bottom centre of the trunk; height in px.
+// Tree geometry: full transparent frame in logical DIP, anchored exactly as Frost V9.
+inline constexpr float kTreeArtWidth=148.f, kTreeArtHeight=184.f, kTreeArtAnchorX=74.f, kTreeArtAnchorY=179.f;
+// The unit coordinates of an ornament and the supplied topper, relative to the anchor.
+Vec2 TreeUnitPoint(float u,float v);
+Vec2 TreeTopperPoint();
+void AddAuthoredTreeDefaults(TreeDecor& tree);
+bool HasUnmodifiedAuthoredTreeArt(const TreeDecor& tree);
 struct TreeBox {
   float left, top, right, bottom;
   bool contains(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }
@@ -326,6 +333,7 @@ float TreeWidth(float height);
 TreeBox TreeBounds(Vec2 base, float height);
 // True if (u,v) lies on the foliage (where ornaments can hang).
 bool TreeFoliageContains(float u, float v);
+bool TreeBodyContains(float u,float v);
 Vec2 TreeLocalToScreen(Vec2 base, float height, float u, float v);
 bool TreeScreenToLocal(Vec2 base, float height, Vec2 p, float& u, float& v);
 
@@ -345,7 +353,7 @@ SnowmanHitShape MakeSnowmanHitShape(const SnowmanDecor& sm, Vec2 base, float hei
                                     float angle, float build, float dressSeconds);
 SnowmanBox SnowmanBounds(Vec2 base, float height,const SnowmanDecor& sm={});
 float SnowmanHeightPx(float scale, float dpiScale);  // default ~92 DIP
-float TreeHeightPx(float scale, float dpiScale);     // default ~230 DIP
+float TreeHeightPx(float scale, float dpiScale);     // default 184 DIP
 
 // Window identity matching. Score 0 = no match; higher is better.
 struct WindowIdentity {

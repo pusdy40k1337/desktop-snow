@@ -2,9 +2,7 @@
 Identical 8x8 premultiplied BGRA tiles are shared across all 1200 frames.
 The executable memory-maps these resources: no per-frame disk I/O or PNG decode.
 """
-import argparse, json, struct, io
-import xml.etree.ElementTree as ET
-import pymupdf
+import argparse, json, struct
 from pathlib import Path
 from PIL import Image
 import numpy as np
@@ -16,15 +14,16 @@ def main():
     args = parser.parse_args()
     kit, out = args.kit, args.out
     layout = json.loads((kit / 'assets/layout.json').read_text(encoding='utf8'))
-    # Drop only the author-supplied baubles and topper on an *editable* tree;
-    # the preset still uses the untouched tree.png. The first 20 SVG nodes
-    # are the trunk and the three complete snowy branches (see decor.cjs).
-    svg=ET.parse(kit/'assets/svg/tree.svg').getroot()
-    assert len(svg)==42
-    for elem in list(svg)[20:]: svg.remove(elem)
-    ET.register_namespace('', 'http://www.w3.org/2000/svg')
-    with pymupdf.open('svg',ET.tostring(svg)) as doc:
-        editable=doc[0].get_pixmap(matrix=pymupdf.Matrix(2,2),alpha=True).tobytes('png')
+    # Tree art now uses the separate Snowday RCDATA resources in the native
+    # renderer. Preserve the old 19-track dictionary ABI but never reintroduce
+    # the V9 MuPDF raster of the original clipped SVG: its shadow masks were
+    # discarded and left dark rectangular blocks. Use the corrected body
+    # layer from the pre-clipped authored SVG instead (pack_snowday_tree.py).
+    snowday = Path(__file__).parents[1]/'res/snowday_decor'
+    with Image.open(snowday/'tree-parts.png') as atlas:
+        editable = atlas.crop((0,0,592,736)).resize((296,368),Image.Resampling.LANCZOS)
+    with Image.open(snowday/'tree.png') as full:
+        full_tree = full.resize((296,368),Image.Resampling.LANCZOS)
     layout['items']['tree-bare']=dict(layout['items']['tree'])
     names = list(layout['items'])
     tiles, indexes, tracks = {}, [], []
@@ -35,9 +34,14 @@ def main():
         tracks.append((width,height,count,len(indexes)))
         for n in range(count):
             path = (kit/'assets'/'animation'/name/f'{n:03}.png' if count>1 else kit/'assets/png/2x'/f'{name}.png')
-            with Image.open(io.BytesIO(editable) if name=='tree-bare' else path) as img:
+            if name in ('tree','tree-bare'):
+                img = full_tree if name=='tree' else editable
                 assert img.size == (width,height)
                 raw = img.convert('RGBA').convert('RGBa').tobytes('raw','BGRa')
+            else:
+                with Image.open(path) as img:
+                    assert img.size == (width,height)
+                    raw = img.convert('RGBA').convert('RGBa').tobytes('raw','BGRa')
             pixels = np.frombuffer(raw, np.uint8).reshape(height,width,4)
             padded = np.pad(pixels,((0,(-height)%T),(0,(-width)%T),(0,0)))
             for tile in padded.reshape(padded.shape[0]//T,T,padded.shape[1]//T,T,4).transpose(0,2,1,3,4).reshape(-1,T*T*4):

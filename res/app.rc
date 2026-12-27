@@ -6,6 +6,8 @@ IDR_RAIL_CREW_ATLAS RCDATA "rail_crew.png"
 4311 RCDATA "snowday_snow/snowball.png"
 4312 RCDATA "snowday_snow/snow-body.png"
 4313 RCDATA "snowday_snow/snow-head.png"
+4310 RCDATA "snowday_decor/tree.png"
+4314 RCDATA "snowday_decor/tree-parts.png"
 4301 RCDATA "frost_v9/frames.bin"
 4302 RCDATA "frost_v9/dictionary.png"
 

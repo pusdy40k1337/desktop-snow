@@ -498,7 +498,7 @@ TEST(decor_tree_geometry) {
   Vec2 base(500, 900);
   float h = 230;
   TreeBox b = TreeBounds(base, h);
-  CHECK_NEAR(b.right - b.left, 0.72f * h, 1e-3);
+  CHECK_NEAR(b.right - b.left, kTreeArtWidth/kTreeArtHeight * h, 1e-3);
   float u, v;
   Vec2 p = TreeLocalToScreen(base, h, 0.3f, 0.6f);
   CHECK(TreeScreenToLocal(base, h, p, u, v));

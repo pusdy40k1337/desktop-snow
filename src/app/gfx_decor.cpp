@@ -29,14 +29,6 @@ float Hash01(int k) {
   return v - std::floor(v);
 }
 
-// ---- tree layout (units: 1 = tree height; x centred, y = v - 1) ------------
-constexpr float kSlope = 0.49f * 0.72f / 0.78f;  // foliage half-width per unit of v
-float HalfWidth(float v) { return kSlope * (v - 0.08f); }
-constexpr float kTierBottom[3] = {0.38f, 0.64f, 0.86f};
-constexpr int kTierScallops[3] = {3, 4, 5};
-constexpr float kTierDepth[3] = {0.020f, 0.024f, 0.028f};
-constexpr int kHemSeg = 10;
-constexpr uint32_t kTierGreen[3] = {0x45B368, 0x38A35A, 0x2C8F4B};
 constexpr float kTrainDesignLen = 316.f;
 
 // Santa hat (face radius = 1): the cone is shifted up so its base hides under the fur trim.
@@ -58,8 +50,6 @@ void DecorRenderer::Reset(ID2D1DeviceContext* dc, ID2D1Factory1* factory) {
   built_ = false;
   roundCap_.Reset();
   candyDash_.Reset();
-  for (auto& g : treeTier_) g.Reset();
-  for (auto& g : treeFrost_) g.Reset();
   for (auto& g : garland_) g.Reset();
   star_.Reset();
   candy_.Reset();
@@ -97,45 +87,6 @@ void DecorRenderer::ensureGeometry() {
     dp.dashStyle = D2D1_DASH_STYLE_CUSTOM;
     const float dashes[2] = {1.f, 1.f};
     fac->CreateStrokeStyle(&dp, dashes, 2, &candyDash_);
-  }
-
-  // Foliage: three full-width tiers sharing the apex, with scalloped hems; the
-  // frost is a wedge of snow lying along each hem that thickens towards the tips.
-  for (int j = 0; j < 3; ++j) {
-    const float b = kTierBottom[j], d = kTierDepth[j];
-    const int n = kTierScallops[j], total = n * kHemSeg;
-    const float cornerV = b - d;
-    const float half = HalfWidth(cornerV) + 0.008f;
-    const float apexY = 0.08f - 1.f;
-    float hx[64], hy[64];
-    for (int i = 0; i <= total; ++i) {
-      const float tt = static_cast<float>(i) / static_cast<float>(total);
-      const float sc = tt * static_cast<float>(n);
-      const float fr = sc - std::floor(sc);
-      hx[i] = half - 2.f * half * tt;
-      hy[i] = b - d + d * std::sin(kPi * fr) - 1.f;
-    }
-    PathBuilder tb(factory_);
-    tb.begin(0.f, apexY);
-    for (int i = 0; i <= total; ++i) tb.line(hx[i], hy[i]);
-    tb.end();
-    treeTier_[j] = tb.finish();
-
-    PathBuilder fb(factory_);
-    fb.begin(hx[0], hy[0]);
-    for (int i = 1; i <= total; ++i) fb.line(hx[i], hy[i]);
-    const float slopeY = (cornerV - 0.08f) / half;
-    for (int i = total; i >= 0; --i) {
-      const float ax = std::fabs(hx[i]);
-      const float ramp = smoothstep(0.30f * half, 0.95f * half, ax);
-      const float thick = 0.034f * ramp * (0.8f + 0.2f * std::sin(static_cast<float>(i) * 1.9f));
-      float yy = hy[i] - thick;
-      const float sideY = apexY + ax * slopeY;
-      if (yy < sideY) yy = sideY;
-      fb.line(hx[i], yy);
-    }
-    fb.end();
-    treeFrost_[j] = fb.finish();
   }
 
   for (int g = 0; g < 3; ++g) {
@@ -324,50 +275,25 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   const float s = height * grow;
   const float px = 1.f / s;
   const float night = clampf(f.night, 0.f, 1.f);
-  const float wu = TreeWidth(height) / height;
 
   TransformScope ts(dc_);
   ts.set(MakeM(s, 0.f, 0.f, s, base.x, base.y));
   const Painter p(dc_, brush_, roundCap_.Get());
 
-  const float tw = 0.5f * 0.14f * wu;  // half trunk width
   if (highlight) {
-    const D2D1_COLOR_F acc = Hex(0x8CD9FF);
-    for (int j = 0; j < 3; ++j) {
-      p.stroke(treeTier_[j].Get(), Fade(acc, 0.14f), 11.f * px);
-      p.stroke(treeTier_[j].Get(), Fade(acc, 0.26f), 6.f * px);
-      p.stroke(treeTier_[j].Get(), Fade(acc, 0.85f), 2.f * px);
-    }
-    p.roundedStroke(-tw, -0.17f, tw, 0.f, 0.01f, Fade(acc, 0.85f), 2.f * px);
+    // Selection feedback uses the true full-frame bounds, no legacy tier
+    // silhouette under the new image.
+    const auto b=TreeBounds({0.f,0.f},1.f);
+    p.roundedStroke(b.left,b.top,b.right,b.bottom,.012f,Hex(0x8CD9FF,.65f),1.5f*px);
   }
-
-  if (!f.treeBodyFromSprite && !frost.draw(FrostArt::TreeBare,0,true,0,0,1.f/165.f,0,false,false,tree.foliageColor)) {
-  // Trunk and the snow mound it stands in.
-  p.rounded(-tw, -0.17f, tw, 0.f, 0.01f, Hex(0x7E4F2D));
-  p.rounded(tw * 0.2f, -0.17f, tw, 0.f, 0.01f, Hex(0x000000, 0.2f));
-  p.line(-0.35f * tw, -0.14f, -0.35f * tw, -0.05f, Hex(0x4A2E19, 0.55f), 1.f * px);
-  p.line(0.1f * tw, -0.12f, 0.1f * tw, -0.03f, Hex(0x4A2E19, 0.45f), 1.f * px);
-  p.roundedStroke(-tw, -0.17f, tw, 0.f, 0.01f, Hex(0x4A2E19, 0.85f), 1.f * px);
-  p.ellipse(0.f, -0.011f, 0.095f, 0.011f, Hex(0xF2F7FF, 0.96f));
-
-  // Foliage, lowest tier first; each hem casts a soft shade on the tier below.
-  for (int j = 2; j >= 0; --j) {
-    ID2D1PathGeometry* geo = treeTier_[j].Get();
-    if (!geo) continue;
-    if (j < 2) {
-      TransformScope sh(dc_);
-      sh.set(MakeM(1.f, 0.f, 0.f, 1.f, 0.f, 0.016f));
-      p.fill(geo, Hex(0x0B3B1E, 0.30f));
-    }
-    const float topV = (j == 0) ? 0.14f : kTierBottom[j - 1];
-    const float midY = 0.5f * (topV + kTierBottom[j]) - 1.f;
-    const auto tint = tree.foliageColor >= 0 ? Darken(Hex(DecorColorRgb(tree.foliageColor)), 0.86f - 0.12f * j) :
-                                               Hex(kTierGreen[j]);
-    shadedGeometry(geo, GradKind::Shade, tint, -0.04f, midY, 0.42f, 0.26f, -0.07f, -0.05f);
-    p.stroke(geo, tree.foliageColor >= 0 ? Darken(tint, 0.58f) : Hex(0x14502B, 0.8f), 1.1f * px);
-    p.fill(treeFrost_[j].Get(), Hex(0xF4F8FF, 0.96f));
+  // Pristine trees, preset slot 13 and toolbar use the identical supplied 4x
+  // PNG. A customized ordinary tree instead draws the clean body plus its
+  // editable ornaments and topper from the exact same authored layers.
+  if(HasUnmodifiedAuthoredTreeArt(tree)) {
+    frost.draw(FrostArt::Tree,0,true,0,0,1.f/kTreeArtHeight);
+    return;
   }
-  }  // tree body (skipped when a PNG sprite replaces it)
+  if(!frost.draw(FrostArt::TreeBare,0,true,0,0,1.f/kTreeArtHeight,0,false,false,tree.foliageColor)) return;
 
   if (tree.lights) {
     TransformScope garlandScale(dc_);
@@ -397,8 +323,12 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
   const int nOrn = static_cast<int>(th.ornaments.size());
   int index = 0;
   for (const Ornament& o : tree.ornaments) {
-    const float x = (o.u - 0.5f) * wu;
-    const float y = o.v - 1.f;
+    const Vec2 point=TreeUnitPoint(o.u,o.v);
+    const float x=point.x, y=point.y;
+    if(o.kind==OrnamentKind::Bauble && o.authoredTreeBall>=0 && o.authoredTreeBall<6) {
+      frost.treePart(o.authoredTreeBall+1,x,y,o.scale/kTreeArtHeight,o.paletteColor);
+      ++index;continue;
+    }
     const D2D1_COLOR_F c = o.paletteColor >= 0 ? Hex(DecorColorRgb(o.paletteColor)) :
                                 ToD2D(th.ornaments[static_cast<size_t>(ModIdx(o.color, nOrn))]);
     FrostArt art=o.kind==OrnamentKind::CandyCane?FrostArt::Cane:FrostArt::Ball;
@@ -428,19 +358,9 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     ++index;
   }
 
-  if (tree.star) {
-    const D2D1_COLOR_F sc = tree.starColor >= 0 ? Hex(DecorColorRgb(tree.starColor)) : ToD2D(th.star);
-    const float pulse = Twinkle(f.time, 0.2f, 0.4f, f.reducedMotion, 0.6f);
-    const float R = 0.052f * tree.starScale, cx = 0.f, cy = 0.06f - 1.f;
-    glow(sc, cx, cy, 0.17f * tree.starScale, 0.17f * tree.starScale, (0.5f + 0.35f * pulse) * (0.8f + 0.2f * night));
-    if(frost.draw(FrostArt::Star,0,true,cx,cy,2*R/48.f,0,false,true,tree.starColor))return;
-    TransformScope ss(dc_);
-    ss.set(MakeM(R, 0.f, 0.f, R, cx, cy));
-    shadedGeometry(star_.Get(), GradKind::Shade, sc, 0.f, 0.f, 1.15f, 1.15f, -0.2f, -0.25f);
-    p.stroke(star_.Get(), Fade(Darken(sc, 0.55f), 0.9f), 1.f * px / R);
-    const float sp = 0.5f * pulse;
-    p.line(-1.8f, 0.f, 1.8f, 0.f, Hex(0xFFFFFF, 0.35f * sp), 0.5f * px / R);
-    p.line(0.f, -1.8f, 0.f, 1.8f, Hex(0xFFFFFF, 0.35f * sp), 0.5f * px / R);
+  if(tree.star) {
+    const Vec2 point=TreeTopperPoint();
+    frost.treePart(7,point.x,point.y,tree.starScale/kTreeArtHeight,tree.starColor);
   }
 }
 

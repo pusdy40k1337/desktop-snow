@@ -1031,8 +1031,7 @@ int App::HitItem(POINT pt, std::vector<DecorLayoutItem>& layout, bool& isTree) {
       } else if (DecorSelectionAt(it, pt).attachment == kWholeDecor) {
         float u, v;
         if (!TreeScreenToLocal(base, it.height, point, u, v)) continue;
-        const bool trunk = v >= 0.86f && std::fabs(u - 0.5f) < 0.1f;
-        if (!TreeFoliageContains(u, v) && !trunk) continue;
+        if (!TreeBodyContains(u,v)) continue;
       }
       isTree = it.cls == 0;
       return static_cast<int>(i);
@@ -1250,6 +1249,7 @@ void App::DecorClick(POINT pt) {
           break;
         }
         TreeDecor t;
+        AddAuthoredTreeDefaults(t);
         t.id = d.nextId++;
         t.monitor = monId;
         t.foliageColor = colorOr(-1);
@@ -1381,23 +1381,10 @@ void App::DecorClick(POINT pt) {
                      d.free.end());
         changed = true;
       } else if (tree) {
-        int best = -1;
-        float bestD = 0.06f;
-        for (size_t i = 0; i < tree->ornaments.size(); ++i) {
-          float du = tree->ornaments[i].u - u, dv = (tree->ornaments[i].v - v) / 0.72f;
-          float dd = std::sqrt(du * du + dv * dv);
-          if (dd < bestD) {
-            bestD = dd;
-            best = static_cast<int>(i);
-          }
-        }
-        if (best >= 0) tree->ornaments.erase(tree->ornaments.begin() + best);
-        else if (tree->star && v < 0.12f) tree->star = false;
-        else {
-          uint32_t id = tree->id;
-          d.trees.erase(std::remove_if(d.trees.begin(), d.trees.end(), [&](const TreeDecor& t) { return t.id == id; }),
-                        d.trees.end());
-        }
+        const auto& item=layout[static_cast<size_t>(hit)];
+        const int attachment=HitTreeAttachment(*tree,{item.baseX,item.baseY},item.height,
+                                              {float(pt.x),float(pt.y)});
+        ErasePlacedDecor(d,{tree->id,attachment});
         changed = true;
       } else if (man) {
         uint32_t id = man->id;

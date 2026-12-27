@@ -112,6 +112,7 @@ void Sanitize(DecorState& d) {
       o.scale = ClampDecorScale(o.scale);
       o.color = std::clamp(o.color, 0, 63);
       o.paletteColor = std::clamp(o.paletteColor, -1, kDecorColorCount - 1);
+      if(o.authoredTreeBall<0||o.authoredTreeBall>=6||o.kind!=OrnamentKind::Bauble) o.authoredTreeBall=-1;
       if (o.kind != OrnamentKind::Bauble && o.kind != OrnamentKind::CandyCane) o.kind = OrnamentKind::Bauble;
     }
     maxId = std::max(maxId, t.id);
@@ -272,6 +273,8 @@ Value ToJson(const AppState& st) {
     tv.set("x", t.nx);
     tv.set("y", t.ny);
     tv.set("scale", t.scale);
+    // Presence marks this tree as considered for the one-time missing-art migration.
+    tv.set("treeArtVersion", 1);
     tv.set("star", t.star);
     tv.set("starScale", t.starScale);
     tv.set("lights", t.lights);
@@ -288,6 +291,7 @@ Value ToJson(const AppState& st) {
       ov.set("scale", o.scale);
       ov.set("color", o.color);
       ov.set("paletteColor", o.paletteColor);
+      if(o.authoredTreeBall>=0) ov.set("authoredTreeBall",o.authoredTreeBall);
       orns.push(ov);
     }
     tv.set("ornaments", orns);
@@ -469,8 +473,15 @@ void FromJson(const Value& root, AppState& st) {
         rd(ov, "scale", o.scale);
         rd(ov, "color", o.color);
         rd(ov, "paletteColor", o.paletteColor);
+        rd(ov, "authoredTreeBall", o.authoredTreeBall);
         t.ornaments.push_back(o);
       }
+      // Old ordinary trees were created completely bare even though the toolbar
+      // showed the full design. Restore just the clearly uncustomized ones once.
+      // Preserve all existing customized attachments, colors and scales.
+      if(!tv.has("treeArtVersion") && !t.star && !t.lights && t.ornaments.empty() &&
+         t.foliageColor<0 && t.lightsColor<0 && t.starColor<0 && t.starScale==1.f && t.lightsScale==1.f)
+        AddAuthoredTreeDefaults(t);
       d.trees.push_back(std::move(t));
     }
     for (const Value& mv : decor["snowmen"].elements()) {
