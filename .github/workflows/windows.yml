@@ -190,9 +190,26 @@ jobs:
           $systemLaunchLog = Join-Path $env:RUNNER_TEMP 'setup-system32-launch.log'
           $runLog = Join-Path $env:LOCALAPPDATA 'DesktopSnow\logs\main.log'
           $systemDir = Join-Path $env:WINDIR 'System32'
-          $startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $startupSubkey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+          $startupKey = "HKCU:\$startupSubkey"
           $startupName = 'DesktopSnow'
-          $previousStartup = Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
+          function GetStartupEntry {
+            # Missing values are expected on a fresh runner. Read the key directly
+            # to distinguish an absent value from provider errors and empty data.
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($startupSubkey)
+            if ($null -eq $key) { return @{ Exists = $false; Value = $null; Kind = $null } }
+            try {
+              if ($key.GetValueNames() -notcontains $startupName) {
+                return @{ Exists = $false; Value = $null; Kind = $null }
+              }
+              return @{
+                Exists = $true
+                Value = $key.GetValue($startupName, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                Kind = $key.GetValueKind($startupName)
+              }
+            } finally { $key.Dispose() }
+          }
+          $previousStartup = GetStartupEntry
           $startupValue = "`"$exe`""
           $ev = $null
           try {
@@ -206,7 +223,7 @@ jobs:
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath 'dist\DesktopSnow.exe' -Algorithm SHA256).Hash) {
               throw 'Setup payload does not match the official release executable'
             }
-            if ((Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName) -ne $startupValue) {
+            if ((GetStartupEntry).Value -ne $startupValue) {
               throw 'The manual installer startup task did not create the expected Run value'
             }
             # The user subsequently disabled startup inside the old app.
@@ -221,7 +238,7 @@ jobs:
             $over = Start-Process $setup -ArgumentList ($quiet + @('/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS','/DSNOWRELAUNCH=1',"/LOG=`"$updateLog`"")) -PassThru
             WaitForSetup $over $updateLog
             # The legacy updater did not pass /MERGETASKS when startup was off.
-            if ($null -ne (Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue)) {
+            if ((GetStartupEntry).Exists) {
               throw 'Legacy silent handoff re-enabled startup against the user preference'
             }
             if (-not $old.HasExited) { throw 'The original process survived Setup' }
@@ -244,7 +261,7 @@ jobs:
             $app = Start-Process $exe -ArgumentList '--apply-setup', "`"$setup`"",'--no-persist' -PassThru
             if (-not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) { throw 'The in-app Setup handoff failed' }
             $after = WaitForRelaunch $app.Id $appLog
-            if ((Get-ItemPropertyValue -LiteralPath $startupKey -Name $startupName) -ne $startupValue) {
+            if ((GetStartupEntry).Value -ne $startupValue) {
               throw 'The updater did not preserve the enabled startup preference'
             }
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) { throw 'Setup did not replace the old image' }
@@ -259,10 +276,10 @@ jobs:
           } finally {
             if ($ev) { $ev.Dispose() }
             RunningDesktopSnow | Stop-Process -Force -ErrorAction SilentlyContinue
-            if ($null -eq $previousStartup) {
-              Remove-ItemProperty -LiteralPath $startupKey -Name $startupName -ErrorAction SilentlyContinue
-            } else {
-              New-ItemProperty -LiteralPath $startupKey -Name $startupName -PropertyType String -Value $previousStartup -Force | Out-Null
+            if ($previousStartup.Exists) {
+              New-ItemProperty -LiteralPath $startupKey -Name $startupName -PropertyType ($previousStartup.Kind.ToString()) -Value $previousStartup.Value -Force | Out-Null
+            } elseif ((GetStartupEntry).Exists) {
+              Remove-ItemProperty -LiteralPath $startupKey -Name $startupName
             }
           }
 
