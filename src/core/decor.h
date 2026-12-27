@@ -46,7 +46,7 @@ struct Ornament {
   int color = 0;             // index into the theme ornament palette
   int paletteColor = -1;     // direct decor swatch; -1 keeps the legacy theme colour
   float scale = 1.f;
-  int authoredTreeBall = -1;  // -1 custom/legacy ornament; 0..5 supplied Snowday bauble layer
+  int authoredTreeBall = -1;  // -1 manual ornament; 0..5 previous auto-seeded, editable Snowday layer
 };
 
 struct TreeDecor {
@@ -323,8 +323,8 @@ inline constexpr float kTreeArtWidth=148.f, kTreeArtHeight=184.f, kTreeArtAnchor
 // The unit coordinates of an ornament and the supplied topper, relative to the anchor.
 Vec2 TreeUnitPoint(float u,float v);
 Vec2 TreeTopperPoint();
-void AddAuthoredTreeDefaults(TreeDecor& tree);
-bool HasUnmodifiedAuthoredTreeArt(const TreeDecor& tree);
+// One-time migration of unchanged, explicitly auto-seeded decorations from the prior build.
+void RemoveAutoTreeDecorations(TreeDecor& tree);
 struct TreeBox {
   float left, top, right, bottom;
   bool contains(float x, float y) const { return x >= left && x < right && y >= top && y < bottom; }

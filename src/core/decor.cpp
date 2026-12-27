@@ -38,30 +38,34 @@ bool TreeFoliageContains(float u,float v) {
   return v<169.f/kTreeArtHeight && TreeBodyContains(u,v);
 }
 
-void AddAuthoredTreeDefaults(TreeDecor& tree) {
-  if(tree.star || !tree.ornaments.empty()) return;
-  tree.star=true;
-  for(size_t i=0;i<kAuthoredBaubleCenters.size();++i) {
-    Ornament ball;
-    ball.u=kAuthoredBaubleCenters[i].x/kTreeArtWidth;
-    ball.v=kAuthoredBaubleCenters[i].y/kTreeArtHeight;
-    ball.color=kAuthoredBaubleColors[i];
-    ball.authoredTreeBall=int(i);
-    tree.ornaments.push_back(ball);
-  }
+namespace {
+// Only ornaments explicitly tagged by the immediately preceding build and
+// still at their original authored settings may be removed automatically.
+bool UnmodifiedAutoBauble(const Ornament& o) {
+  const int i=o.authoredTreeBall;
+  return i>=0 && i<int(kAuthoredBaubleCenters.size()) &&
+      o.kind==OrnamentKind::Bauble && o.color==kAuthoredBaubleColors[i] && o.paletteColor==-1 &&
+      std::fabs(o.u-kAuthoredBaubleCenters[i].x/kTreeArtWidth)<.0001f &&
+      std::fabs(o.v-kAuthoredBaubleCenters[i].y/kTreeArtHeight)<.0001f &&
+      std::fabs(o.scale-1.f)<.0001f;
+}
 }
 
-bool HasUnmodifiedAuthoredTreeArt(const TreeDecor& t) {
-  if(!t.star || t.lights || t.starColor>=0 || t.foliageColor>=0 ||
-      std::fabs(t.starScale-1.f)>.0001f || t.ornaments.size()!=kAuthoredBaubleCenters.size()) return false;
-  for(size_t i=0;i<t.ornaments.size();++i) {
-    const auto& o=t.ornaments[i];
-    if(o.kind!=OrnamentKind::Bauble || o.authoredTreeBall!=int(i) ||
-       std::fabs(o.u-kAuthoredBaubleCenters[i].x/kTreeArtWidth)>.0001f ||
-       std::fabs(o.v-kAuthoredBaubleCenters[i].y/kTreeArtHeight)>.0001f ||
-       std::fabs(o.scale-1.f)>.0001f || o.paletteColor>=0) return false;
+void RemoveAutoTreeDecorations(TreeDecor& tree) {
+  // A star's old model had no provenance field. Remove its default version
+  // only with the complete, unchanged six authored baubles and no other
+  // attached decorations. If the tree was independently decorated, keep
+  // its star (even if the color/scale look default). Never guess from position.
+  unsigned exactBaubles=0;
+  bool complete=tree.ornaments.size()==kAuthoredBaubleCenters.size()&&!tree.lights;
+  for(const auto& o:tree.ornaments) {
+    if(UnmodifiedAutoBauble(o)) exactBaubles|=1u<<o.authoredTreeBall;
+    else complete=false;
   }
-  return true;
+  if(complete && exactBaubles==0x3fu && tree.starColor==-1 &&
+      std::fabs(tree.starScale-1.f)<.0001f)
+    tree.star=false;
+  std::erase_if(tree.ornaments,UnmodifiedAutoBauble);
 }
 
 Vec2 TreeLocalToScreen(Vec2 base, float height, float u, float v) {

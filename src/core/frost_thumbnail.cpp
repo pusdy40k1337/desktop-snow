@@ -6,7 +6,7 @@
 namespace snow {
 std::optional<FrostArt> FrostToolbarArt(Tool tool) {
   switch (tool) {
-    case Tool::Tree: return FrostArt::Tree;
+    case Tool::Tree: return FrostArt::TreeBare;
     case Tool::Bauble: return FrostArt::Ball;
     case Tool::CandyCane: return FrostArt::Cane;
     case Tool::Star: return FrostArt::Star;

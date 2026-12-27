@@ -286,13 +286,9 @@ void DecorRenderer::DrawTree(const DecorFrame& f, const TreeDecor& tree, D2D1_PO
     const auto b=TreeBounds({0.f,0.f},1.f);
     p.roundedStroke(b.left,b.top,b.right,b.bottom,.012f,Hex(0x8CD9FF,.65f),1.5f*px);
   }
-  // Pristine trees, preset slot 13 and toolbar use the identical supplied 4x
-  // PNG. A customized ordinary tree instead draws the clean body plus its
-  // editable ornaments and topper from the exact same authored layers.
-  if(HasUnmodifiedAuthoredTreeArt(tree)) {
-    frost.draw(FrostArt::Tree,0,true,0,0,1.f/kTreeArtHeight);
-    return;
-  }
+  // Ordinary Tree tool placement always starts bare; the editable ornaments,
+  // lights and topper below are drawn only when present in the saved model.
+  // The separate curated Frost preset retains its full authored sprite.
   if(!frost.draw(FrostArt::TreeBare,0,true,0,0,1.f/kTreeArtHeight,0,false,false,tree.foliageColor)) return;
 
   if (tree.lights) {

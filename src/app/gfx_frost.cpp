@@ -111,7 +111,8 @@ void FrostRenderer::piece(const FreeDecor& f,RectI work,float dpi,double t,bool 
 }
 bool FrostRenderer::thumbnail(FrostArt art,float cx,float cy,float size) {
   auto& d=dict();
-  if(!dc_ || (art!=FrostArt::Tree && !d.tracks) || size<2.f) return false;
+  const bool treeArt=art==FrostArt::Tree || art==FrostArt::TreeBare;
+  if(!dc_ || (!treeArt && !d.tracks) || size<2.f) return false;
   const int a=int(art), side=std::clamp(static_cast<int>(std::lround(size)),2,256);
   auto& icons=icons_[a];
   auto found=std::find_if(icons.begin(),icons.end(),[&](const auto& icon){return icon.size==side && icon.image;});
@@ -119,8 +120,8 @@ bool FrostRenderer::thumbnail(FrostArt art,float cx,float cy,float size) {
     // Use the same authored source as the placed decoration. Trees bypass
     // the old dictionary; other icons reconstruct only the requested frame.
     std::vector<unsigned char> pixels;
-    if(art==FrostArt::Tree) {
-      pixels=tree_.thumbnailPixels(side);
+    if(treeArt) {
+      pixels=tree_.thumbnailPixels(art,side);
     } else {
       const auto tr=d.tracks[a];
       const unsigned cols=(tr.w+7)/8,rows=(tr.h+7)/8;

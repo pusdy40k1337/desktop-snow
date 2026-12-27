@@ -6,7 +6,7 @@ using namespace snow;
 
 TEST(frost_toolbar_maps_every_decoration_without_changing_control_tools) {
   const std::array<std::pair<Tool,FrostArt>,11> map{{
-    {Tool::Tree,FrostArt::Tree},{Tool::Bauble,FrostArt::Ball},{Tool::CandyCane,FrostArt::Cane},
+    {Tool::Tree,FrostArt::TreeBare},{Tool::Bauble,FrostArt::Ball},{Tool::CandyCane,FrostArt::Cane},
     {Tool::Star,FrostArt::Star},{Tool::Snowman,FrostArt::Snowman},{Tool::Hat,FrostArt::Hat},
     {Tool::Scarf,FrostArt::Scarf},{Tool::Gift,FrostArt::GiftRed},{Tool::Wreath,FrostArt::Wreath},
     {Tool::Stocking,FrostArt::Sock},{Tool::Bell,FrostArt::Bell}

@@ -1,6 +1,7 @@
 """Pack the supplied pre-clipped Snowday tree into editable native-alpha layers.
 
-The full supplied 4× PNG is kept byte-for-byte as tree.png for preset and toolbar.
+The full supplied 4× PNG is kept byte-for-byte as tree.png for the curated preset;
+the toolbar and ordinary tree use the bare body extracted below.
 The SVG's first 20 paths are the body, followed by six 3-path balls and a 4-path
 topper. No clipping or transforms remain. Preserve the full frame on the body,
 and integer 4× pixel crop pivots on the removable parts.

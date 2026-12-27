@@ -273,8 +273,8 @@ Value ToJson(const AppState& st) {
     tv.set("x", t.nx);
     tv.set("y", t.ny);
     tv.set("scale", t.scale);
-    // Presence marks this tree as considered for the one-time missing-art migration.
-    tv.set("treeArtVersion", 1);
+    // Bare ordinary tree artwork: old auto-seeded decorations have been considered once.
+    tv.set("treeArtVersion", 2);
     tv.set("star", t.star);
     tv.set("starScale", t.starScale);
     tv.set("lights", t.lights);
@@ -476,12 +476,10 @@ void FromJson(const Value& root, AppState& st) {
         rd(ov, "authoredTreeBall", o.authoredTreeBall);
         t.ornaments.push_back(o);
       }
-      // Old ordinary trees were created completely bare even though the toolbar
-      // showed the full design. Restore just the clearly uncustomized ones once.
-      // Preserve all existing customized attachments, colors and scales.
-      if(!tv.has("treeArtVersion") && !t.star && !t.lights && t.ornaments.empty() &&
-         t.foliageColor<0 && t.lightsColor<0 && t.starColor<0 && t.starScale==1.f && t.lightsScale==1.f)
-        AddAuthoredTreeDefaults(t);
+      // Earlier blank trees remain blank. For the previous automatically
+      // decorated build only, discard provably unchanged auto-seeded pieces;
+      // retain every manual or customized ornament and ambiguous star.
+      if(tv["treeArtVersion"].asInt(0)<2) RemoveAutoTreeDecorations(t);
       d.trees.push_back(std::move(t));
     }
     for (const Value& mv : decor["snowmen"].elements()) {

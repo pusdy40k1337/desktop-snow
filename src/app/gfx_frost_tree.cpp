@@ -121,11 +121,12 @@ bool FrostTreeArtwork::drawPart(int part,float x,float y,float scale,int tint) {
   return true;
 }
 
-std::vector<unsigned char> FrostTreeArtwork::thumbnailPixels(int size) const {
-  const auto& image=fullImage();
-  const auto src=pixels(kFull,-1);
+std::vector<unsigned char> FrostTreeArtwork::thumbnailPixels(FrostArt art,int size) const {
+  const int part=art==FrostArt::Tree?kFull:0;
+  const auto& s=geometry(part);
+  const auto src=pixels(part,-1);
   if(src.empty()) return {};
-  return FrostThumbnail(src.data(),int(image.w),int(image.h),int(image.w*4),size);
+  return FrostThumbnail(src.data(),s.w,s.h,s.w*4,size);
 }
 
 }  // namespace snow::gfx

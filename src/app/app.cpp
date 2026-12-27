@@ -1249,7 +1249,6 @@ void App::DecorClick(POINT pt) {
           break;
         }
         TreeDecor t;
-        AddAuthoredTreeDefaults(t);
         t.id = d.nextId++;
         t.monitor = monId;
         t.foliageColor = colorOr(-1);

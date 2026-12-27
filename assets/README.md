@@ -9,7 +9,7 @@ The app includes authored art in the executable. Optional PNG files placed here
 | `santa.png` | Santa peeking in | facing left (he leans in from the right edge); mirrored for the left edge; scaled to ≈150 px tall. |
 | `train.png` | the whole gift train | facing right (locomotive at the right); mirrored for leftward trips; bottom = rails (taskbar top); ≈90 px tall. |
 
-The Snowday tree is embedded as the supplied 4× PNG and independent SVG-derived editable layers, preserving the full 148 × 184 DIP frame and (74,179) anchor. An old external `tree.png` is no longer loaded, so it cannot mask the corrected artwork or duplicate the decorations.
+The Snowday tree is embedded as the supplied 4× PNG and independent SVG-derived editable layers, preserving the full 148 × 184 DIP frame and (74,179) anchor. The ordinary Tree tool and its toolbar icon use the bare body; balls, topper and lights are added manually. The separately curated Frost scene keeps its decorated tree. An old external `tree.png` is no longer loaded, so it cannot mask the corrected artwork or duplicate the decorations.
 
 The animated yeti is embedded in the executable, not overridden by an external PNG. See `docs/yeti-art.md`.
 
