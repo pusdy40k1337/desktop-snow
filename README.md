@@ -18,6 +18,8 @@ self-contained exe, no runtime dependencies.
 
 Works on Windows 10 (2004+) and Windows 11, x64.
 
+[What is new in 1.4.0](docs/RELEASE-1.4.0.md).
+
 If the updater in 1.3.0 or earlier rejects the ZIP, quit Desktop Snow and update once by hand: run Setup for an installed copy, or back up your portable settings and extract the new ZIP over the old portable folder.
 
 ## Install & run
@@ -42,9 +44,10 @@ CI checks the exes' imported DLLs on every run.
 | `Ctrl+Alt+S` | snow on/off |
 | `Ctrl+Alt+D` | decorate mode (trees, ornaments, snowmen); `Esc` / right-click to leave |
 
-State lives in `%APPDATA%\DesktopSnow\state.json` (versioned, saved atomically,
-with `state.json.bak` as the last good copy). Logs: `%LOCALAPPDATA%\DesktopSnow\logs`.
-Settings from the old Electron version are imported on first run.
+Installed and standalone copies keep their state in `%LOCALAPPDATA%\DesktopSnow\state.json`.
+Portable copies keep `state.json` and `logs\` beside the executable.
+State is versioned and saved atomically, with `state.json.bak` as the last good copy.
+Older roaming state and compatible Electron settings are imported on first run.
 
 ## Build (Windows)
 

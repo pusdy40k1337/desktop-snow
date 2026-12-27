@@ -16,8 +16,8 @@ IDR_RAIL_CREW_ATLAS RCDATA "rail_crew.png"
 #include "yeti.rcinc"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,3,4,0
- PRODUCTVERSION 1,3,4,0
+ FILEVERSION 1,4,0,0
+ PRODUCTVERSION 1,4,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -30,11 +30,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "Desktop Snow"
             VALUE "FileDescription", "Desktop Snow - New Year is already here."
-            VALUE "FileVersion", "1.3.4"
+            VALUE "FileVersion", "1.4.0"
             VALUE "InternalName", "DesktopSnow"
             VALUE "OriginalFilename", "DesktopSnow.exe"
             VALUE "ProductName", "Desktop Snow"
-            VALUE "ProductVersion", "1.3.4"
+            VALUE "ProductVersion", "1.4.0"
         END
     END
     BLOCK "VarFileInfo"
